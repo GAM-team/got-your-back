@@ -91,7 +91,7 @@ class fmbox():
       line = self._file.readline()
       if not line or line.startswith(b'From '):
         msg = fmsg(bytes(msg_bytes).replace(linesep, b'\n'))
-        msg.set_from(self._last_from_line[5:].decode())
+        msg.set_from(self._last_from_line[5:].decode(errors='surrogateescape'))
         if line:
           self._last_from_line = line.replace(linesep, b'')
         else:
