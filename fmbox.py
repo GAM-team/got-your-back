@@ -78,7 +78,7 @@ class fmbox():
     except IOError:
       raise NoSuchMailboxError(path)
     self._mbox_position = self._file.tell()
-    self._last_from_line = self._file.readline().replace(linesep, b'')
+    self._last_from_line = self._file.readline().rstrip(b'\r\n')
 
   def __iter__(self):
     return self
@@ -93,7 +93,7 @@ class fmbox():
         msg = fmsg(bytes(msg_bytes).replace(linesep, b'\n'))
         msg.set_from(self._last_from_line[5:].decode(errors='surrogateescape'))
         if line:
-          self._last_from_line = line.replace(linesep, b'')
+          self._last_from_line = line.rstrip(b'\r\n')
         else:
           self._last_from_line = None
         self._mbox_position = self._file.tell()
@@ -109,5 +109,5 @@ class fmbox():
       if not line:
         raise StopIteration
       elif line.startswith(b'From '):
-        self._last_from_line = line.replace(linesep, b'')
+        self._last_from_line = line.rstrip(b'\r\n')
         return

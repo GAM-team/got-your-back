@@ -26,3 +26,20 @@ class MboxTest(unittest.TestCase):
         self.assertEqual(message.get_from(), second)
         self.assertEqual(message.as_bytes(), b'Subject: second\n\nnext\n')
         self.assertRaises(StopIteration, mailbox.next)
+
+  def test_foreign_line_endings_in_separators(self):
+    newline = b'\n' if os.linesep == '\r\n' else b'\r\n'
+    with tempfile.TemporaryDirectory() as directory:
+      path = os.path.join(directory, 'mail.mbox')
+      with open(path, 'wb') as stream:
+        for sender in (b'first', b'second', b'third\xa3'):
+          stream.write(b'From ' + sender + newline + b'Subject: test' + newline * 2)
+      mailbox = fmbox(path)
+      with mailbox._file:
+        self.assertEqual(mailbox.next().get_from(), 'first')
+        self.assertEqual(mailbox.next().get_from(), 'second')
+        self.assertEqual(mailbox.next().get_from().encode(errors='surrogateescape'), b'third\xa3')
+      mailbox = fmbox(path)
+      with mailbox._file:
+        mailbox.skip()
+        self.assertEqual(mailbox.next().get_from(), 'second')
