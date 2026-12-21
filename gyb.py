@@ -93,10 +93,15 @@ else:
   CA_CERTS_PEM = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'cacerts.pem')
   if not os.path.isfile(CA_CERTS_PEM):
     CA_CERTS_PEM = 'cacerts.pem'
-os.environ['REQUESTS_CA_BUNDLE'] = CA_CERTS_PEM
-os.environ['DEFAULT_CA_BUNDLE_PATH'] = CA_CERTS_PEM
-os.environ['HTTPLIB2_CA_CERTS'] = CA_CERTS_PEM
-os.environ['SSL_CERT_FILE'] = CA_CERTS_PEM
+def setCACerts(ca_file):
+  global CA_CERTS_PEM
+  CA_CERTS_PEM = ca_file
+  os.environ['REQUESTS_CA_BUNDLE'] = CA_CERTS_PEM
+  os.environ['DEFAULT_CA_BUNDLE_PATH'] = CA_CERTS_PEM
+  os.environ['HTTPLIB2_CA_CERTS'] = CA_CERTS_PEM
+  os.environ['SSL_CERT_FILE'] = CA_CERTS_PEM
+
+setCACerts(CA_CERTS_PEM)
 
 import httplib2
 import google.oauth2.service_account
@@ -1109,7 +1114,7 @@ def getCRMService(login_hint):
   client_id = '297408095146-fug707qsjv4ikron0hugpevbrjhkmsk7.apps.googleusercontent.com'
   client_secret = 'qM3dP8f_4qedwzWQE1VR4zzU'
   credentials = _run_oauth_flow(client_id, client_secret, scope, 'online', login_hint)
-  httpc = google_auth_httplib2.AuthorizedHttp(credentials)
+  httpc = google_auth_httplib2.AuthorizedHttp(credentials, _createHttpObj())
   crm = build(
           'cloudresourcemanager',
           'v1',
@@ -1898,7 +1903,7 @@ def backup_message(request_id, response, exception):
                               (message_num, label))
 
 def _createHttpObj(cache=None, timeout=600):
-  http_args = {'cache': cache, 'timeout': timeout}
+  http_args = {'cache': cache, 'timeout': timeout, 'ca_certs': CA_CERTS_PEM}
   if 'tls_max_version' in options:
     http_args['tls_maximum_version'] = options.tls_max_version
   if 'tls_min_version' in options:
@@ -2097,6 +2102,10 @@ def convert_timestamp(val):
 def main(argv):
   global options, gmail
   options = SetupOptionParser(argv)
+  if options.ca_file:
+    if not os.path.isfile(options.ca_file):
+      systemErrorExit(3, '--ca-file %s does not exist.' % options.ca_file)
+    setCACerts(options.ca_file)
   if options.debug:
     httplib2.debuglevel = 4
 
