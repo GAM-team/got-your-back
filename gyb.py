@@ -1755,6 +1755,13 @@ def labelsToLabelIds(labels):
 
 def refresh_message(request_id, response, exception):
   if exception is not None:
+    # Raising here stops the rest of the batch. A deleted message has no labels left to refresh.
+    try:
+      error = json.loads(exception.content.decode('utf-8'))
+      if error['error']['code'] == 404 and error['error']['errors'][0]['reason'] == 'notFound':
+        return
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+      pass
     raise exception
   else:
     if 'labelIds' in response:
