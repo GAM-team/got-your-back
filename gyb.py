@@ -24,7 +24,7 @@ global __name__, __author__, __email__, __version__, __license__
 __program_name__ = 'Got Your Back: Gmail Backup'
 __author__ = 'Jay Lee'
 __email__ = 'jay0lee@gmail.com'
-__version__ = '1.97'
+__version__ = '1.98'
 __license__ = 'Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)'
 __website__ = 'git.io/gyb'
 __db_schema_version__ = '6'
@@ -622,6 +622,9 @@ def doGYBCheckForUpdates(forceCheck=False, debug=False):
   now_time = calendar.timegm(time.gmtime())
   check_url = 'https://api.github.com/repos/jay0lee/got-your-back/releases' # includes pre-releases
   if not forceCheck:
+    if (os.path.isfile(os.path.join(options.config_folder, 'noupdatecheck.txt')) or
+        os.path.isfile(os.path.join(getProgPath(), 'noupdatecheck.txt'))):
+      return
     last_check_time_str = readFile(last_update_check_file, continueOnError=True, displayError=False)
     last_check_time = int(last_check_time_str) if last_check_time_str and last_check_time_str.isdigit() else 0
     if last_check_time > now_time-604800:
@@ -629,8 +632,8 @@ def doGYBCheckForUpdates(forceCheck=False, debug=False):
     check_url = check_url + '/latest' # latest full release
   headers = {'Accept': 'application/vnd.github.v3.text+json',
              'User-Agent': getGYBVersion(' | ')}
-  anonhttpc = _createHttpObj()
   try:
+    anonhttpc = _createHttpObj()
     (_, c) = anonhttpc.request(check_url, 'GET', headers=headers)
     try:
       release_data = json.loads(c.decode('utf-8'))
@@ -662,7 +665,10 @@ def doGYBCheckForUpdates(forceCheck=False, debug=False):
       sys.exit(0)
     writeFile(last_update_check_file, str(now_time), continueOnError=True, displayError=forceCheck)
     return
-  except (httplib2.HttpLib2Error, httplib2.ServerNotFoundError):
+  except (httplib2.HttpLib2Error, httplib2.ServerNotFoundError, ssl.SSLError, OSError) as e:
+    if debug:
+      sys.stderr.write(f'Update check failed: {e}\n')
+    _LatestVersionNotAvailable()
     return
 
 def getAPIVer(api):

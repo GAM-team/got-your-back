@@ -57,6 +57,7 @@ docs/_build/
 nobrowser.txt
 GYB-GMail-Backup-*/
 lastcheck.txt
+noupdatecheck.txt
 gyb/
 oauth2service.json
 client_secrets.json

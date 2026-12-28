@@ -1,7 +1,7 @@
 ; --- 1. PREPROCESSOR DEFINITIONS ---
 #define AppVersion GetEnv("GYBVERSION")
 #if AppVersion == ""
-  #define AppVersion "1.97"
+  #define AppVersion "1.98"
 #endif
 
 ; Pull architecture directly from GitHub Actions environment variable
