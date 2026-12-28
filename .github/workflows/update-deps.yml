@@ -1,0 +1,148 @@
+name: Update Pinned Dependencies (14-Day Soak)
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-deps-v2
+  cancel-in-progress: false
+
+jobs:
+  update-deps:
+    name: Resolve & Pin Dependencies (14-Day Soak)
+    runs-on: ubuntu-latest
+    env:
+      BASE_BRANCH: v2
+      PR_BRANCH: chore/update-deps-v2
+    steps:
+      - name: Checkout v2 branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASE_BRANCH }}
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Resolve newest 14-day-soaked pins and regenerate uv.lock
+        run: |
+          uv run --no-project --python 3.11 python - <<'PY'
+          import re
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          pyproject_path = Path("pyproject.toml")
+          original_text = pyproject_path.read_text(encoding="utf-8")
+          data = tomllib.loads(original_text)
+
+          uv_cfg = data.get("tool", {}).get("uv", {})
+          exclude_newer = uv_cfg.get("exclude-newer", "14 days")
+          exclude_newer_pkg = uv_cfg.get("exclude-newer-package", {})
+
+          runtime_deps = list(data.get("project", {}).get("dependencies", []))
+          dev_deps = list(data.get("dependency-groups", {}).get("dev", []))
+          all_direct = runtime_deps + dev_deps
+
+          def normalize(name: str) -> str:
+              return re.sub(r"[-_.]+", "-", name).lower()
+
+          def strip_pin(spec: str) -> str:
+              return re.split(r"[=<>!~;]", spec, maxsplit=1)[0].strip()
+
+          unpinned = [strip_pin(dep) for dep in all_direct]
+          cmd = [
+              "uv",
+              "pip",
+              "compile",
+              "--python-version",
+              "3.11",
+              "--exclude-newer",
+              str(exclude_newer),
+          ]
+          for pkg, setting in exclude_newer_pkg.items():
+              val = "false" if setting is False else str(setting)
+              cmd.extend(["--exclude-newer-package", f"{pkg}={val}"])
+          cmd.append("-")
+
+          result = subprocess.run(
+              cmd,
+              input="\n".join(unpinned) + "\n",
+              text=True,
+              capture_output=True,
+              check=True,
+          )
+
+          resolved: dict[str, str] = {}
+          for line in result.stdout.splitlines():
+              stripped = line.strip()
+              if not stripped or stripped.startswith("#"):
+                  continue
+              if "==" in stripped:
+                  pkg_name, version = stripped.split("==", 1)
+                  resolved[normalize(pkg_name.strip())] = version.split()[0].strip()
+
+          updated_text = original_text
+          for dep in all_direct:
+              pkg_raw = strip_pin(dep)
+              norm = normalize(pkg_raw)
+              if norm not in resolved:
+                  raise RuntimeError(f"Could not resolve direct dependency: {pkg_raw}")
+              new_pin = f"{pkg_raw}=={resolved[norm]}"
+              updated_text = updated_text.replace(f'"{dep}"', f'"{new_pin}"', 1)
+
+          pyproject_path.write_text(updated_text, encoding="utf-8")
+          PY
+          uv lock
+
+      - name: Check for dependency changes
+        id: diff
+        run: |
+          if git diff --quiet pyproject.toml uv.lock; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No dependency updates available within the 14-day soak window."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat pyproject.toml uv.lock
+          fi
+
+      - name: Verify unit tests with updated lockfile
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          uv sync --locked --dev --python 3.11
+          uv run pytest tests/unit -v
+
+      - name: Create or update dependency PR
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$PR_BRANCH"
+          git add pyproject.toml uv.lock
+          git commit -m "chore(deps): update 14-day-soaked dependencies on v2"
+          git push --force-with-lease origin "$PR_BRANCH"
+
+          existing_pr="$(gh pr list --base "$BASE_BRANCH" --head "$PR_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [[ -z "$existing_pr" ]]; then
+            gh pr create \
+              --base "$BASE_BRANCH" \
+              --head "$PR_BRANCH" \
+              --title "chore(deps): update pinned dependencies (14-day soak)" \
+              --body "Automated dependency refresh honoring \`[tool.uv] exclude-newer = \"14 days\"\` (with \`modern-httplib2\` exempt)."
+          else
+            echo "Updated existing open PR #${existing_pr}."
+          fi

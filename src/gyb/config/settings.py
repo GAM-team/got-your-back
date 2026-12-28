@@ -1,0 +1,166 @@
+"""Configuration dataclasses, TOML project config I/O, and extra-args loader."""
+
+from __future__ import annotations
+
+import configparser
+import json
+import os
+import tempfile
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import cast
+
+from gyb.config.constants import AuthMode, TlsVersion
+from gyb.config.paths import resolve_config_dir
+from gyb.exceptions import ConfigError
+
+CONFIG_FILENAME = "config.toml"
+EXTRA_ARGS_FILENAME = "extra-args.txt"
+
+
+class _CaseSensitiveConfigParser(configparser.ConfigParser):
+    """INI parser preserving exact option key case for Google API query parameters."""
+
+    def optionxform(self, optionstr: str) -> str:
+        return optionstr
+
+
+@dataclass(slots=True, frozen=True)
+class ProjectConfig:
+    """Persisted GCP project and keyless service account defaults from ``config.toml``."""
+
+    project_id: str | None = None
+    service_account_email: str | None = None
+    service_account_client_id: str | None = None
+
+
+def _extract_optional_str(mapping: dict[str, object], key: str, source: Path) -> str | None:
+    value = mapping.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ConfigError(f"Expected string for '{key}' in {source}, got {type(value).__name__}")
+    stripped = value.strip()
+    return stripped or None
+
+
+def load_project_config(config_dir: Path) -> ProjectConfig:
+    """Load ``<config_dir>/config.toml`` if present; return empty ``ProjectConfig`` otherwise."""
+    config_path = config_dir / CONFIG_FILENAME
+    if not config_path.is_file():
+        return ProjectConfig()
+
+    try:
+        raw_bytes = config_path.read_bytes()
+        data = tomllib.loads(raw_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"Failed to parse {config_path}: {exc}") from exc
+
+    project_table = data.get("project")
+    source_map: dict[str, object]
+    if isinstance(project_table, dict):
+        source_map = cast(dict[str, object], project_table)
+    else:
+        source_map = dict(data)
+
+    return ProjectConfig(
+        project_id=_extract_optional_str(source_map, "project_id", config_path),
+        service_account_email=_extract_optional_str(
+            source_map, "service_account_email", config_path
+        ),
+        service_account_client_id=_extract_optional_str(
+            source_map, "service_account_client_id", config_path
+        ),
+    )
+
+
+def save_project_config(config_dir: Path, config: ProjectConfig) -> Path:
+    """Atomically write ``ProjectConfig`` to ``<config_dir>/config.toml``."""
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config_path = config_dir / CONFIG_FILENAME
+
+    lines: list[str] = ["[project]"]
+    if config.project_id is not None:
+        lines.append(f"project_id = {json.dumps(config.project_id)}")
+    if config.service_account_email is not None:
+        lines.append(f"service_account_email = {json.dumps(config.service_account_email)}")
+    if config.service_account_client_id is not None:
+        lines.append(f"service_account_client_id = {json.dumps(config.service_account_client_id)}")
+    content = "\n".join(lines) + "\n"
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".toml.tmp", dir=config_dir)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if os.name != "nt":
+            os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, config_path)
+    except OSError as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise ConfigError(f"Failed to write {config_path}: {exc}") from exc
+
+    return config_path
+
+
+def load_extra_api_args(config_dir: Path, *, debug: bool = False) -> dict[str, str | bool]:
+    """Load default Google API extra query arguments merged with ``extra-args.txt``."""
+    args: dict[str, str | bool] = {"prettyPrint": debug}
+    extra_path = config_dir / EXTRA_ARGS_FILENAME
+    if not extra_path.is_file():
+        return args
+
+    parser = _CaseSensitiveConfigParser(interpolation=None)
+    try:
+        with extra_path.open("r", encoding="utf-8") as handle:
+            parser.read_file(handle)
+    except (OSError, UnicodeDecodeError, configparser.Error) as exc:
+        raise ConfigError(f"Failed to parse {extra_path}: {exc}") from exc
+
+    if parser.has_section("extra-args"):
+        for key, value in parser.items("extra-args"):
+            args[key] = value
+    return args
+
+
+@dataclass(slots=True, frozen=True)
+class GlobalOptions:
+    """Immutable merged global CLI options available to all subcommands."""
+
+    email: str | None = None
+    auth_mode: AuthMode = AuthMode.AUTO
+    service_account_email: str | None = None
+    use_admin: str | None = None
+    config_dir: Path = field(default_factory=resolve_config_dir)
+    tls_min_version: TlsVersion = TlsVersion.TLSv1_3
+    tls_max_version: TlsVersion | None = None
+    ca_file: Path | None = None
+    enable_http2: bool = True
+    no_update_check: bool = False
+    debug: bool = False
+    quiet: bool = False
+
+    def __post_init__(self) -> None:
+        if (
+            self.tls_max_version is not None
+            and self.tls_min_version == TlsVersion.TLSv1_3
+            and self.tls_max_version == TlsVersion.TLSv1_2
+        ):
+            raise ConfigError(
+                "Invalid TLS bounds: --tls-min-version (TLSv1_3) cannot exceed "
+                "--tls-max-version (TLSv1_2)."
+            )
+
+
+__all__ = [
+    "CONFIG_FILENAME",
+    "EXTRA_ARGS_FILENAME",
+    "GlobalOptions",
+    "ProjectConfig",
+    "load_extra_api_args",
+    "load_project_config",
+    "save_project_config",
+]

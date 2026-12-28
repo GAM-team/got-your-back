@@ -31,6 +31,10 @@ htmlcov/
 .tox/
 .coverage
 .cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
 nosetests.xml
 coverage.xml
 
@@ -58,7 +62,7 @@ nobrowser.txt
 GYB-GMail-Backup-*/
 lastcheck.txt
 noupdatecheck.txt
-gyb/
+/gyb/
 oauth2service.json
 client_secrets.json
 *.sqlite
