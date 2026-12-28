@@ -79,6 +79,10 @@ def test_ci_workflow_covers_lint_types_python_matrix_and_wif_live_tests() -> Non
 
     assert "--action" not in content
     assert "gyb.py" not in content
+    # L-shaped matrix: only 1 macos-15 and 1 windows-latest unit-test shard (latest Python)
+    assert content.count("os: ubuntu-latest") == 4
+    assert content.count("os: macos-15") == 1
+    assert content.count("os: windows-latest") == 1
 
 
 def test_build_workflow_uses_boringssl_verifies_zero_openssl_leaks_and_wif() -> None:
