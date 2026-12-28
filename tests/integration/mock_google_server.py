@@ -54,6 +54,10 @@ _DISCOVERY_DOC_MAP: dict[tuple[str, str], str] = {
     ("groupsmigration", "v1"): "groupsmigration.v1.json",
     ("drive", "v2"): "drive.v2.json",
     ("oauth2", "v2"): "oauth2.v2.json",
+    ("cloudresourcemanager", "v1"): "cloudresourcemanager.v1.json",
+    ("serviceusage", "v1"): "serviceusage.v1.json",
+    ("iam", "v1"): "iam.v1.json",
+    ("iap", "v1"): "iap.v1.json",
 }
 
 
@@ -247,7 +251,24 @@ class MockGoogleServer:
         self.revoked_tokens: list[str] = []
         self.issued_tokens: list[dict[str, Any]] = []
         self.signed_jwts: list[dict[str, Any]] = []
+        self.signed_blobs: list[dict[str, Any]] = []
         self.request_log: list[MockRequestRecord] = []
+
+        # OAuth2 / DwD / Cloud Setup state
+        self.dwd_authorized_scopes: set[str] | None = None
+        self.valid_oauth_clients: set[tuple[str, str]] | None = None
+        self._token_metadata: dict[str, dict[str, str]] = {}
+        self.gcp_projects: dict[str, dict[str, Any]] = {}
+        self.deleted_projects: list[str] = []
+        self.organizations: list[dict[str, Any]] = []
+        self.org_policies: dict[str, dict[str, Any]] = {}
+        self.enabled_services: dict[str, list[str]] = {}
+        self.service_accounts: dict[str, dict[str, Any]] = {}
+        self.service_account_keys_created: list[str] = []
+        self.sa_iam_policies: dict[str, dict[str, Any]] = {}
+        self.oauth_brands: dict[str, dict[str, Any]] = {}
+        self._next_sa_uid = 100_000_000_000_000_000_001
+        self._project_op_errors: list[dict[str, Any]] = []
 
         self.reject_invalid_thread_ids: bool = False
         self.valid_thread_ids: set[str] = set()
@@ -613,18 +634,19 @@ class MockGoogleServer:
             return self._handle_oauth_revoke(query, body)
         if method == "GET" and path == "/oauth2/v2/userinfo":
             return _json_response({"email": self.userinfo_email, "verified_email": True})
-        if method == "GET" and path == "/oauth2/v2/tokeninfo":
-            return _json_response(
-                {
-                    "email": self.userinfo_email,
-                    "verified_email": True,
-                    "expires_in": "3600",
-                    "scope": "https://mail.google.com/",
-                }
-            )
+        if method in {"GET", "POST"} and path == "/oauth2/v2/tokeninfo":
+            return self._handle_oauth_tokeninfo(query, body)
         iam_sign = re.fullmatch(r"/v1/projects/-/serviceAccounts/([^/:]+):signJwt", path)
         if method == "POST" and iam_sign is not None:
             return self._handle_iam_sign_jwt(urllib.parse.unquote(iam_sign.group(1)), body)
+        iam_sign_blob = re.fullmatch(r"/v1/projects/-/serviceAccounts/([^/:]+):signBlob", path)
+        if method == "POST" and iam_sign_blob is not None:
+            return self._handle_iam_sign_blob(urllib.parse.unquote(iam_sign_blob.group(1)), body)
+
+        # 7. Cloud Resource Manager / Service Usage / IAM / IAP v1
+        cloud_resp = self._dispatch_cloud_setup_route(method, path, query, body)
+        if cloud_resp is not None:
+            return cloud_resp
 
         return _google_error_response(
             404,
@@ -1298,21 +1320,120 @@ class MockGoogleServer:
     def _handle_oauth_token(self, body: bytes) -> _HttpResponse:
         form = urllib.parse.parse_qs(body.decode("utf-8", errors="replace"))
         grant_type = _first_param(form, "grant_type", "")
+
+        # Handle Desktop OAuth client_id/client_secret validation probe
+        if grant_type == "authorization_code" and _first_param(form, "code", "") == (
+            "ThisIsAnInvalidCodeOnlyBeingUsedToTestIfClientAndSecretAreValid"
+        ):
+            cid = _first_param(form, "client_id", "")
+            csec = _first_param(form, "client_secret", "")
+            with self._lock:
+                allowed = self.valid_oauth_clients
+            if allowed is not None and (cid, csec) not in allowed:
+                known_ids = {pair[0] for pair in allowed}
+                if cid not in known_ids:
+                    return _json_response(
+                        {
+                            "error": "invalid_client",
+                            "error_description": "The OAuth client was not found.",
+                        },
+                        status=401,
+                    )
+                return _json_response(
+                    {"error": "invalid_client", "error_description": "Unauthorized"},
+                    status=401,
+                )
+            return _json_response(
+                {"error": "invalid_grant", "error_description": "Malformed auth code."},
+                status=400,
+            )
+
+        token_email = self.userinfo_email
+        token_scope = "https://www.googleapis.com/auth/userinfo.email https://mail.google.com/"
+
+        if grant_type == "urn:ietf:params:oauth:grant-type:jwt-bearer":
+            assertion = _first_param(form, "assertion", "")
+            parts = assertion.split(".")
+            if len(parts) >= 2:
+                padded = parts[1] + "=" * (-len(parts[1]) % 4)
+                try:
+                    claims_raw = json.loads(
+                        base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+                    )
+                    if isinstance(claims_raw, dict):
+                        claims = cast(dict[str, Any], claims_raw)
+                        sub = claims.get("sub")
+                        if isinstance(sub, str) and sub.strip():
+                            token_email = sub.strip()
+                        scp = claims.get("scope")
+                        if isinstance(scp, str) and scp.strip():
+                            token_scope = scp.strip()
+                except Exception:
+                    pass
+
+            with self._lock:
+                allowed_dwd = self.dwd_authorized_scopes
+            if allowed_dwd is not None:
+                requested = {s for s in token_scope.split() if s}
+                if not requested.issubset(allowed_dwd):
+                    return _json_response(
+                        {
+                            "error": "unauthorized_client",
+                            "error_description": (
+                                "Client is unauthorized to retrieve access tokens using this "
+                                "method, or client not authorized for any of the scopes requested."
+                            ),
+                        },
+                        status=400,
+                    )
+
         token_val = f"mock-access-token-{uuid.uuid4().hex[:12]}"
         record: dict[str, Any] = {
             "grant_type": grant_type,
             "access_token": token_val,
+            "email": token_email,
+            "scope": token_scope,
             "form": {k: v[0] if len(v) == 1 else v for k, v in form.items()},
         }
         with self._lock:
             self.issued_tokens.append(record)
+            self._token_metadata[token_val] = {"email": token_email, "scope": token_scope}
         return _json_response(
             {
                 "access_token": token_val,
                 "token_type": "Bearer",
                 "expires_in": 3600,
                 "refresh_token": _first_param(form, "refresh_token", "mock-refresh-token"),
-                "scope": "https://www.googleapis.com/auth/userinfo.email https://mail.google.com/",
+                "scope": token_scope,
+            }
+        )
+
+    def _handle_oauth_tokeninfo(
+        self,
+        query: dict[str, list[str]],
+        body: bytes,
+    ) -> _HttpResponse:
+        access_token = _first_param(query, "access_token", "")
+        if not access_token and body:
+            form = urllib.parse.parse_qs(body.decode("utf-8", errors="replace"))
+            access_token = _first_param(form, "access_token", "")
+        with self._lock:
+            meta = self._token_metadata.get(access_token)
+        if meta is not None:
+            return _json_response(
+                {
+                    "email": meta["email"],
+                    "verified_email": True,
+                    "expires_in": "3600",
+                    "scope": meta["scope"],
+                }
+            )
+        return _json_response(
+            {
+                "email": self.userinfo_email,
+                "verified_email": True,
+                "expires_in": "3600",
+                "scope": "https://mail.google.com/",
             }
         )
 
@@ -1324,6 +1445,183 @@ class MockGoogleServer:
         with self._lock:
             self.revoked_tokens.append(token)
         return _json_response({})
+
+    def _handle_iam_sign_blob(self, sa_email: str, body: bytes) -> _HttpResponse:
+        try:
+            parsed = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return _google_error_response(400, reason="invalidArgument", message=str(exc))
+
+        payload_b64 = (
+            str(cast(dict[str, Any], parsed).get("payload", "")) if isinstance(parsed, dict) else ""
+        )
+        signed_blob = base64.b64encode(b"mock-iam-blob-signature").decode("ascii")
+        with self._lock:
+            self.signed_blobs.append(
+                {
+                    "service_account": sa_email,
+                    "payload": payload_b64,
+                }
+            )
+        return _json_response({"keyId": "mock-key-id", "signedBlob": signed_blob})
+
+    def _dispatch_cloud_setup_route(
+        self,
+        method: str,
+        path: str,
+        query: dict[str, list[str]],
+        body: bytes,
+    ) -> _HttpResponse | None:
+        # CRM projects create / list / delete
+        if path == "/v1/projects":
+            if method == "POST":
+                data = cast(dict[str, Any], json.loads(body.decode("utf-8")))
+                pid = str(data.get("projectId", ""))
+                name = str(data.get("name", "GYB Project"))
+                with self._lock:
+                    self.gcp_projects[pid] = {
+                        "projectId": pid,
+                        "name": name,
+                        "lifecycleState": "ACTIVE",
+                    }
+                return _json_response({"name": f"operations/pc.{pid}"})
+            if method == "GET":
+                flt = _first_param(query, "filter", "")
+                with self._lock:
+                    items = list(self.gcp_projects.values())
+                if flt.startswith("id:"):
+                    pattern = flt[3:]
+                    if pattern.endswith("*"):
+                        prefix = pattern[:-1]
+                        items = [p for p in items if str(p.get("projectId", "")).startswith(prefix)]
+                    else:
+                        items = [p for p in items if str(p.get("projectId", "")) == pattern]
+                return _json_response({"projects": items})
+
+        proj_del = re.fullmatch(r"/v1/projects/([^/:]+)", path)
+        if method == "DELETE" and proj_del is not None:
+            pid = urllib.parse.unquote(proj_del.group(1))
+            with self._lock:
+                self.deleted_projects.append(pid)
+                if pid in self.gcp_projects:
+                    self.gcp_projects[pid]["lifecycleState"] = "DELETE_REQUESTED"
+            return _json_response({})
+
+        op_get = re.fullmatch(r"/v1/(operations/.+)", path)
+        if method == "GET" and op_get is not None:
+            op_name = op_get.group(1)
+            with self._lock:
+                if self._project_op_errors:
+                    err = self._project_op_errors.pop(0)
+                    return _json_response({"name": op_name, "done": True, "error": err})
+            return _json_response({"name": op_name, "done": True})
+
+        # CRM organizations search / getIamPolicy / setIamPolicy
+        if method == "POST" and path == "/v1/organizations:search":
+            with self._lock:
+                return _json_response({"organizations": copy.deepcopy(self.organizations)})
+
+        org_get_iam = re.fullmatch(r"/v1/(organizations/[^/:]+):getIamPolicy", path)
+        if method == "POST" and org_get_iam is not None:
+            org_name = org_get_iam.group(1)
+            with self._lock:
+                pol = copy.deepcopy(self.org_policies.get(org_name, {"bindings": []}))
+            return _json_response(pol)
+
+        org_set_iam = re.fullmatch(r"/v1/(organizations/[^/:]+):setIamPolicy", path)
+        if method == "POST" and org_set_iam is not None:
+            org_name = org_set_iam.group(1)
+            data = cast(dict[str, Any], json.loads(body.decode("utf-8")))
+            pol = cast(dict[str, Any], data.get("policy", {}))
+            with self._lock:
+                self.org_policies[org_name] = pol
+            return _json_response(pol)
+
+        # Service Usage v1
+        su_enable = re.fullmatch(r"/v1/projects/([^/]+)/services/([^/:]+):enable", path)
+        if method == "POST" and su_enable is not None:
+            pid = urllib.parse.unquote(su_enable.group(1))
+            api_name = urllib.parse.unquote(su_enable.group(2))
+            with self._lock:
+                self.enabled_services.setdefault(pid, []).append(api_name)
+            return _json_response({"done": True})
+
+        su_list = re.fullmatch(r"/v1/projects/([^/]+)/services", path)
+        if method == "GET" and su_list is not None:
+            pid = urllib.parse.unquote(su_list.group(1))
+            with self._lock:
+                svcs = [
+                    {"name": f"projects/{pid}/services/{s}"}
+                    for s in self.enabled_services.get(pid, [])
+                ]
+            return _json_response({"services": svcs})
+
+        # IAM v1 service accounts (create, get, getIamPolicy, setIamPolicy, keys.create)
+        sa_create = re.fullmatch(r"/v1/projects/([^/]+)/serviceAccounts", path)
+        if method == "POST" and sa_create is not None:
+            pid = urllib.parse.unquote(sa_create.group(1))
+            data = cast(dict[str, Any], json.loads(body.decode("utf-8")))
+            acct_id = str(data.get("accountId", "gyb-sa"))
+            sa_email = f"{acct_id}@{pid}.iam.gserviceaccount.com"
+            with self._lock:
+                uid = str(self._next_sa_uid)
+                self._next_sa_uid += 1
+                info = {
+                    "name": f"projects/{pid}/serviceAccounts/{sa_email}",
+                    "projectId": pid,
+                    "uniqueId": uid,
+                    "email": sa_email,
+                }
+                self.service_accounts[sa_email] = info
+            return _json_response(info)
+
+        sa_keys = re.fullmatch(r"/v1/projects/([^/]+)/serviceAccounts/([^/]+)/keys", path)
+        if method == "POST" and sa_keys is not None:
+            sa_email = urllib.parse.unquote(sa_keys.group(2))
+            with self._lock:
+                self.service_account_keys_created.append(sa_email)
+            return _json_response(
+                {"name": f"projects/{sa_keys.group(1)}/serviceAccounts/{sa_email}/keys/1"}
+            )
+
+        sa_get = re.fullmatch(r"/v1/projects/([^/]+)/serviceAccounts/([^/:]+)", path)
+        if method == "GET" and sa_get is not None:
+            sa_email = urllib.parse.unquote(sa_get.group(2))
+            with self._lock:
+                sa_record = self.service_accounts.get(sa_email)
+            if sa_record is None:
+                return _google_error_response(
+                    404, reason="notFound", message=f"Service account not found: {sa_email}"
+                )
+            return _json_response(sa_record)
+
+        sa_get_iam = re.fullmatch(r"/v1/(projects/[^/]+/serviceAccounts/[^/:]+):getIamPolicy", path)
+        if method == "POST" and sa_get_iam is not None:
+            res_name = urllib.parse.unquote(sa_get_iam.group(1))
+            with self._lock:
+                pol = copy.deepcopy(self.sa_iam_policies.get(res_name, {"bindings": []}))
+            return _json_response(pol)
+
+        sa_set_iam = re.fullmatch(r"/v1/(projects/[^/]+/serviceAccounts/[^/:]+):setIamPolicy", path)
+        if method == "POST" and sa_set_iam is not None:
+            res_name = urllib.parse.unquote(sa_set_iam.group(1))
+            data = cast(dict[str, Any], json.loads(body.decode("utf-8")))
+            pol = cast(dict[str, Any], data.get("policy", {}))
+            with self._lock:
+                self.sa_iam_policies[res_name] = pol
+            return _json_response(pol)
+
+        # IAP v1 OAuth consent brand
+        iap_brand = re.fullmatch(r"/v1/projects/([^/]+)/brands", path)
+        if method == "POST" and iap_brand is not None:
+            pid = urllib.parse.unquote(iap_brand.group(1))
+            data = cast(dict[str, Any], json.loads(body.decode("utf-8")))
+            brand = {"name": f"projects/{pid}/brands/12345", **data}
+            with self._lock:
+                self.oauth_brands[pid] = brand
+            return _json_response(brand)
+
+        return None
 
     def _handle_iam_sign_jwt(self, sa_email: str, body: bytes) -> _HttpResponse:
         try:

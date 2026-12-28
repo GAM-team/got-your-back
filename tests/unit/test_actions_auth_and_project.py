@@ -1,0 +1,705 @@
+"""Unit tests for WP-06 auth/project actions, CLI commands/aliases, and --version TLS probe."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import MagicMock
+
+import google.auth
+import google.auth.exceptions
+import google.auth.iam
+import pytest
+from click.testing import CliRunner
+from google.oauth2 import service_account
+from google.oauth2.credentials import Credentials
+
+from gyb.actions.check_sa import (
+    AuthLoginOptions,
+    build_dwd_admin_url,
+    run_auth_login,
+    run_auth_revoke,
+    run_auth_status,
+    run_check_service_account,
+)
+from gyb.actions.project import (
+    BOOTSTRAP_OAUTH_CLIENT_ID,
+    BOOTSTRAP_OAUTH_CLIENT_SECRET,
+    ORG_PROJECT_CREATOR_ROLE,
+    PROJECT_REQUIRED_APIS,
+    SERVICE_ACCOUNT_ID,
+    ProjectCreateOptions,
+    ProjectDeleteOptions,
+    generate_project_id,
+    run_project_create,
+    run_project_delete,
+    validate_oauth_client_credentials,
+    write_client_secrets_file,
+)
+from gyb.api.cloud_setup import CloudSetupClient, ServiceAccountInfo
+from gyb.api.transport import TlsProbeResult
+from gyb.auth.scopes import DWD_CHECK_SCOPES, SCOPE_DRIVE_APPDATA, SCOPE_EMAIL, SCOPE_GMAIL_MODIFY
+from gyb.auth.store import save_token, token_file_path
+from gyb.cli.main import cli
+from gyb.config.constants import AuthMode
+from gyb.config.settings import (
+    GlobalOptions,
+    ProjectConfig,
+    load_project_config,
+    save_project_config,
+)
+from gyb.exceptions import (
+    ApiError,
+    AuthError,
+    ConfigError,
+    DelegationCheckFailedError,
+    LegacyServiceAccountFileError,
+    MissingClientSecretsError,
+    TransportError,
+)
+
+
+def _make_fake_creds(
+    email_scopes: list[str] | None = None,
+    *,
+    token: str = "tok-123",
+    refresh_token: str | None = "ref-456",
+) -> Credentials:
+    creds_ctor: Any = Credentials
+    return cast(
+        Credentials,
+        creds_ctor(
+            token=token,
+            refresh_token=refresh_token,
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id="cid-1",
+            client_secret="csec-1",
+            scopes=email_scopes or [SCOPE_EMAIL, SCOPE_GMAIL_MODIFY, SCOPE_DRIVE_APPDATA],
+        ),
+    )
+
+
+class TestAuthLoginAndRevoke:
+    """Unit tests for gyb auth login and gyb auth revoke / gyb revoke."""
+
+    def test_auth_login_force_and_scope_flags(
+        self,
+        isolated_env: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        captured: dict[str, Any] = {}
+
+        def fake_pkce(email: str, scopes: Any, **kwargs: Any) -> Credentials:
+            captured["email"] = email
+            captured["scopes"] = tuple(scopes)
+            captured["headless"] = kwargs.get("headless")
+            creds = _make_fake_creds(list(scopes))
+            save_token(isolated_env, email, creds)
+            return creds
+
+        monkeypatch.setattr("gyb.actions.check_sa.run_pkce_oauth_flow", fake_pkce)
+        lines: list[str] = []
+        opts = GlobalOptions(email="alice@example.com", config_dir=isolated_env)
+
+        report = run_auth_login(
+            opts,
+            AuthLoginOptions(
+                headless=True,
+                scopes_preset="full",
+                include_groups=True,
+                include_quota=False,
+                force=True,
+            ),
+            http=MagicMock(),
+            output_fn=lines.append,
+        )
+
+        assert report.email == "alice@example.com"
+        assert report.reauthenticated is True
+        assert report.token_path == token_file_path(isolated_env, "alice@example.com")
+        assert "https://mail.google.com/" in captured["scopes"]
+        assert "https://www.googleapis.com/auth/apps.groups.migration" in captured["scopes"]
+        assert SCOPE_DRIVE_APPDATA not in captured["scopes"]
+        assert captured["headless"] is True
+        assert any("Token saved to:" in line for line in lines)
+
+    def test_auth_revoke_rejects_adc_with_exit_5(self, isolated_env: Path) -> None:
+        opts = GlobalOptions(
+            email="alice@example.com",
+            auth_mode=AuthMode.ADC,
+            config_dir=isolated_env,
+        )
+        with pytest.raises(AuthError) as exc_info:
+            run_auth_revoke(opts)
+        assert exc_info.value.exit_code == 5
+
+    def test_auth_revoke_removes_json_and_legacy_cfg_immediately(
+        self,
+        isolated_env: Path,
+        cli_runner: CliRunner,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        email = "bob@example.com"
+        save_token(isolated_env, email, _make_fake_creds())
+        legacy_cfg = isolated_env / f"{email}.cfg"
+        legacy_cfg.write_text(json.dumps({"refresh_token": "old-ref"}), encoding="utf-8")
+
+        revoked_calls: list[tuple[str, str]] = []
+        fake_http = MagicMock()
+
+        def fake_request(uri: str, method: str = "GET", body: str = "", **kwargs: Any) -> Any:
+            revoked_calls.append((method, uri))
+            return (MagicMock(status=200), b"{}")
+
+        def _fake_http_factory(_opts: Any) -> Any:
+            return fake_http
+
+        fake_http.request.side_effect = fake_request
+        monkeypatch.setattr("gyb.actions.check_sa.create_action_http", _fake_http_factory)
+
+        res = cli_runner.invoke(cli, ["revoke", "-e", email, "--no-update-check"])
+        assert res.exit_code == 0, res.output
+        assert "Revoked OAuth token for bob@example.com" in res.output
+        assert not token_file_path(isolated_env, email).exists()
+        assert not legacy_cfg.exists()
+        assert len(revoked_calls) == 1
+        assert revoked_calls[0][1] == "https://oauth2.googleapis.com/revoke"
+
+        # Second revoke when no token exists is a clean no-op
+        res2 = cli_runner.invoke(cli, ["auth", "revoke", "-e", email, "--no-update-check"])
+        assert res2.exit_code == 0
+        assert "No stored OAuth token found" in res2.output
+
+        # Top-level revoke with -s exits 5
+        res_sa = cli_runner.invoke(cli, ["revoke", "-s", "-e", email, "--no-update-check"])
+        assert res_sa.exit_code == 5
+
+
+class TestCheckServiceAccountAndStatus:
+    """Unit tests for gyb auth check-service-account and gyb auth status."""
+
+    def test_check_service_account_keyless_adc_pass_and_iam_client_id(
+        self,
+        isolated_env: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        class FakeWifCreds:
+            service_account_email = "gyb-sa@demo-proj.iam.gserviceaccount.com"
+            valid = True
+            token = "wif-tok"
+
+        def _fake_default(**_kw: Any) -> tuple[Any, str]:
+            return (FakeWifCreds(), "demo-proj")
+
+        def _fake_signer(**_kw: Any) -> Any:
+            return MagicMock()
+
+        monkeypatch.setattr(google.auth, "default", _fake_default)
+        monkeypatch.setattr(google.auth.iam, "Signer", _fake_signer)
+
+        real_sa_cls = service_account.Credentials
+
+        class _FakeDelegatedSA:
+            def __new__(cls, **kwargs: Any) -> Any:
+                m = MagicMock(spec=real_sa_cls)
+                m.token = f"delegated:{' '.join(kwargs['scopes'])}"
+                m.refresh.return_value = None
+                return m
+
+        monkeypatch.setattr(service_account, "Credentials", _FakeDelegatedSA)
+
+        iam_svc = MagicMock()
+        iam_get = iam_svc.projects.return_value.serviceAccounts.return_value.get
+        iam_get.return_value.execute.return_value = {"uniqueId": "109876543210987654321"}
+
+        oa2_svc = MagicMock()
+
+        def fake_tokeninfo(*, access_token: str) -> Any:
+            scopes_str = access_token.split(":", 1)[1]
+            req = MagicMock()
+            req.execute.return_value = {
+                "email": "user@example.com",
+                "scope": scopes_str,
+            }
+            return req
+
+        oa2_svc.tokeninfo.side_effect = fake_tokeninfo
+
+        lines: list[str] = []
+        opts = GlobalOptions(email="user@example.com", config_dir=isolated_env)
+        report = run_check_service_account(
+            opts,
+            http=MagicMock(),
+            oauth2_service=oa2_svc,
+            iam_service=iam_svc,
+            output_fn=lines.append,
+        )
+
+        assert report.all_passed is True
+        assert report.client_id == "109876543210987654321"
+        assert len(report.results) == 4
+        assert all(r.passed for r in report.results)
+        assert any(
+            "All scopes passed! Service account 109876543210987654321 is fully authorized." in line
+            for line in lines
+        )
+
+    def test_check_service_account_partial_fail_prints_dwd_url_and_exits_3(
+        self,
+        isolated_env: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        save_project_config(
+            isolated_env,
+            ProjectConfig(
+                project_id="demo-proj",
+                service_account_email="gyb-sa@demo-proj.iam.gserviceaccount.com",
+                service_account_client_id="555444333222111",
+            ),
+        )
+
+        class FakeUserAdc:
+            valid = True
+            token = "user-tok"
+
+        def _fake_default(**_kw: Any) -> tuple[Any, str]:
+            return (FakeUserAdc(), "demo-proj")
+
+        def _fake_signer(**_kw: Any) -> Any:
+            return MagicMock()
+
+        monkeypatch.setattr(google.auth, "default", _fake_default)
+        monkeypatch.setattr(google.auth.iam, "Signer", _fake_signer)
+
+        real_sa_cls = service_account.Credentials
+
+        class _FakeDelegatedSA:
+            def __new__(cls, **kwargs: Any) -> Any:
+                m = MagicMock(spec=real_sa_cls)
+                req_scopes = kwargs["scopes"]
+                if "https://mail.google.com/" in req_scopes:
+                    err_cls: Any = google.auth.exceptions.RefreshError
+                    m.refresh.side_effect = err_cls("unauthorized_client")
+                else:
+                    m.token = f"delegated:{' '.join(req_scopes)}"
+                return m
+
+        monkeypatch.setattr(service_account, "Credentials", _FakeDelegatedSA)
+
+        # IAM read fails -> must fall back to config.toml service_account_client_id
+        iam_svc = MagicMock()
+        iam_get = iam_svc.projects.return_value.serviceAccounts.return_value.get
+        iam_get.return_value.execute.side_effect = RuntimeError("permission denied")
+
+        def _fake_tokeninfo(*, access_token: str) -> Any:
+            return MagicMock(
+                execute=MagicMock(
+                    return_value={
+                        "email": "user@example.com",
+                        "scope": access_token.split(":", 1)[1],
+                    }
+                )
+            )
+
+        oa2_svc = MagicMock()
+        oa2_svc.tokeninfo.side_effect = _fake_tokeninfo
+
+        lines: list[str] = []
+        opts = GlobalOptions(email="user@example.com", config_dir=isolated_env)
+        with pytest.raises(DelegationCheckFailedError) as exc_info:
+            run_check_service_account(
+                opts,
+                http=MagicMock(),
+                oauth2_service=oa2_svc,
+                iam_service=iam_svc,
+                output_fn=lines.append,
+            )
+
+        assert exc_info.value.exit_code == 3
+        combined = "\n".join(lines)
+        assert "FAIL" in combined
+        assert "PASS" in combined
+        expected_url = build_dwd_admin_url(
+            "555444333222111",
+            tuple(sorted(set(DWD_CHECK_SCOPES.values()))),
+        )
+        assert expected_url in combined
+        assert "clientIdToAdd=555444333222111" in combined
+        assert "clientScopeToAdd=" in combined
+
+    def test_check_service_account_detects_legacy_oauth2service_json(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        legacy_file = isolated_env / "oauth2service.json"
+        legacy_file.write_text(
+            json.dumps({"client_email": "old-sa@proj.iam.gserviceaccount.com"}),
+            encoding="utf-8",
+        )
+
+        def raise_no_adc(**kw: Any) -> Any:
+            err_cls: Any = google.auth.exceptions.DefaultCredentialsError
+            raise err_cls("no adc")
+
+        monkeypatch.setattr(google.auth, "default", raise_no_adc)
+
+        opts = GlobalOptions(email="user@example.com", config_dir=isolated_env)
+        with pytest.raises(LegacyServiceAccountFileError) as exc_info:
+            run_check_service_account(opts, http=MagicMock(), cwd=tmp_path)
+
+        assert exc_info.value.exit_code == 6
+        assert "GOOGLE_APPLICATION_CREDENTIALS" in str(exc_info.value)
+        assert "old-sa@proj.iam.gserviceaccount.com" in str(exc_info.value)
+
+    def test_auth_status_reports_tokens_adc_and_legacy_files(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        write_client_secrets_file(
+            isolated_env,
+            project_id="gyb-project-abc-def-ghi",
+            client_id="cid-99",
+            client_secret="csec-99",
+        )
+        save_project_config(
+            isolated_env,
+            ProjectConfig(
+                project_id="gyb-project-abc-def-ghi",
+                service_account_email="gyb-sa@gyb-project-abc-def-ghi.iam.gserviceaccount.com",
+                service_account_client_id="1234567890",
+            ),
+        )
+        save_token(isolated_env, "alice@example.com", _make_fake_creds())
+        (isolated_env / "legacy@example.com.cfg").write_text("{}", encoding="utf-8")
+        (isolated_env / "oauth2service.json").write_text(
+            json.dumps({"client_email": "old@proj.iam.gserviceaccount.com"}),
+            encoding="utf-8",
+        )
+
+        def raise_no_adc(**kw: Any) -> Any:
+            err_cls: Any = google.auth.exceptions.DefaultCredentialsError
+            raise err_cls("no adc")
+
+        monkeypatch.setattr(google.auth, "default", raise_no_adc)
+
+        lines: list[str] = []
+        opts = GlobalOptions(email="alice@example.com", config_dir=isolated_env)
+        report = run_auth_status(opts, cwd=tmp_path, exe_dir=None, output_fn=lines.append)
+
+        assert report.client_secrets_present is True
+        assert report.token_present is True
+        assert report.adc_type == "unconfigured"
+        assert (
+            report.service_account_email == "gyb-sa@gyb-project-abc-def-ghi.iam.gserviceaccount.com"
+        )
+        assert len(report.legacy_cfg_files) == 1
+        assert report.legacy_sa_path is not None
+
+        output = "\n".join(lines)
+        assert f"Config Directory: {isolated_env}" in output
+        assert "OAuth client_secrets.json: present" in output
+        assert "3LO Token (alice@example.com): present" in output
+        assert "Active ADC Credential Type: unconfigured" in output
+        assert "legacy@example.com.cfg" in output
+        assert "GOOGLE_APPLICATION_CREDENTIALS" in output
+
+
+class TestProjectCreateAndDelete:
+    """Unit tests for gyb project create / delete and top-level aliases."""
+
+    def test_generate_project_id_format(self) -> None:
+        pid = generate_project_id()
+        assert pid.startswith("gyb-project-")
+        parts = pid.split("-")
+        assert len(parts) == 5
+        assert all(len(p) == 3 and p.isalnum() for p in parts[2:])
+
+    def test_project_create_guard_existing_client_secrets_exits_5(
+        self,
+        isolated_env: Path,
+    ) -> None:
+        (isolated_env / "client_secrets.json").write_text("{}", encoding="utf-8")
+        opts = GlobalOptions(email="admin@example.com", config_dir=isolated_env)
+        with pytest.raises(ConfigError) as exc_info:
+            run_project_create(opts, ProjectCreateOptions(force=False))
+        assert exc_info.value.exit_code == 5
+
+    def test_project_create_full_flow_with_org_iam_and_tos_recovery_keyless(
+        self,
+        isolated_env: Path,
+    ) -> None:
+        client = MagicMock(spec=CloudSetupClient)
+        client.create_project.return_value = {"name": "operations/pc.gyb-project-111-222-333"}
+        # 1st attempt: No org perm -> auto-grants roles/resourcemanager.projectCreator
+        # 2nd attempt: ToS violation -> prompts user
+        # 3rd attempt: succeeds!
+        client.get_operation.side_effect = [
+            {"done": True, "error": {"message": "No permission to create project in organization"}},
+            {
+                "done": True,
+                "error": {
+                    "details": [
+                        {"violations": [{"description": "Callers must accept Terms of Service"}]}
+                    ]
+                },
+            },
+            {"done": False},
+            {"done": True},
+        ]
+        client.search_organizations.return_value = [{"name": "organizations/999"}]
+        client.get_organization_iam_policy.return_value = {"bindings": []}
+        client.create_service_account.return_value = ServiceAccountInfo(
+            name="projects/gyb-project-111-222-333/serviceAccounts/gyb-sa@gyb-project-111-222-333.iam.gserviceaccount.com",
+            email="gyb-sa@gyb-project-111-222-333.iam.gserviceaccount.com",
+            unique_id="98765432109876543210",
+            project_id="gyb-project-111-222-333",
+        )
+        # IAP brand 400 ignored softly
+        client.create_oauth_brand.side_effect = ApiError(
+            "brand exists", status_code=400, reason="badRequest"
+        )
+
+        # Fake HTTP for OAuth client validation: 1st invalid, 2nd invalid_grant (valid!)
+        fake_http = MagicMock()
+        fake_http.request.side_effect = [
+            (
+                MagicMock(status=401),
+                json.dumps(
+                    {"error": "invalid_client", "error_description": "Unauthorized"}
+                ).encode(),
+            ),
+            (
+                MagicMock(status=400),
+                json.dumps(
+                    {"error": "invalid_grant", "error_description": "Malformed auth code."}
+                ).encode(),
+            ),
+        ]
+
+        # Inputs: ToS press enter, bad creds, then good client id (w/ leading blank) & secret
+        inputs = iter(
+            [
+                "",
+                "bad-id",
+                "bad-sec",
+                "",
+                "good-client-id.apps.googleusercontent.com",
+                "good-secret",
+            ]
+        )
+        lines: list[str] = []
+        opts = GlobalOptions(email="admin@example.com", config_dir=isolated_env)
+
+        report = run_project_create(
+            opts,
+            ProjectCreateOptions(force=False),
+            cloud_client=client,
+            http=fake_http,
+            project_id="gyb-project-111-222-333",
+            is_tty=True,
+            sleeper=lambda _s: None,
+            input_fn=lambda _p: next(inputs),
+            output_fn=lines.append,
+        )
+
+        assert report.project_id == "gyb-project-111-222-333"
+        assert report.enabled_apis == PROJECT_REQUIRED_APIS
+        assert "iam.googleapis.com" in report.enabled_apis
+        assert "iamcredentials.googleapis.com" in report.enabled_apis
+
+        # Org IAM self-grant happened
+        client.set_organization_iam_policy.assert_called_once()
+        org_policy_arg = client.set_organization_iam_policy.call_args.args[1]
+        assert org_policy_arg["bindings"][0]["role"] == ORG_PROJECT_CREATOR_ROLE
+        assert "user:admin@example.com" in org_policy_arg["bindings"][0]["members"]
+
+        # Keyless SA created with account_id="gyb-sa" and tokenCreator granted
+        client.create_service_account.assert_called_once_with(
+            "gyb-project-111-222-333",
+            account_id=SERVICE_ACCOUNT_ID,
+            display_name="GYB Project Service Account",
+        )
+        client.grant_service_account_token_creator.assert_called_once_with(
+            report.service_account.name,
+            "user:admin@example.com",
+        )
+
+        # config.toml persisted cleanly
+        saved_cfg = load_project_config(isolated_env)
+        assert saved_cfg.project_id == "gyb-project-111-222-333"
+        assert (
+            saved_cfg.service_account_email
+            == "gyb-sa@gyb-project-111-222-333.iam.gserviceaccount.com"
+        )
+        assert saved_cfg.service_account_client_id == "98765432109876543210"
+
+        # client_secrets.json written with 0600 permissions
+        secrets_data = json.loads(report.client_secrets_path.read_text(encoding="utf-8"))
+        assert secrets_data["installed"]["client_id"] == "good-client-id.apps.googleusercontent.com"
+        assert secrets_data["installed"]["client_secret"] == "good-secret"
+        assert secrets_data["installed"]["project_id"] == "gyb-project-111-222-333"
+        if os.name != "nt":
+            mode = stat.S_IMODE(report.client_secrets_path.stat().st_mode)
+            assert mode == 0o600
+
+    def test_bootstrap_oauth_client_constants(self) -> None:
+        assert BOOTSTRAP_OAUTH_CLIENT_ID.startswith("297408095146-")
+        assert len(BOOTSTRAP_OAUTH_CLIENT_SECRET) > 10
+
+    def test_validate_oauth_client_credentials_variants(self) -> None:
+        http = MagicMock()
+        http.request.return_value = (
+            MagicMock(status=400),
+            json.dumps({"error": "invalid_grant", "error_description": "Bad code"}).encode(),
+        )
+        assert validate_oauth_client_credentials("cid", "sec", http=http) is True
+
+        http.request.return_value = (
+            MagicMock(status=401),
+            json.dumps(
+                {
+                    "error": "invalid_client",
+                    "error_description": "The OAuth client was not found.",
+                }
+            ).encode(),
+        )
+        msgs: list[str] = []
+        assert (
+            validate_oauth_client_credentials("bad", "sec", http=http, output_fn=msgs.append)
+            is False
+        )
+        assert any("Invalid Client ID" in m for m in msgs)
+
+    def test_project_delete_filters_confirm_and_current(self, isolated_env: Path) -> None:
+        write_client_secrets_file(
+            isolated_env,
+            project_id="gyb-project-aaa-bbb-ccc",
+            client_id="cid",
+            client_secret="sec",
+        )
+        client = MagicMock(spec=CloudSetupClient)
+        opts = GlobalOptions(email="admin@example.com", config_dir=isolated_env)
+
+        # 1. Declining confirmation aborts without calling delete_project
+        aborted = run_project_delete(
+            opts,
+            ProjectDeleteOptions(project_filter="current", yes=False),
+            cloud_client=client,
+            is_tty=True,
+            confirm_fn=lambda _p: False,
+            output_fn=lambda _s: None,
+        )
+        assert aborted.aborted is True
+        assert aborted.deleted_project_ids == ()
+        client.delete_project.assert_not_called()
+
+        # 2. --yes deletes current project
+        deleted = run_project_delete(
+            opts,
+            ProjectDeleteOptions(project_filter="current", yes=True),
+            cloud_client=client,
+            is_tty=True,
+            output_fn=lambda _s: None,
+        )
+        assert deleted.deleted_project_ids == ("gyb-project-aaa-bbb-ccc",)
+        client.delete_project.assert_called_once_with("gyb-project-aaa-bbb-ccc", soft_errors=True)
+
+        # 3. Filter 'gyb' queries id:gyb-project-* and skips DELETE_REQUESTED
+        client.reset_mock()
+        client.list_projects.return_value = [
+            {"projectId": "gyb-project-111-111-111", "lifecycleState": "ACTIVE"},
+            {"projectId": "gyb-project-222-222-222", "lifecycleState": "DELETE_REQUESTED"},
+        ]
+        res_gyb = run_project_delete(
+            opts,
+            ProjectDeleteOptions(project_filter="gyb", yes=True),
+            cloud_client=client,
+            is_tty=False,
+            output_fn=lambda _s: None,
+        )
+        client.list_projects.assert_called_once_with("id:gyb-project-*")
+        assert res_gyb.deleted_project_ids == ("gyb-project-111-111-111",)
+
+        # 4. Invalid filter raises ConfigError (exit 3)
+        with pytest.raises(ConfigError) as exc_info:
+            run_project_delete(
+                opts,
+                ProjectDeleteOptions(project_filter="INVALID PROJECT!", yes=True),
+                cloud_client=client,
+            )
+        assert exc_info.value.exit_code == 3
+
+        # 5. Missing client_secrets.json and config.toml on 'current' -> exit 14
+        (isolated_env / "client_secrets.json").unlink()
+        with pytest.raises(MissingClientSecretsError) as miss_exc:
+            run_project_delete(
+                opts,
+                ProjectDeleteOptions(project_filter="current", yes=True),
+                cloud_client=client,
+            )
+        assert miss_exc.value.exit_code == 14
+
+
+class TestVersionTlsDiagnostics:
+    """Unit tests for full --version output, BoringSSL/OpenSSL lines, and TLS probe."""
+
+    def test_version_with_mocked_tls_probe_and_custom_config_dir(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        custom_dir = tmp_path / "custom-gyb-cfg"
+
+        def _fake_probe(**_kw: Any) -> TlsProbeResult:
+            return TlsProbeResult(
+                host="gmail.googleapis.com",
+                port=443,
+                tls_version="TLSv1.3",
+                cipher_name="TLS_AES_256_GCM_SHA384",
+                cipher_bits=256,
+                openssl_version="BoringSSL 0.0.0",
+                ssl_library="BoringSSL",
+                mtls_enabled=False,
+            )
+
+        monkeypatch.setattr("gyb.cli.main.probe_tls_connection", _fake_probe)
+        res = cli_runner.invoke(cli, ["--config-dir", str(custom_dir), "--version"])
+        assert res.exit_code == 0, res.output
+        assert f"ConfigDir: {custom_dir}" in res.output
+        assert "Platform: " in res.output
+        assert "gmail.googleapis.com connects using TLSv1.3 TLS_AES_256_GCM_SHA384" in res.output
+
+    def test_version_handles_offline_tls_probe_gracefully_and_no_probe(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def fail_probe(**kw: Any) -> Any:
+            raise TransportError("DNS lookup failed")
+
+        monkeypatch.setattr("gyb.cli.main.probe_tls_connection", fail_probe)
+        res_offline = cli_runner.invoke(cli, ["--version"])
+        assert res_offline.exit_code == 0
+        assert "TLS probe unavailable" in res_offline.output
+
+        # --no-probe must not call probe_tls_connection at all
+        called: list[bool] = []
+
+        def _spy_probe(**_kw: Any) -> None:
+            called.append(True)
+
+        monkeypatch.setattr("gyb.cli.main.probe_tls_connection", _spy_probe)
+        res_no_probe = cli_runner.invoke(cli, ["--version", "--no-probe"])
+        assert res_no_probe.exit_code == 0
+        assert called == []
+        assert "connects using" not in res_no_probe.output
