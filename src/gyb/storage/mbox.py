@@ -75,13 +75,25 @@ class MboxMessage:
         ASCII / UTF-8 / Latin-1 and RFC 2047 encoded words safely without scanning
         past the first blank separator line into the message body.
         """
+        if not self.raw_bytes or self.raw_bytes.startswith((b"\n", b"\r\n")):
+            return ""
+
+        lf_sep = self.raw_bytes.find(b"\n\n")
+        crlf_sep = self.raw_bytes.find(b"\r\n\r\n")
+        if lf_sep != -1 and (crlf_sep == -1 or lf_sep < crlf_sep):
+            header_block = self.raw_bytes[:lf_sep]
+        elif crlf_sep != -1:
+            header_block = self.raw_bytes[:crlf_sep]
+        else:
+            header_block = self.raw_bytes
+
         target_prefix = name.strip().encode("ascii").lower() + b":"
         prefix_len = len(target_prefix)
 
         found = False
         header_parts: list[bytes] = []
 
-        for raw_line in self.raw_bytes.split(b"\n"):
+        for raw_line in header_block.split(b"\n"):
             line = raw_line[:-1] if raw_line.endswith(b"\r") else raw_line
             if not line:
                 # Reached blank line separating headers from body.

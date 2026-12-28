@@ -402,22 +402,29 @@ jobs:
           create_credentials_file: true
           export_environment_variables: true
 
-      - name: Decrypt legacy creds.tar.gpg into runner temp (Track B)
+      - name: Decrypt legacy creds.tar.gpg into temp dir
         if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository_owner == 'GAM-team'
         env:
           PASSCODE: ${{ secrets.PASSCODE }}
         run: |
           if [[ -z "${PASSCODE:-}" ]]; then
-            echo "PASSCODE secret is empty; skipping Track B legacy decryption."
+            echo "PASSCODE secret is empty; skipping legacy credential decryption."
             exit 0
           fi
-          mkdir -p "${RUNNER_TEMP}/legacy-creds"
-          chmod 700 "${RUNNER_TEMP}/legacy-creds" || true
-          gpg --quiet --batch --yes --decrypt --passphrase="${PASSCODE}" \
-            --output "${RUNNER_TEMP}/creds.tar" ".github/actions/creds.tar.gpg"
-          tar xf "${RUNNER_TEMP}/creds.tar" --directory "${RUNNER_TEMP}/legacy-creds"
-          rm -f "${RUNNER_TEMP}/creds.tar"
-          echo "GYB_ITEST_LEGACY_CREDS_DIR=${RUNNER_TEMP}/legacy-creds" >> "${GITHUB_ENV}"
+          CREDS_DIR="$(mktemp -d)"
+          chmod 700 "${CREDS_DIR}" || true
+          export gybpath="${CREDS_DIR}"
+          source .github/actions/decrypt.sh .github/actions/creds.tar.gpg creds.tar
+          rm -f creds.tar
+          NATIVE_CREDS_DIR="${CREDS_DIR}"
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            NATIVE_CREDS_DIR="$(cygpath -w "${CREDS_DIR}")"
+          fi
+          echo "GYB_ITEST_LEGACY_CREDS_DIR=${NATIVE_CREDS_DIR}" >> "${GITHUB_ENV}"
+          echo "GYB_ITEST_RAW_CREDS_DIR=${CREDS_DIR}" >> "${GITHUB_ENV}"
+          if [[ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" && -f "${CREDS_DIR}/oauth2service.json" ]]; then
+            echo "GOOGLE_APPLICATION_CREDENTIALS=${NATIVE_CREDS_DIR}/oauth2service.json" >> "${GITHUB_ENV}"
+          fi
 
       - name: Run live Google Workspace integration suite against compiled binary
         if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository_owner == 'GAM-team'
@@ -433,7 +440,10 @@ jobs:
       - name: Clean up decrypted legacy credentials
         if: always()
         run: |
-          rm -rf "${RUNNER_TEMP}/legacy-creds" "${RUNNER_TEMP}/creds.tar"
+          if [[ -n "${GYB_ITEST_RAW_CREDS_DIR:-}" ]]; then
+            rm -rf "${GYB_ITEST_RAW_CREDS_DIR}"
+          fi
+          rm -f creds.tar
 
       - name: Archive artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

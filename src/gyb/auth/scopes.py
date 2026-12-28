@@ -100,6 +100,37 @@ def scopes_satisfied(granted: Collection[str], required: Collection[str]) -> boo
     return all(normalize_scope(req) in expanded for req in required if req.strip())
 
 
+_GMAIL_SCOPES: frozenset[str] = frozenset(
+    {
+        SCOPE_GMAIL_FULL,
+        SCOPE_GMAIL_MODIFY,
+        SCOPE_GMAIL_READONLY,
+        SCOPE_GMAIL_INSERT,
+        SCOPE_GMAIL_LABELS,
+    }
+)
+
+
+def canonicalize_adc_scopes(scopes: Collection[str]) -> tuple[str, ...]:
+    """Canonicalize scopes for Google Workspace Service Account / ADC DwD.
+
+    Google Workspace Admin Console Domain-Wide Delegation checks exact scope
+    strings against the Admin Console allowlist (where ``gyb check-service-account``
+    authorizes ``https://mail.google.com/`` rather than granular ``gmail.readonly``
+    or ``gmail.insert`` scopes). Mapping all Gmail scopes to ``SCOPE_GMAIL_FULL``
+    matches GYB 1.97/1.98 behavior and prevents ``unauthorized_client`` errors.
+    """
+    ordered: list[str] = []
+    for raw in scopes:
+        canonical = normalize_scope(raw)
+        if not canonical:
+            continue
+        mapped = SCOPE_GMAIL_FULL if canonical in _GMAIL_SCOPES else canonical
+        if mapped not in ordered:
+            ordered.append(mapped)
+    return tuple(ordered)
+
+
 def scopes_for_command(command: str, *, include_email: bool = False) -> tuple[str, ...]:
     """Return the least-privilege scopes required for a GYB CLI command."""
     key = command.strip().lower()
@@ -151,6 +182,7 @@ __all__ = [
     "SCOPE_IAM",
     "SCOPE_IMPLIES",
     "SCOPE_PRESETS",
+    "canonicalize_adc_scopes",
     "expand_granted_scopes",
     "normalize_scope",
     "scopes_for_command",

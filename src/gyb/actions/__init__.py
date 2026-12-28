@@ -13,7 +13,7 @@ from gyb.api.rate_limit import AdaptiveRateLimiter
 from gyb.api.transport import GybHttp, create_http
 from gyb.auth.adc import get_adc_credentials
 from gyb.auth.oauth import CLIENT_SECRETS_FILENAME, get_oauth_credentials
-from gyb.auth.scopes import scopes_for_command
+from gyb.auth.scopes import canonicalize_adc_scopes, scopes_for_command
 from gyb.auth.store import legacy_cfg_path, token_file_path
 from gyb.config.constants import AuthMode
 from gyb.config.settings import GlobalOptions
@@ -74,7 +74,7 @@ def resolve_credentials(
     if _should_use_adc(opts, effective_actor):
         return get_adc_credentials(
             effective_actor,
-            scopes,
+            canonicalize_adc_scopes(scopes),
             config_dir=opts.config_dir,
             service_account_email=opts.service_account_email,
             http=http_obj,

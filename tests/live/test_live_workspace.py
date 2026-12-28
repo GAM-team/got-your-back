@@ -328,12 +328,13 @@ class TestLiveTrackBLegacyCredsCompatibility:
         group_email = _resolve_group_email()
         client_secrets = creds_dir / "client_secrets.json"
         legacy_cfg = creds_dir / f"{user_email}.cfg"
-        if not client_secrets.is_file() or not legacy_cfg.is_file():
-            pytest.skip(f"Missing legacy 3LO credentials for {user_email} in {creds_dir}")
+        if not legacy_cfg.is_file():
+            pytest.skip(f"Missing legacy 3LO {user_email}.cfg in {creds_dir}")
 
         cfg_copy = tmp_path / "legacy-3lo-config"
         cfg_copy.mkdir()
-        shutil.copy2(client_secrets, cfg_copy / "client_secrets.json")
+        if client_secrets.is_file():
+            shutil.copy2(client_secrets, cfg_copy / "client_secrets.json")
         shutil.copy2(legacy_cfg, cfg_copy / f"{user_email}.cfg")
 
         # Strip GOOGLE_APPLICATION_CREDENTIALS so this track strictly tests 3LO OAuth

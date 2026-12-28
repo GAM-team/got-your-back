@@ -7,12 +7,17 @@ import re
 import socket
 import ssl
 import sys
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
 from typing import Any, cast
+
+# Suppress urllib3's spurious NotOpenSSLWarning when running under BoringSSL
+if "boringssl" in ssl.OPENSSL_VERSION.lower():
+    warnings.filterwarnings("ignore", message=".*urllib3 v2 only supports OpenSSL.*")
 
 import googleapiclient.discovery
 import googleapiclient.errors

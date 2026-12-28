@@ -247,13 +247,23 @@ class TestSharedActionHelpers:
         monkeypatch.setattr("gyb.actions.get_oauth_credentials", fake_oauth)
 
         # Explicit ADC
+        captured_adc_scopes: list[tuple[str, ...]] = []
+
+        def fake_adc_capture(email: str, scopes: Any, **kwargs: Any) -> str:
+            calls.append("adc")
+            captured_adc_scopes.append(tuple(scopes))
+            return "adc-creds"
+
+        monkeypatch.setattr("gyb.actions.get_adc_credentials", fake_adc_capture)
+
         res_adc = resolve_credentials(
             GlobalOptions(email="u@e.com", auth_mode=AuthMode.ADC, config_dir=isolated_env),
-            ("s1",),
+            ("https://www.googleapis.com/auth/gmail.readonly",),
             target_email="u@e.com",
             http=object(),  # type: ignore[arg-type]
         )
         assert res_adc == "adc-creds"
+        assert captured_adc_scopes == [("https://mail.google.com/",)]
 
         # Explicit OAuth
         res_oauth = resolve_credentials(
