@@ -10,14 +10,13 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 import click
 
 from gyb.actions import build_gmail_client, default_backup_folder, require_email
-from gyb.api.batch import DEFAULT_MAX_BATCH_BYTES
+from gyb.api.concurrency import DEFAULT_MAX_INFLIGHT_BYTES, MAX_CONCURRENT_STREAMS, StreamItem
 from gyb.api.gmail import (
-    GMAIL_JSON_IMPORT_THRESHOLD_BYTES,
     GmailClient,
     GmailImportSpec,
     GmailLabel,
@@ -37,6 +36,7 @@ from gyb.storage.resume import RestoreResumeStore, resolve_resume_db_path
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 
 DEFAULT_RESTORE_CLEANUP_FROM = "GYB Restore <gyb-restore@gyb-restore.local>"
+DEFAULT_RESTORE_MAX_STREAMS = 8
 
 
 def default_cleanup_date() -> str:
@@ -59,8 +59,13 @@ class RestoreOptions:
     cleanup_from: str = DEFAULT_RESTORE_CLEANUP_FROM
     extra_reserved_labels: tuple[str, ...] = ()
     extra_system_labels: tuple[str, ...] = ()
-    batch_size: int = 1
+    max_streams: int = DEFAULT_RESTORE_MAX_STREAMS
     read_only: bool = False
+    batch_size: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.batch_size is not None:
+            object.__setattr__(self, "max_streams", self.batch_size)
 
 
 @dataclass(slots=True, frozen=True)
@@ -91,17 +96,6 @@ def _print_warning(message: str, *, quiet: bool, stream: TextIO | None = None) -
     target.flush()
 
 
-def _base64_encoded_len(num_bytes: int) -> int:
-    return ((num_bytes + 2) // 3) * 4
-
-
-def _is_invalid_thread_error(err: ApiError) -> bool:
-    if err.status_code != 400:
-        return False
-    lowered = str(err).lower()
-    return "thread" in lowered and ("invalid" in lowered or "not found" in lowered)
-
-
 def _is_soft_import_error(err: ApiError) -> bool:
     return isinstance(err, PayloadTooLargeError) or err.status_code in {400, 413}
 
@@ -114,8 +108,11 @@ def _validate_restore_options(
 ) -> None:
     if restore_opts.label_prefix and restore_opts.strip_labels:
         raise ConfigError("Cannot combine --label-prefix with --strip-labels.")
-    if not (1 <= restore_opts.batch_size <= 100):
-        raise ConfigError(f"--batch-size must be between 1 and 100, got {restore_opts.batch_size}.")
+    if not (1 <= restore_opts.max_streams <= MAX_CONCURRENT_STREAMS):
+        raise ConfigError(
+            f"--max-streams must be between 1 and {MAX_CONCURRENT_STREAMS}, "
+            f"got {restore_opts.max_streams}."
+        )
     if not folder.exists():
         raise ConfigError(f"Local folder does not exist: {folder}")
     if require_sqlite_db:
@@ -220,130 +217,96 @@ class _TargetLabelCache:
 
 
 class _RestoreUploader:
-    """Handles single and memory-/count-bounded batch ``messages.import`` with resume tracking."""
+    """Streams memory-/count-bounded ``messages.import`` windows over HTTP/2 with resume safety."""
 
     def __init__(
         self,
         client: GmailClient,
         resume_store: RestoreResumeStore,
         *,
-        batch_size: int,
+        max_streams: int,
+        enable_http2: bool = True,
         quiet: bool,
-        max_batch_bytes: int = DEFAULT_MAX_BATCH_BYTES,
+        max_inflight_bytes: int = DEFAULT_MAX_INFLIGHT_BYTES,
+        on_progress: Callable[[int], None] | None = None,
     ) -> None:
         self._client = client
         self._resume = resume_store
-        self._batch_size = batch_size
+        self._effective_streams = 1 if not enable_http2 else max_streams
+        self._window_cap = (
+            1 if self._effective_streams <= 1 else min(200, self._effective_streams * 2)
+        )
         self._quiet = quiet
-        self._max_batch_bytes = max_batch_bytes
-        self._pending_batch: list[GmailImportSpec] = []
-        self._pending_b64_bytes = 0
+        self._max_inflight_bytes = max_inflight_bytes
+        self._on_progress = on_progress
+        self._pending: list[GmailImportSpec] = []
+        self._pending_bytes = 0
         self.restored = 0
         self.skipped_errors = 0
 
     def enqueue(self, spec: GmailImportSpec) -> None:
-        """Import ``spec`` singly or queue it into the bounded JSON batch buffer."""
-        b64_len = _base64_encoded_len(len(spec.raw_bytes))
-        if self._batch_size <= 1 or b64_len > GMAIL_JSON_IMPORT_THRESHOLD_BYTES:
-            self.flush()
-            self._import_single_with_fallback(spec)
-            return
-
-        exceeds_count = len(self._pending_batch) >= self._batch_size
-        exceeds_bytes = bool(self._pending_batch) and (
-            self._pending_b64_bytes + b64_len > self._max_batch_bytes
+        """Buffer ``spec`` and flush when stream window or memory bound is reached."""
+        raw_len = len(spec.raw_bytes)
+        exceeds_count = len(self._pending) >= self._window_cap
+        exceeds_bytes = bool(self._pending) and (
+            self._pending_bytes + raw_len > self._max_inflight_bytes
         )
         if exceeds_count or exceeds_bytes:
             self.flush()
 
-        self._pending_batch.append(spec)
-        self._pending_b64_bytes += b64_len
-        if len(self._pending_batch) >= self._batch_size:
+        self._pending.append(spec)
+        self._pending_bytes += raw_len
+        if (
+            len(self._pending) >= self._window_cap
+            or self._pending_bytes >= self._max_inflight_bytes
+        ):
             self.flush()
 
-    def _import_single_with_fallback(self, spec: GmailImportSpec) -> None:
-        try:
-            resp = self._client.import_message_single(
-                spec.raw_bytes,
-                spec.label_ids,
-                deleted=spec.deleted,
-                preserve_thread_id=spec.preserve_thread_id,
-                soft_errors=False,
-            )
-        except ApiError as exc:
-            if spec.preserve_thread_id is not None and _is_invalid_thread_error(exc):
-                try:
-                    resp = self._client.import_message_single(
-                        spec.raw_bytes,
-                        spec.label_ids,
-                        deleted=spec.deleted,
-                        preserve_thread_id=None,
-                        soft_errors=False,
-                    )
-                except ApiError as retry_exc:
-                    if _is_soft_import_error(retry_exc):
-                        self.skipped_errors += 1
-                        _print_warning(
-                            f"Skipping message {spec.item_id} after import error: {retry_exc}",
-                            quiet=self._quiet,
-                        )
-                        return
-                    raise
-            elif _is_soft_import_error(exc):
+    def flush(self) -> None:
+        """Flush buffered specs concurrently via ``GmailClient.import_messages``."""
+        if not self._pending:
+            return
+        specs = self._pending
+        self._pending = []
+        self._pending_bytes = 0
+
+        completed_records: list[tuple[str, str | None]] = []
+
+        def _on_ok(
+            item: StreamItem[GmailImportSpec, GmailImportSpec],
+            resp: dict[str, Any],
+        ) -> None:
+            resp_id = str(resp.get("id")) if resp.get("id") else None
+            completed_records.append((item.metadata.item_id, resp_id))
+            self.restored += 1
+            if self._on_progress is not None:
+                self._on_progress(self.restored)
+
+        def _on_err(
+            item: StreamItem[GmailImportSpec, GmailImportSpec],
+            err: ApiError,
+        ) -> None:
+            if _is_soft_import_error(err):
                 self.skipped_errors += 1
                 _print_warning(
-                    f"Skipping message {spec.item_id} after import error: {exc}",
+                    f"Skipping message {item.metadata.item_id} after import error: {err}",
                     quiet=self._quiet,
                 )
                 return
-            else:
-                raise
+            raise err
 
-        resp_id = str(resp.get("id")) if isinstance(resp, dict) and resp.get("id") else None
-        self._resume.mark_restored(spec.item_id, resp_id)
-        self.restored += 1
-
-    def flush(self) -> None:
-        """Flush any buffered small messages via ``GmailClient.import_messages_batch``."""
-        if not self._pending_batch:
-            return
-        specs = self._pending_batch
-        self._pending_batch = []
-        self._pending_b64_bytes = 0
-
-        batch_result = self._client.import_messages_batch(
-            specs,
-            batch_size=self._batch_size,
-            max_batch_bytes=self._max_batch_bytes,
-        )
-
-        completed_records: list[tuple[str, str | None]] = []
-        for item, resp in batch_result.succeeded:
-            resp_id = str(resp.get("id")) if resp.get("id") else None
-            completed_records.append((item.metadata.item_id, resp_id))
-        if completed_records:
-            self._resume.mark_restored_batch(completed_records)
-            self.restored += len(completed_records)
-
-        for item, err in batch_result.failed:
-            spec = item.metadata
-            if spec.preserve_thread_id is not None and _is_invalid_thread_error(err):
-                fallback_spec = GmailImportSpec(
-                    item_id=spec.item_id,
-                    raw_bytes=spec.raw_bytes,
-                    label_ids=spec.label_ids,
-                    deleted=spec.deleted,
-                    preserve_thread_id=None,
-                )
-                self._import_single_with_fallback(fallback_spec)
-            elif _is_soft_import_error(err):
-                self.skipped_errors += 1
-                _print_warning(
-                    f"Skipping message {spec.item_id} after import error: {err}",
-                    quiet=self._quiet,
-                )
-            else:
-                raise err
+        try:
+            self._client.import_messages(
+                specs,
+                max_streams=self._effective_streams,
+                max_inflight_bytes=self._max_inflight_bytes,
+                collect_results=False,
+                on_success=_on_ok,
+                on_permanent_error=_on_err,
+            )
+        finally:
+            if completed_records:
+                self._resume.mark_restored_batch(completed_records)
 
 
 def mbox_resume_keys(root: Path, file_path: Path, index_1based: int) -> tuple[str, tuple[str, ...]]:
@@ -403,7 +366,12 @@ def run_restore(
     client = (
         gmail
         if gmail is not None
-        else build_gmail_client(opts, command_name="restore", target_email=email_addr)
+        else build_gmail_client(
+            opts,
+            command_name="restore",
+            target_email=email_addr,
+            max_streams=restore_opts.max_streams,
+        )
     )
     prog = (
         progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
@@ -439,11 +407,14 @@ def run_restore(
         completed = resume_store.completed_keys()
         total_db = repo.count_messages()
         label_cache = _TargetLabelCache(client)
+        effective_h2 = bool(opts.enable_http2 and getattr(client, "enable_http2", True))
         uploader = _RestoreUploader(
             client,
             resume_store,
-            batch_size=restore_opts.batch_size,
+            max_streams=restore_opts.max_streams,
+            enable_http2=effective_h2,
             quiet=opts.quiet,
+            on_progress=lambda done: prog.update(f"restored {done} of {total_db} messages"),
         )
 
         total_examined = 0
@@ -484,7 +455,6 @@ def run_restore(
                     preserve_thread_id=msg.thread_id,
                 )
             )
-            prog.update(f"restored {uploader.restored} of {total_db} messages")
 
         uploader.flush()
         prog.finish(f"Restored {uploader.restored} message(s) to {email_addr}.")
@@ -523,7 +493,12 @@ def run_restore_mbox(
     client = (
         gmail
         if gmail is not None
-        else build_gmail_client(opts, command_name="restore-mbox", target_email=email_addr)
+        else build_gmail_client(
+            opts,
+            command_name="restore-mbox",
+            target_email=email_addr,
+            max_streams=restore_opts.max_streams,
+        )
     )
     prog = (
         progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
@@ -553,11 +528,18 @@ def run_restore_mbox(
 
         completed = resume_store.completed_keys()
         label_cache = _TargetLabelCache(client)
+        effective_h2 = bool(opts.enable_http2 and getattr(client, "enable_http2", True))
+        active_file_label = [""]
+        active_pct = [0]
         uploader = _RestoreUploader(
             client,
             resume_store,
-            batch_size=restore_opts.batch_size,
+            max_streams=restore_opts.max_streams,
+            enable_http2=effective_h2,
             quiet=opts.quiet,
+            on_progress=lambda done: prog.update(
+                f"restored {done} message(s) from {active_file_label[0]} ({active_pct[0]}%)"
+            ),
         )
 
         total_examined = 0
@@ -565,6 +547,7 @@ def run_restore_mbox(
 
         for mbox_file in mbox_files:
             emit(f"Restoring from {mbox_file}")
+            active_file_label[0] = mbox_file.name
             with MboxReader(mbox_file) as reader:
                 idx = 1
                 while True:
@@ -603,6 +586,7 @@ def run_restore_mbox(
                         )
 
                     label_ids, is_deleted = label_cache.resolve(raw_labels_str, restore_opts)
+                    active_pct[0] = int(reader.progress_fraction * 100)
                     uploader.enqueue(
                         GmailImportSpec(
                             item_id=rel_key,
@@ -611,10 +595,6 @@ def run_restore_mbox(
                             deleted=is_deleted,
                             preserve_thread_id=None,
                         )
-                    )
-                    pct = int(reader.progress_fraction * 100)
-                    prog.update(
-                        f"restored {uploader.restored} message(s) from {mbox_file.name} ({pct}%)"
                     )
                     idx += 1
 
@@ -636,6 +616,7 @@ def run_restore_mbox(
 
 __all__ = [
     "DEFAULT_RESTORE_CLEANUP_FROM",
+    "DEFAULT_RESTORE_MAX_STREAMS",
     "RestoreOptions",
     "RestoreReport",
     "default_cleanup_date",

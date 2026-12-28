@@ -6,6 +6,8 @@ import json
 import socket
 import ssl
 import sys
+import threading
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -22,11 +24,13 @@ from gyb.api.transport import (
     MTLS_CERT_ENV,
     MTLS_KEY_ENV,
     GybHttp,
+    ThreadSafeAuthorizedHttp,
     apply_mtls_to_service,
     build_google_service,
     build_user_agent,
     create_http,
     detect_ssl_library,
+    is_http2_enabled,
     is_mtls_enabled,
     probe_tls_connection,
     rewrite_url_for_mtls,
@@ -351,3 +355,86 @@ def test_create_http_honors_proxy_and_tls_groups_environment(
     assert proxy_info.applies_to("localhost") is False
     assert proxy_info.applies_to("api.corp.local") is False
     assert http_any.tls_groups is None
+
+
+def test_is_http2_enabled_respects_env_and_http_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MODERN_HTTPLIB2_ENABLE_HTTP2", raising=False)
+    monkeypatch.delenv("HTTPLIB2_ENABLE_HTTP2", raising=False)
+
+    h2_http = create_http(enable_http2=True)
+    assert is_http2_enabled(h2_http) is True
+
+    h1_http = create_http(enable_http2=False)
+    assert is_http2_enabled(h1_http) is False
+
+    monkeypatch.setenv("MODERN_HTTPLIB2_ENABLE_HTTP2", "0")
+    assert is_http2_enabled(h2_http) is False
+    env_disabled_http: Any = create_http(enable_http2=True)
+    assert env_disabled_http.enable_http2 is False
+
+
+def test_thread_safe_authorized_http_coalesces_concurrent_401_refreshes() -> None:
+    barrier = threading.Barrier(8, timeout=5.0)
+    refresh_calls = 0
+
+    class FakeCreds:
+        def __init__(self) -> None:
+            self.token = "expired-token"
+
+        def before_request(
+            self,
+            _req: Any,
+            _method: str,
+            _uri: str,
+            headers: dict[str, str],
+        ) -> None:
+            headers["authorization"] = f"Bearer {self.token}"
+
+        def refresh(self, _req: Any) -> None:
+            nonlocal refresh_calls
+            refresh_calls += 1
+            self.token = "fresh-token"
+
+    class FakeHttp:
+        def request(
+            self,
+            uri: str,
+            *,
+            method: str = "GET",
+            body: Any = None,
+            headers: dict[str, str] | None = None,
+            redirections: int = 5,
+            connection_type: Any = None,
+        ) -> tuple[modern_httplib2.Response, bytes]:
+            _ = (uri, method, redirections, connection_type)
+            auth_hdr = (headers or {}).get("authorization", "")
+            if auth_hdr == "Bearer expired-token":
+                barrier.wait()
+                return (modern_httplib2.Response({"status": "401"}), b"unauth")
+            payload = body.read() if hasattr(body, "read") else b"ok"
+            return (modern_httplib2.Response({"status": "200"}), payload)
+
+    creds = FakeCreds()
+    authed = ThreadSafeAuthorizedHttp(creds, http=FakeHttp())
+
+    outcomes: list[tuple[int, bytes]] = []
+    out_lock = threading.Lock()
+
+    def _worker() -> None:
+        stream_body = BytesIO(b"stream-payload")
+        resp, data = authed.request(
+            "https://gmail.googleapis.com/test", method="POST", body=stream_body
+        )
+        with out_lock:
+            outcomes.append((resp.status, data))
+
+    threads = [threading.Thread(target=_worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+
+    assert len(outcomes) == 8
+    assert all(status == 200 and data == b"stream-payload" for status, data in outcomes)
+    # All 8 streams hit 401 simultaneously, yet credentials.refresh() ran EXACTLY ONCE!
+    assert refresh_calls == 1

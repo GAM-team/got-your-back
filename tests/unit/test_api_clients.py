@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import googleapiclient.http
@@ -28,7 +28,7 @@ from gyb.api.groups import (
 )
 from gyb.api.rate_limit import AdaptiveRateLimiter
 from gyb.config.constants import LabelType
-from gyb.exceptions import PayloadTooLargeError
+from gyb.exceptions import ApiError, PayloadTooLargeError
 
 
 def _make_limiter() -> AdaptiveRateLimiter:
@@ -40,20 +40,7 @@ def _make_limiter() -> AdaptiveRateLimiter:
     def sleep(s: float) -> None:
         now[0] += s
 
-    return AdaptiveRateLimiter(clock=clock, wall_clock=clock, sleeper=sleep)
-
-
-class _SimpleBatch:
-    def __init__(self, handler: Any) -> None:
-        self._handler = handler
-        self._items: list[tuple[str, Any, Any]] = []
-
-    def add(self, req: Any, callback: Any, request_id: str) -> None:
-        self._items.append((request_id, req, callback))
-
-    def execute(self) -> None:
-        for rid, req, cb in self._items:
-            cb(rid, self._handler(rid, req), None)
+    return AdaptiveRateLimiter(clock=clock, sleeper=sleep)
 
 
 def test_gmail_list_message_ids_paginates_and_invokes_on_page() -> None:
@@ -143,19 +130,29 @@ def test_gmail_import_message_single_json_vs_resumable_and_deleted_flag() -> Non
     assert len(import_calls) == before_calls
 
 
-def test_gmail_batches_delete_and_labels() -> None:
+def test_gmail_multistream_get_import_delete_and_labels() -> None:
     svc = MagicMock()
 
-    def _batch_handler(rid: str, _req: Any) -> dict[str, Any]:
-        return {"id": rid, "labelIds": ["INBOX"]}
+    def _fake_get(**kw: Any) -> MagicMock:
+        msg_id = kw["id"]
+        return MagicMock(execute=MagicMock(return_value={"id": msg_id, "labelIds": ["INBOX"]}))
 
-    def _fake_get(**kw: Any) -> dict[str, Any]:
-        return kw
+    import_seen_threads: list[str | None] = []
 
     def _fake_import(**kw: Any) -> MagicMock:
-        return MagicMock(execute=MagicMock(return_value={"id": "single-big"}), _kw=kw)
+        raw_body = kw.get("body")
+        body: dict[str, Any] = cast(dict[str, Any], raw_body) if isinstance(raw_body, dict) else {}
+        tid_val = body.get("threadId")
+        tid: str | None = tid_val if isinstance(tid_val, str) else None
+        import_seen_threads.append(tid)
+        if tid == "cross-account-bad-tid":
 
-    svc.new_batch_http_request.side_effect = lambda: _SimpleBatch(_batch_handler)
+            def _raise_bad_thread() -> Any:
+                raise ApiError("Invalid threadId value", status_code=400, reason="invalidArgument")
+
+            return MagicMock(execute=_raise_bad_thread)
+        return MagicMock(execute=MagicMock(return_value={"id": "imported-ok"}), _kw=kw)
+
     svc.users.return_value.messages.return_value.get.side_effect = _fake_get
     svc.users.return_value.messages.return_value.import_.side_effect = _fake_import
     svc.users.return_value.labels.return_value.list.return_value.execute.return_value = {
@@ -170,23 +167,32 @@ def test_gmail_batches_delete_and_labels() -> None:
         "type": "user",
     }
 
-    client = GmailClient(svc, limiter=_make_limiter())
+    client = GmailClient(svc, limiter=_make_limiter(), enable_http2=True)
 
-    raw_res = client.get_messages_raw_batch(["m1", "m2"])
-    assert [it.request_id for it, _ in raw_res.succeeded] == ["m1", "m2"]
+    raw_res = client.get_messages_raw(["m1", "m2"], max_streams=4)
+    assert [meta for meta, _ in raw_res.succeeded] == ["m1", "m2"]
+    svc.new_batch_http_request.assert_not_called()
 
-    min_res = client.get_messages_minimal_batch(["m1"])
+    min_res = client.get_messages_minimal(["m1"], max_streams=4)
     assert len(min_res.succeeded) == 1
 
-    # import_messages_batch batches small and sends >= 1 MiB singly
-    batch_res = client.import_messages_batch(
+    # import_messages streams < 1 MiB, >= 1 MiB resumable, and retries invalid threadId
+    imp_res = client.import_messages(
         [
-            GmailImportSpec("s1", b"small", ("INBOX",)),
+            GmailImportSpec("s1", b"small", ("INBOX",), preserve_thread_id="cross-account-bad-tid"),
             GmailImportSpec("b1", b"Z" * GMAIL_JSON_IMPORT_THRESHOLD_BYTES, ("INBOX",)),
         ],
-        batch_size=10,
+        max_streams=4,
     )
-    assert sorted(it.request_id for it, _ in batch_res.succeeded) == ["b1", "s1"]
+    assert [spec.item_id for spec, _ in imp_res.succeeded] == ["s1", "b1"]
+    assert "cross-account-bad-tid" in import_seen_threads
+    assert None in import_seen_threads
+
+    # Sequential fallback when enable_http2=False (--no-http2)
+    h1_client = GmailClient(svc, limiter=_make_limiter(), enable_http2=False)
+    assert h1_client.enable_http2 is False
+    h1_res = h1_client.get_messages_raw(["m1", "m2"], max_streams=50)
+    assert [meta for meta, _ in h1_res.succeeded] == ["m1", "m2"]
 
     # batch_delete_messages enforces <= 1000 limit
     with pytest.raises(ValueError, match="1000"):

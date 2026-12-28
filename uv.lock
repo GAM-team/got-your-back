@@ -649,7 +649,7 @@ requires-dist = [
     { name = "google-api-python-client", specifier = "==2.204.1" },
     { name = "google-auth", specifier = "==2.63.5" },
     { name = "google-auth-httplib2", specifier = "==0.4.4" },
-    { name = "modern-httplib2", specifier = "==1.32.1.post3" },
+    { name = "modern-httplib2", specifier = "==1.32.1.post4" },
     { name = "pysocks", specifier = "==1.7.1" },
 ]
 
@@ -866,7 +866,7 @@ wheels = [
 
 [[package]]
 name = "modern-httplib2"
-version = "1.32.1.post3"
+version = "1.32.1.post4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -874,9 +874,9 @@ dependencies = [
     { name = "httpcore" },
     { name = "pyparsing" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/76/69/d5b7ef0c721b33700ea39eed641ea9355e6a50f9d3560806672ff3dc64a8/modern_httplib2-1.32.1.post3.tar.gz", hash = "sha256:e198eb360ced700948fd9fdccdf0da8f1c5849fb14410669aad2beb72ae76796", size = 76137, upload-time = "2026-12-03T19:05:17.945Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0c/5c/5985f676950c536677db2c1b9c306aee936b5cced95ae07d240d8c584a28/modern_httplib2-1.32.1.post4.tar.gz", hash = "sha256:a9658f964985c9b704b1c90fe3237a4f8e6e63e2838b567e45e22e77e8bb7644", size = 91600, upload-time = "2026-12-28T21:43:56.383Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a0/08/1dbb68307b5742584781175206ad20834743275d41554c5bc3093a6a01ed/modern_httplib2-1.32.1.post3-py3-none-any.whl", hash = "sha256:b66f212adaf5f7379448143ac07001bf83d264fb3c4e6dd5e47ad706ad66cb86", size = 40507, upload-time = "2026-12-03T19:05:16.699Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/0a/0a376d9ab14a74ee162f794f4a3e05c32cf0f683feda783766c70d8b75c7/modern_httplib2-1.32.1.post4-py3-none-any.whl", hash = "sha256:0140da6e0447084ac79850d8c2881b06a8d2950e04b4e35b20a4c931454bde5d", size = 44494, upload-time = "2026-12-28T21:43:55.15Z" },
 ]
 
 [[package]]

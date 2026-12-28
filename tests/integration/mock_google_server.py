@@ -1,7 +1,7 @@
 """Realistic in-process HTTP mock Google API server for end-to-end integration tests.
 
 Speaks real HTTP over ``127.0.0.1:<ephemeral>`` with ``modern-httplib2``,
-``googleapiclient`` discovery, ``BatchHttpRequest`` (``multipart/mixed``), and
+``googleapiclient`` discovery, concurrent per-request streams, and
 ``MediaIoBaseUpload`` (resumable + multipart uploads).
 """
 
@@ -19,7 +19,7 @@ import threading
 import time
 import urllib.parse
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
@@ -84,12 +84,11 @@ class MockLabel:
 
 @dataclass(slots=True)
 class MockRequestRecord:
-    """Recorded HTTP request (outer or batch sub-request) for test assertions."""
+    """Recorded HTTP request for test assertions."""
 
     method: str
     path: str
     query: dict[str, list[str]]
-    is_batch_subrequest: bool = False
 
 
 @dataclass(slots=True)
@@ -98,17 +97,6 @@ class _PathFault:
     status: int
     reason: str
     remaining: int
-    retry_after: str | None
-    message: str
-
-
-@dataclass(slots=True)
-class _BatchPartFault:
-    indices: frozenset[int]
-    status: int
-    reason: str
-    remaining: int
-    retry_after: str | None
     message: str
 
 
@@ -134,7 +122,6 @@ def _google_error_response(
     *,
     reason: str,
     message: str,
-    retry_after: str | None = None,
 ) -> _HttpResponse:
     payload = {
         "error": {
@@ -149,12 +136,9 @@ def _google_error_response(
             ],
         }
     }
-    headers: dict[str, str] = {"Content-Type": "application/json; charset=utf-8"}
-    if retry_after is not None:
-        headers["Retry-After"] = retry_after
     return _HttpResponse(
         status=status,
-        headers=headers,
+        headers={"Content-Type": "application/json; charset=utf-8"},
         body=json.dumps(payload).encode("utf-8"),
     )
 
@@ -274,7 +258,6 @@ class MockGoogleServer:
         self.valid_thread_ids: set[str] = set()
 
         self._path_faults: list[_PathFault] = []
-        self._batch_part_faults: list[_BatchPartFault] = []
         self._resumable_sessions: dict[str, _ResumableSession] = {}
         self._discovery_cache: dict[tuple[str, str], bytes] = {}
 
@@ -463,7 +446,6 @@ class MockGoogleServer:
         status: int = 429,
         reason: str = "userRateLimitExceeded",
         count: int = 2,
-        retry_after: str | None = "0",
         message: str | None = None,
     ) -> None:
         """Inject ``count`` synthetic HTTP error responses matching ``path_substring``."""
@@ -474,31 +456,7 @@ class MockGoogleServer:
                     status=status,
                     reason=reason,
                     remaining=count,
-                    retry_after=retry_after,
                     message=message or f"Injected {status} ({reason}) for {path_substring}",
-                )
-            )
-
-    def inject_batch_part_failures(
-        self,
-        indices: Collection[int],
-        *,
-        status: int = 429,
-        reason: str = "userRateLimitExceeded",
-        count: int = 1,
-        retry_after: str | None = "0",
-        message: str | None = None,
-    ) -> None:
-        """Inject per-part failures at 0-based ``indices`` for the next ``count`` batch calls."""
-        with self._lock:
-            self._batch_part_faults.append(
-                _BatchPartFault(
-                    indices=frozenset(indices),
-                    status=status,
-                    reason=reason,
-                    remaining=count,
-                    retry_after=retry_after,
-                    message=message or f"Injected batch part {status} ({reason})",
                 )
             )
 
@@ -514,17 +472,8 @@ class MockGoogleServer:
                     fault.status,
                     reason=fault.reason,
                     message=fault.message,
-                    retry_after=fault.retry_after,
                 )
         return None
-
-    def _consume_batch_part_faults_locked(self) -> list[_BatchPartFault]:
-        active: list[_BatchPartFault] = []
-        for fault in self._batch_part_faults:
-            if fault.remaining > 0:
-                fault.remaining -= 1
-                active.append(fault)
-        return active
 
     def _handle_outer_request(
         self,
@@ -543,15 +492,11 @@ class MockGoogleServer:
                     method=method,
                     path=path,
                     query=query,
-                    is_batch_subrequest=False,
                 )
             )
             fault_resp = self._consume_path_fault_locked(raw_path)
             if fault_resp is not None:
                 return fault_resp
-
-        if method == "POST" and path in {"/batch/gmail/v1", "/batch"}:
-            return self._handle_batch(headers, body)
 
         return self._dispatch_route(method, path, query, headers, body)
 
@@ -1145,130 +1090,6 @@ class MockGoogleServer:
             for msg in self.messages.values():
                 msg.label_ids = [lid for lid in msg.label_ids if lid != label_id]
         return _HttpResponse(status=204, headers={}, body=b"")
-
-    # ------------------------------------------------------------------
-    # Batch endpoint (multipart/mixed application/http)
-    # ------------------------------------------------------------------
-
-    def _handle_batch(self, headers: dict[str, str], body: bytes) -> _HttpResponse:
-        content_type = headers.get("content-type", "")
-        parser = email.parser.BytesFeedParser(policy=email.policy.compat32)
-        parser.feed(f"Content-Type: {content_type}\r\n\r\n".encode())
-        parser.feed(body)
-        mime_req = parser.close()
-
-        if not mime_req.is_multipart():
-            return _google_error_response(
-                400,
-                reason="invalidArgument",
-                message="Batch request must be multipart/mixed.",
-            )
-
-        with self._lock:
-            active_part_faults = self._consume_batch_part_faults_locked()
-
-        boundary = f"batch_{uuid.uuid4().hex}"
-        response_chunks: list[bytes] = []
-        parts = cast(list[Any], mime_req.get_payload())
-
-        for idx, part in enumerate(parts):
-            content_id = str(part.get("Content-ID", f"<item-{idx}>")).strip()
-            if content_id.startswith("<") and content_id.endswith(">"):
-                resp_content_id = f"<response-{content_id[1:-1]}>"
-            else:
-                resp_content_id = f"<response-{content_id}>"
-
-            injected: _HttpResponse | None = None
-            for p_fault in active_part_faults:
-                if idx in p_fault.indices:
-                    injected = _google_error_response(
-                        p_fault.status,
-                        reason=p_fault.reason,
-                        message=p_fault.message,
-                        retry_after=p_fault.retry_after,
-                    )
-                    break
-
-            if injected is not None:
-                sub_resp = injected
-            else:
-                sub_payload_raw = part.get_payload(decode=True)
-                sub_bytes = (
-                    sub_payload_raw
-                    if isinstance(sub_payload_raw, bytes)
-                    else str(part.get_payload()).encode("utf-8")
-                )
-                sub_resp = self._dispatch_http_subrequest(sub_bytes)
-
-            reason_phrase = self._status_phrase(sub_resp.status)
-            sub_lines = [f"HTTP/1.1 {sub_resp.status} {reason_phrase}"]
-            for hk, hv in sub_resp.headers.items():
-                sub_lines.append(f"{hk}: {hv}")
-            sub_lines.append(f"Content-Length: {len(sub_resp.body)}")
-            sub_http = ("\r\n".join(sub_lines) + "\r\n\r\n").encode("utf-8") + sub_resp.body
-
-            part_header = (
-                f"--{boundary}\r\n"
-                f"Content-Type: application/http\r\n"
-                f"Content-ID: {resp_content_id}\r\n"
-                f"\r\n"
-            ).encode()
-            response_chunks.append(part_header + sub_http + b"\r\n")
-
-        response_chunks.append(f"--{boundary}--\r\n".encode())
-        return _HttpResponse(
-            status=200,
-            headers={"Content-Type": f"multipart/mixed; boundary={boundary}"},
-            body=b"".join(response_chunks),
-        )
-
-    def _dispatch_http_subrequest(self, raw_subrequest: bytes) -> _HttpResponse:
-        # Normalize leading newlines and split request line + headers + body
-        trimmed = raw_subrequest.lstrip(b"\r\n")
-        if b"\r\n\r\n" in trimmed:
-            head_bytes, sub_body = trimmed.split(b"\r\n\r\n", 1)
-        elif b"\n\n" in trimmed:
-            head_bytes, sub_body = trimmed.split(b"\n\n", 1)
-        else:
-            head_bytes, sub_body = trimmed, b""
-
-        lines = head_bytes.decode("utf-8", errors="replace").splitlines()
-        if not lines:
-            return _google_error_response(
-                400, reason="invalidArgument", message="Empty batch sub-request."
-            )
-
-        req_parts = lines[0].split(" ", 2)
-        if len(req_parts) < 2:
-            return _google_error_response(
-                400, reason="invalidArgument", message=f"Malformed request line: {lines[0]!r}"
-            )
-        sub_method = req_parts[0].upper()
-        sub_raw_path = req_parts[1]
-        sub_headers: dict[str, str] = {}
-        for hline in lines[1:]:
-            if ":" in hline:
-                hk, hv = hline.split(":", 1)
-                sub_headers[hk.strip().lower()] = hv.strip()
-
-        parsed = urllib.parse.urlparse(sub_raw_path)
-        sub_path = parsed.path
-        sub_query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-
-        with self._lock:
-            self.request_log.append(
-                MockRequestRecord(
-                    method=sub_method,
-                    path=sub_path,
-                    query=sub_query,
-                    is_batch_subrequest=True,
-                )
-            )
-            fault_resp = self._consume_path_fault_locked(sub_raw_path)
-            if fault_resp is not None:
-                return fault_resp
-
-        return self._dispatch_route(sub_method, sub_path, sub_query, sub_headers, sub_body)
 
     # ------------------------------------------------------------------
     # Groups Migration, OAuth2, and IAM handlers

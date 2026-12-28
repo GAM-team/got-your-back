@@ -7,6 +7,7 @@ import re
 import socket
 import ssl
 import sys
+import threading
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from typing import Any, cast
 if "boringssl" in ssl.OPENSSL_VERSION.lower():
     warnings.filterwarnings("ignore", message=".*urllib3 v2 only supports OpenSSL.*")
 
+import google_auth_httplib2
 import googleapiclient.discovery
 import googleapiclient.errors
 import modern_httplib2
@@ -144,6 +146,100 @@ class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
         )
 
 
+class ThreadSafeAuthorizedHttp(google_auth_httplib2.AuthorizedHttp):  # type: ignore[misc]
+    """Thread-safe ``AuthorizedHttp`` coalescing credential refreshes across HTTP/2 streams."""
+
+    def __init__(self, credentials: Any, *, http: Any = None, **kwargs: Any) -> None:
+        cast(Any, super()).__init__(credentials, http=http, **kwargs)
+        self._cred_lock = threading.Lock()
+
+    def request(
+        self,
+        uri: str,
+        method: str = "GET",
+        body: Any = None,
+        headers: Mapping[str, str] | None = None,
+        redirections: int = 5,
+        connection_type: Any = None,
+        **kwargs: Any,
+    ) -> tuple[Any, bytes]:
+        credential_refresh_attempt = int(kwargs.pop("_credential_refresh_attempt", 0))
+        request_headers: dict[str, str] = dict(headers) if headers is not None else {}
+        self_any: Any = self
+        creds_any: Any = self_any.credentials
+        http_any: Any = self_any.http
+
+        with self._cred_lock:
+            creds_any.before_request(self_any._request, method, uri, request_headers)
+            used_token: object = getattr(creds_any, "token", None)
+
+        body_stream_position: int | None = None
+        if (
+            body is not None
+            and callable(getattr(body, "read", None))
+            and callable(getattr(body, "seek", None))
+            and callable(getattr(body, "tell", None))
+        ):
+            body_stream_position = int(body.tell())
+
+        raw_pair: tuple[Any, bytes] = cast(
+            tuple[Any, bytes],
+            http_any.request(
+                uri,
+                method=method,
+                body=body,
+                headers=request_headers,
+                redirections=redirections,
+                connection_type=connection_type,
+                **kwargs,
+            ),
+        )
+        response, content = raw_pair
+        status_val: Any = getattr(response, "status", None)
+        refresh_codes: Any = self_any._refresh_status_codes
+        max_attempts = int(self_any._max_refresh_attempts)
+
+        if status_val in refresh_codes and credential_refresh_attempt < max_attempts:
+            with self._cred_lock:
+                if getattr(creds_any, "token", None) == used_token:
+                    creds_any.refresh(self_any._request)
+
+            if body_stream_position is not None and body is not None:
+                body.seek(body_stream_position)
+
+            return self.request(
+                uri,
+                method=method,
+                body=body,
+                headers=headers,
+                redirections=redirections,
+                connection_type=connection_type,
+                _credential_refresh_attempt=credential_refresh_attempt + 1,
+                **kwargs,
+            )
+
+        return (response, content)
+
+
+def is_env_http2_disabled() -> bool:
+    """Return True when HTTP/2 is disabled via environment variables or modern-httplib2 state."""
+    for var in ("MODERN_HTTPLIB2_ENABLE_HTTP2", "HTTPLIB2_ENABLE_HTTP2"):
+        raw = os.environ.get(var)
+        if raw is not None:
+            return raw.strip().lower() in {"0", "false", "no", "off", ""}
+    return not bool(getattr(modern_httplib2, "ENABLE_HTTP2", True))
+
+
+def is_http2_enabled(http: Any = None) -> bool:
+    """Return True when HTTP/2 is enabled both globally and on ``http`` (if provided)."""
+    if is_env_http2_disabled():
+        return False
+    if http is None:
+        return True
+    inner = getattr(http, "http", http)
+    return bool(getattr(inner, "enable_http2", True))
+
+
 def create_http(
     *,
     timeout: float = 600.0,
@@ -157,12 +253,13 @@ def create_http(
 ) -> GybHttp:
     """Create a configured ``GybHttp`` (``modern_httplib2.Http``) transport instance."""
     ca_path = resolve_ca_bundle(ca_file)
+    effective_http2 = bool(enable_http2) and not is_env_http2_disabled()
     http = GybHttp(
         timeout=timeout,
         ca_certs=str(ca_path) if ca_path is not None else None,
         tls_minimum_version=tls_min_version.value,
         tls_maximum_version=tls_max_version.value if tls_max_version is not None else None,
-        enable_http2=enable_http2,
+        enable_http2=effective_http2,
         auto_downgrade_http2=True,
         tls_groups=tls_groups,
         pool_maxsize=pool_maxsize,
@@ -340,6 +437,7 @@ __all__ = [
     "MTLS_CERT_ENV",
     "MTLS_KEY_ENV",
     "GybHttp",
+    "ThreadSafeAuthorizedHttp",
     "TlsProbeResult",
     "apply_mtls_to_service",
     "build_google_service",
@@ -348,6 +446,8 @@ __all__ = [
     "detect_ssl_library",
     "get_mtls_cert_paths",
     "get_mtls_client_options",
+    "is_env_http2_disabled",
+    "is_http2_enabled",
     "is_mtls_enabled",
     "probe_tls_connection",
     "rewrite_url_for_mtls",

@@ -33,7 +33,7 @@ from gyb.actions.labels import (
     run_labels_purge,
 )
 from gyb.actions.purge import PurgeOptions, run_purge
-from gyb.api.batch import BatchItem, BatchResult
+from gyb.api.concurrency import StreamItem, StreamResult
 from gyb.api.drive import QuotaReport, ServiceQuotaUsage
 from gyb.api.gmail import GmailLabel
 from gyb.cli.main import cli
@@ -69,8 +69,8 @@ class FakeGmailClient:
         ]
         self.messages: dict[str, dict[str, Any]] = {}
         self.list_calls: list[dict[str, Any]] = []
-        self.raw_batch_calls: list[list[str]] = []
-        self.minimal_batch_calls: list[tuple[list[str], str]] = []
+        self.raw_stream_calls: list[tuple[list[str], int]] = []
+        self.minimal_stream_calls: list[tuple[list[str], str]] = []
         self.deleted_batches: list[list[str]] = []
         self.created_labels: list[str] = []
         self.deleted_label_ids: list[str] = []
@@ -135,68 +135,82 @@ class FakeGmailClient:
         self.deleted_label_ids.append(label_id)
         self.labels = [lbl for lbl in self.labels if lbl.id != label_id]
 
-    def get_messages_raw_batch(
+    def get_messages_raw(
         self,
         ids: Sequence[str],
         *,
-        batch_size: int = 10,
-        max_batch_bytes: int = 8 * 1024 * 1024,
+        max_streams: int = 20,
+        max_inflight_bytes: int = 8 * 1024 * 1024,
         estimated_sizes: Mapping[str, int] | None = None,
+        collect_results: bool = True,
         on_success: Any = None,
         on_permanent_error: Any = None,
-    ) -> BatchResult[Any, str]:
-        self.raw_batch_calls.append(list(ids))
-        result: BatchResult[Any, str] = BatchResult(waves_executed=1)
+    ) -> StreamResult[str, dict[str, Any]]:
+        _ = max_streams
+        self.raw_stream_calls.append((list(ids), max_inflight_bytes))
+        result: StreamResult[str, dict[str, Any]] = StreamResult()
         for msg_id in ids:
-            item: BatchItem[Any, str] = BatchItem(
-                request_id=msg_id,
-                request=None,
+            item: StreamItem[str, str] = StreamItem(
+                item_id=msg_id,
+                payload=msg_id,
                 metadata=msg_id,
                 estimated_bytes=(estimated_sizes or {}).get(msg_id, 0),
             )
             if msg_id in self.fail_raw_ids:
-                result.failed.append(
-                    (item, ApiError("not found", status_code=404, reason="notFound"))
-                )
+                err = ApiError("not found", status_code=404, reason="notFound")
+                result.failed_count += 1
+                if collect_results:
+                    result.failed.append((msg_id, err))
+                if on_permanent_error is not None:
+                    on_permanent_error(item, err)
             else:
-                result.succeeded.append((item, dict(self.messages[msg_id])))
+                payload = dict(self.messages[msg_id])
+                result.succeeded_count += 1
+                if collect_results:
+                    result.succeeded.append((msg_id, payload))
+                if on_success is not None:
+                    on_success(item, payload)
         return result
 
-    def get_messages_minimal_batch(
+    def get_messages_minimal(
         self,
         ids: Sequence[str],
         *,
         fields: str = "id,labelIds,sizeEstimate",
-        batch_size: int = 50,
-        max_batch_bytes: int = 8 * 1024 * 1024,
+        max_streams: int = 25,
+        collect_results: bool = True,
         on_success: Any = None,
         on_permanent_error: Any = None,
-    ) -> BatchResult[Any, str]:
-        self.minimal_batch_calls.append((list(ids), fields))
-        result: BatchResult[Any, str] = BatchResult(waves_executed=1)
+    ) -> StreamResult[str, dict[str, Any]]:
+        _ = max_streams
+        self.minimal_stream_calls.append((list(ids), fields))
+        result: StreamResult[str, dict[str, Any]] = StreamResult()
         for msg_id in ids:
-            item: BatchItem[Any, str] = BatchItem(
-                request_id=msg_id,
-                request=None,
+            item: StreamItem[str, str] = StreamItem(
+                item_id=msg_id,
+                payload=msg_id,
                 metadata=msg_id,
                 estimated_bytes=1024,
             )
             if msg_id in self.fail_minimal_ids:
-                result.failed.append(
-                    (item, ApiError("not found", status_code=404, reason="notFound"))
-                )
+                err = ApiError("not found", status_code=404, reason="notFound")
+                result.failed_count += 1
+                if collect_results:
+                    result.failed.append((msg_id, err))
+                if on_permanent_error is not None:
+                    on_permanent_error(item, err)
             else:
                 msg = self.messages[msg_id]
-                result.succeeded.append(
-                    (
-                        item,
-                        {
-                            "id": msg["id"],
-                            "labelIds": list(msg["labelIds"]),
-                            "sizeEstimate": msg["sizeEstimate"],
-                        },
-                    )
-                )
+                payload = {
+                    "id": msg["id"],
+                    "labelIds": list(msg["labelIds"]),
+                    "sizeEstimate": msg["sizeEstimate"],
+                }
+                result.succeeded_count += 1
+                if collect_results:
+                    result.succeeded.append((msg_id, payload))
+                if on_success is not None:
+                    on_success(item, payload)
         return result
 
     def batch_delete_messages(self, ids: Sequence[str]) -> None:
@@ -385,10 +399,11 @@ class TestBackupActionUnit:
             output_fn=lambda _: None,
         )
         assert report.backed_up == 3
-        # Pre-flight minimal sizeEstimate call was executed
-        assert any("sizeEstimate" in fields for _, fields in fake.minimal_batch_calls)
-        # With 1 MiB cap and ~700 KiB messages, each raw batch contains 1 message
-        assert len(fake.raw_batch_calls) == 3
+        # Pre-flight minimal sizeEstimate call was executed and 1 MiB inflight cap forwarded
+        assert any("sizeEstimate" in fields for _, fields in fake.minimal_stream_calls)
+        assert fake.raw_stream_calls == [
+            (["1111111111111111", "2222222222222222", "3333333333333333"], 1024 * 1024)
+        ]
 
     def test_backup_rejects_mismatched_account_email(self, tmp_path: Path) -> None:
         folder = tmp_path / "owned"
@@ -657,9 +672,12 @@ class TestLabelsActionsAndCliWiringUnit:
         assert res.exit_code == 3
         assert "ERROR:" in res.output
 
-        # Invalid --batch-size for backup & purge rejected by Click IntRange (exit 2)
-        bad_backup = cli_runner.invoke(cli, ["backup", "--batch-size", "101"])
+        # Invalid --max-streams / --batch-size (> 1000) rejected by Click IntRange (exit 2)
+        bad_backup = cli_runner.invoke(cli, ["backup", "--max-streams", "1001"])
         assert bad_backup.exit_code == 2
+
+        bad_backup_alias = cli_runner.invoke(cli, ["backup", "--batch-size", "1001"])
+        assert bad_backup_alias.exit_code == 2
 
         bad_purge = cli_runner.invoke(cli, ["purge", "--batch-size", "1001"])
         assert bad_purge.exit_code == 2

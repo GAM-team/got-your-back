@@ -8,9 +8,11 @@ from typing import Any, TypeVar, cast
 
 import click
 
+from gyb.api.concurrency import MAX_CONCURRENT_STREAMS
 from gyb.cli.common import common_options, get_global_options
 
 DEFAULT_RESTORE_CLEANUP_FROM = "GYB Restore <gyb-restore@gyb-restore.local>"
+DEFAULT_RESTORE_CLI_STREAMS = 8
 
 F = TypeVar("F", bound=Callable[..., Any])
 _OptionDecorator = Callable[[Callable[..., Any]], Callable[..., Any]]
@@ -105,12 +107,13 @@ _SHARED_RESTORE_DECORATORS: tuple[_OptionDecorator, ...] = (
         help="Additional Gmail system label names to pass through directly (repeatable).",
     ),
     click.option(
+        "--max-streams",
         "--batch-size",
-        "batch_size",
-        type=click.IntRange(1, 100),
-        default=1,
+        "max_streams",
+        type=click.IntRange(1, MAX_CONCURRENT_STREAMS),
+        default=DEFAULT_RESTORE_CLI_STREAMS,
         show_default=True,
-        help="Number of messages per Gmail import batch request (1-100; default 1).",
+        help="Maximum concurrent HTTP/2 import streams (1-1000; sequential 1 under --no-http2).",
     ),
     click.option(
         "--read-only",
@@ -146,7 +149,7 @@ def restore_command(
     cleanup_from: str,
     extra_reserved_labels: tuple[str, ...],
     extra_system_labels: tuple[str, ...],
-    batch_size: int,
+    max_streams: int,
     read_only: bool,
 ) -> None:
     """Restore messages from a GYB SQLite backup folder into a Gmail mailbox."""
@@ -167,7 +170,7 @@ def restore_command(
             cleanup_from=cleanup_from,
             extra_reserved_labels=extra_reserved_labels,
             extra_system_labels=extra_system_labels,
-            batch_size=batch_size,
+            max_streams=max_streams,
             read_only=read_only,
         ),
     )
@@ -193,7 +196,7 @@ def restore_mbox_command(
     cleanup_from: str,
     extra_reserved_labels: tuple[str, ...],
     extra_system_labels: tuple[str, ...],
-    batch_size: int,
+    max_streams: int,
     read_only: bool,
 ) -> None:
     """Restore messages from mbox, Google Takeout, or Google Vault exports into Gmail."""
@@ -214,7 +217,7 @@ def restore_mbox_command(
             cleanup_from=cleanup_from,
             extra_reserved_labels=extra_reserved_labels,
             extra_system_labels=extra_system_labels,
-            batch_size=batch_size,
+            max_streams=max_streams,
             read_only=read_only,
         ),
     )

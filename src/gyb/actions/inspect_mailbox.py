@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -14,11 +15,15 @@ from gyb.actions import (
     default_backup_folder,
     require_email,
 )
+from gyb.api.concurrency import MAX_CONCURRENT_STREAMS, StreamItem
 from gyb.api.drive import DriveQuotaClient, QuotaReport
 from gyb.api.gmail import GmailClient
 from gyb.cli.output import ProgressReporter, format_bytes, print_error
 from gyb.config.settings import GlobalOptions
+from gyb.exceptions import ApiError, ConfigError
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
+
+DEFAULT_ESTIMATE_MAX_STREAMS = 20
 
 
 @dataclass(slots=True, frozen=True)
@@ -44,8 +49,18 @@ class EstimateOptions:
     folder: Path | None = None
     search: str = "-is:chat"
     spam_trash: bool = False
-    batch_size: int = 10
+    max_streams: int = DEFAULT_ESTIMATE_MAX_STREAMS
     read_only: bool = False
+    batch_size: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.batch_size is not None:
+            object.__setattr__(self, "max_streams", self.batch_size)
+        if not (1 <= self.max_streams <= MAX_CONCURRENT_STREAMS):
+            raise ConfigError(
+                f"--max-streams must be between 1 and {MAX_CONCURRENT_STREAMS}, "
+                f"got {self.max_streams}."
+            )
 
 
 @dataclass(slots=True, frozen=True)
@@ -106,7 +121,12 @@ def run_estimate(
     client = (
         gmail
         if gmail is not None
-        else build_gmail_client(opts, command_name="estimate", target_email=email)
+        else build_gmail_client(
+            opts,
+            command_name="estimate",
+            target_email=email,
+            max_streams=estimate_opts.max_streams,
+        )
     )
     prog = (
         progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
@@ -140,30 +160,37 @@ def run_estimate(
     processed = 0
     total_to_estimate = len(to_estimate)
 
-    if to_estimate:
-        for start in range(0, total_to_estimate, estimate_opts.batch_size):
-            chunk = to_estimate[start : start + estimate_opts.batch_size]
-            batch_result = client.get_messages_minimal_batch(
-                chunk,
-                fields="id,sizeEstimate",
-                batch_size=estimate_opts.batch_size,
-            )
-            for _item, resp in batch_result.succeeded:
-                raw_size = resp.get("sizeEstimate")
-                if isinstance(raw_size, int):
-                    total_bytes += raw_size
-                elif isinstance(raw_size, str) and raw_size.isdigit():
-                    total_bytes += int(raw_size)
-            for item, err in batch_result.failed:
-                failed += 1
-                if not opts.quiet:
-                    print_error(f"Failed to estimate message {item.metadata}: {err}")
+    def _on_est_success(_item: StreamItem[str, str], resp: dict[str, Any]) -> None:
+        nonlocal total_bytes, processed
+        processed += 1
+        raw_size = resp.get("sizeEstimate")
+        if isinstance(raw_size, int):
+            total_bytes += raw_size
+        elif isinstance(raw_size, str) and raw_size.isdigit():
+            total_bytes += int(raw_size)
+        prog.update(
+            f"estimated {processed} of {total_to_estimate} messages ({format_bytes(total_bytes)})"
+        )
 
-            processed += len(chunk)
-            prog.update(
-                f"estimated {processed} of {total_to_estimate} messages "
-                f"({format_bytes(total_bytes)})"
-            )
+    def _on_est_error(item: StreamItem[str, str], err: ApiError) -> None:
+        nonlocal failed, processed
+        processed += 1
+        failed += 1
+        if not opts.quiet:
+            print_error(f"Failed to estimate message {item.metadata}: {err}")
+        prog.update(
+            f"estimated {processed} of {total_to_estimate} messages ({format_bytes(total_bytes)})"
+        )
+
+    if to_estimate:
+        client.get_messages_minimal(
+            to_estimate,
+            fields="id,sizeEstimate",
+            max_streams=estimate_opts.max_streams,
+            collect_results=False,
+            on_success=_on_est_success,
+            on_permanent_error=_on_est_error,
+        )
         prog.finish()
 
     output_fn(
@@ -211,6 +238,7 @@ def run_quota(
 
 
 __all__ = [
+    "DEFAULT_ESTIMATE_MAX_STREAMS",
     "CountOptions",
     "CountReport",
     "EstimateOptions",

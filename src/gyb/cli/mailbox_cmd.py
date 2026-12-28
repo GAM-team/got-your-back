@@ -7,6 +7,7 @@ from pathlib import Path
 import click
 
 from gyb.actions.inspect_mailbox import (
+    DEFAULT_ESTIMATE_MAX_STREAMS,
     CountOptions,
     EstimateOptions,
     run_count,
@@ -14,6 +15,7 @@ from gyb.actions.inspect_mailbox import (
     run_quota,
 )
 from gyb.actions.purge import PurgeOptions, run_purge
+from gyb.api.concurrency import MAX_CONCURRENT_STREAMS
 from gyb.cli.common import common_options, get_global_options
 
 
@@ -76,12 +78,13 @@ def count_command(
     help="Include messages from SPAM and TRASH.",
 )
 @click.option(
+    "--max-streams",
     "--batch-size",
-    "batch_size",
-    type=click.IntRange(1, 100),
-    default=10,
+    "max_streams",
+    type=click.IntRange(1, MAX_CONCURRENT_STREAMS),
+    default=DEFAULT_ESTIMATE_MAX_STREAMS,
     show_default=True,
-    help="Number of messages per Gmail API metadata batch (1-100).",
+    help="Maximum concurrent HTTP/2 metadata streams (1-1000; sequential 1 under --no-http2).",
 )
 @click.option(
     "--read-only",
@@ -97,7 +100,7 @@ def estimate_command(
     folder: Path | None,
     search: str,
     spam_trash: bool,
-    batch_size: int,
+    max_streams: int,
     read_only: bool,
 ) -> None:
     """Estimate download size for messages not yet present in the local backup folder."""
@@ -108,7 +111,7 @@ def estimate_command(
             folder=folder,
             search=search,
             spam_trash=spam_trash,
-            batch_size=batch_size,
+            max_streams=max_streams,
             read_only=read_only,
         ),
     )

@@ -32,13 +32,15 @@ def default_backup_folder(email: str) -> Path:
     return Path(f"GYB-GMail-Backup-{email}")
 
 
-def create_action_http(opts: GlobalOptions) -> GybHttp:
+def create_action_http(opts: GlobalOptions, *, max_streams: int = 16) -> GybHttp:
     """Construct a configured ``GybHttp`` instance from ``GlobalOptions``."""
+    pool_maxsize = 1 if not opts.enable_http2 else max(16, min(max_streams, 64))
     return create_http(
         tls_min_version=opts.tls_min_version,
         tls_max_version=opts.tls_max_version,
         ca_file=opts.ca_file,
         enable_http2=opts.enable_http2,
+        pool_maxsize=pool_maxsize,
     )
 
 
@@ -94,9 +96,10 @@ def build_gmail_client(
     command_name: str,
     target_email: str,
     limiter: AdaptiveRateLimiter | None = None,
+    max_streams: int = 16,
 ) -> GmailClient:
     """Resolve least-privilege Gmail credentials and construct a ``GmailClient``."""
-    http = create_action_http(opts)
+    http = create_action_http(opts, max_streams=max_streams)
     scopes = scopes_for_command(command_name)
     creds = resolve_credentials(opts, scopes, target_email=target_email, http=http)
     return GmailClient.from_credentials(
@@ -105,6 +108,7 @@ def build_gmail_client(
         limiter=limiter,
         config_dir=opts.config_dir,
         debug=opts.debug,
+        enable_http2=opts.enable_http2,
     )
 
 

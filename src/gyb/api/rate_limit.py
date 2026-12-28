@@ -1,17 +1,15 @@
-"""Zero-thread AIMD adaptive rate limiter, Retry-After parser, and retry middleware."""
+"""Zero-thread AIMD adaptive rate limiter and Google API retry middleware."""
 
 from __future__ import annotations
 
-import email.utils
+import http.client
 import json
-import math
 import random
 import ssl
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from datetime import UTC
 from typing import Any, Literal, TypeVar, cast, overload
 
 import googleapiclient.errors
@@ -40,6 +38,7 @@ TRANSIENT_STATUS_CODES: frozenset[int] = frozenset({500, 502, 503, 504})
 
 _RETRYABLE_NETWORK_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
+    http.client.HTTPException,
     ssl.SSLEOFError,
     TimeoutError,
     modern_httplib2.ServerNotFoundError,
@@ -47,47 +46,8 @@ _RETRYABLE_NETWORK_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
-def parse_retry_after(
-    header_value: str | None,
-    *,
-    now_wall: float | None = None,
-    max_backoff: float = 60.0,
-) -> float | None:
-    """Parse an HTTP ``Retry-After`` header (delta-seconds or RFC 9110 HTTP-date).
-
-    Returns a float clamped to ``[0.0, max_backoff]``, or ``None`` if absent/invalid.
-    """
-    if header_value is None:
-        return None
-    stripped = header_value.strip()
-    if not stripped:
-        return None
-
-    try:
-        seconds = float(stripped)
-    except ValueError:
-        seconds = math.nan
-
-    if math.isfinite(seconds):
-        if seconds < 0.0:
-            return None
-        return min(seconds, max_backoff)
-
-    try:
-        parsed_dt = email.utils.parsedate_to_datetime(stripped)
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-    if parsed_dt.tzinfo is None:
-        parsed_dt = parsed_dt.replace(tzinfo=UTC)
-
-    current = time.time() if now_wall is None else now_wall
-    delta = parsed_dt.timestamp() - current
-    return max(0.0, min(delta, max_backoff))
-
-
 class AdaptiveRateLimiter:
-    """Thread-safe, zero-thread monotonic AIMD rate limiter with Retry-After support."""
+    """Thread-safe, zero-thread monotonic AIMD rate limiter with equal-jitter backoff."""
 
     def __init__(
         self,
@@ -100,7 +60,6 @@ class AdaptiveRateLimiter:
         base_backoff: float = 1.0,
         max_backoff: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
-        wall_clock: Callable[[], float] = time.time,
         sleeper: Callable[[float], None] = time.sleep,
         rng: random.Random | None = None,
     ) -> None:
@@ -126,11 +85,11 @@ class AdaptiveRateLimiter:
         self._base_backoff: float = base_backoff
         self._max_backoff: float = max_backoff
         self._clock = clock
-        self._wall_clock = wall_clock
         self._sleeper = sleeper
         self._rng = rng if rng is not None else random.Random()
         self._next_slot_at: float = self._clock()
         self._cooldown_until: float = 0.0
+        self._throttle_generation: int = 0
 
     @property
     def rate(self) -> float:
@@ -143,6 +102,12 @@ class AdaptiveRateLimiter:
         """Monotonic timestamp until which shared throttle cooldown is active."""
         with self._lock:
             return self._cooldown_until
+
+    @property
+    def throttle_generation(self) -> int:
+        """Monotonic counter incremented once per distinct throttle congestion event."""
+        with self._lock:
+            return self._throttle_generation
 
     def acquire(self, weight: float = 1.0) -> None:
         """Reserve the next monotonic execution slot and sleep outside the lock if needed."""
@@ -170,39 +135,46 @@ class AdaptiveRateLimiter:
         self.acquire(weight=upload_weight)
 
     def record_success(self) -> None:
-        """Apply AIMD additive increase after a successful request or batch."""
+        """Apply AIMD additive increase after a successful request."""
         with self._lock:
             self._rate = min(self._max_rate, self._rate + self._additive_alpha / self._rate)
 
-    def _compute_backoff_locked(
-        self,
-        attempt: int,
-        retry_after_header: str | None = None,
-    ) -> float:
-        parsed = parse_retry_after(
-            retry_after_header,
-            now_wall=self._wall_clock(),
-            max_backoff=self._max_backoff,
-        )
-        if parsed is not None:
-            return parsed
+    def _compute_backoff_locked(self, attempt: int) -> float:
         exponent = max(0, attempt)
         cap = min(self._max_backoff, self._base_backoff * (2.0**exponent))
-        return self._rng.uniform(0.0, cap)
+        half = 0.5 * cap
+        return half + self._rng.uniform(0.0, half)
 
-    def compute_backoff(self, attempt: int, retry_after_header: str | None = None) -> float:
-        """Compute full-jitter exponential backoff (or ``Retry-After``) without cutting rate."""
+    def compute_backoff(self, attempt: int) -> float:
+        """Compute equal-jitter exponential backoff without cutting target rate."""
         with self._lock:
-            return self._compute_backoff_locked(attempt, retry_after_header)
+            return self._compute_backoff_locked(attempt)
 
-    def record_throttle(self, attempt: int, retry_after_header: str | None = None) -> float:
-        """Apply multiplicative decrease, advance shared cooldown, and return retry wait."""
+    def record_throttle(
+        self,
+        attempt: int,
+        *,
+        seen_generation: int | None = None,
+    ) -> float:
+        """Apply multiplicative decrease, advance shared cooldown, and return retry wait.
+
+        When ``seen_generation`` is passed by concurrent in-flight streams, only the
+        first stream observing that generation outside an active cooldown cuts ``_rate``;
+        sibling streams share/extend ``_cooldown_until`` without cutting ``_rate``
+        repeatedly ($0.5^N$).
+        """
         with self._lock:
-            self._rate = max(self._min_rate, self._rate * self._multiplicative_beta)
-            wait_s = self._compute_backoff_locked(attempt, retry_after_header)
             now = self._clock()
-            self._cooldown_until = max(self._cooldown_until, now + wait_s)
-            return wait_s
+            should_cut = seen_generation is None or (
+                seen_generation == self._throttle_generation and now >= self._cooldown_until
+            )
+            if should_cut:
+                self._rate = max(self._min_rate, self._rate * self._multiplicative_beta)
+                self._throttle_generation += 1
+            wait_s = self._compute_backoff_locked(attempt)
+            target_until = max(self._cooldown_until, now + wait_s)
+            self._cooldown_until = target_until
+            return max(0.0, target_until - now)
 
     def sleep(self, seconds: float) -> None:
         """Sleep via the configured sleeper when ``seconds > 0``."""
@@ -217,22 +189,6 @@ class HttpErrorInfo:
     status_code: int
     reason: str | None
     message: str
-    retry_after: str | None
-
-
-def _get_header_ci(resp: Any, header_name: str) -> str | None:
-    target = header_name.lower()
-    if isinstance(resp, Mapping):
-        mapping_resp = cast(Mapping[object, object], resp)
-        for key, value in mapping_resp.items():
-            if isinstance(key, str) and key.lower() == target and value is not None:
-                return str(value)
-    getter: Any = getattr(cast(object, resp), "get", None)
-    if callable(getter):
-        val = getter(target) or getter(header_name)
-        if val is not None:
-            return str(val)
-    return None
 
 
 def _extract_status_from_resp(resp: Any) -> int:
@@ -252,11 +208,8 @@ def _extract_status_from_resp(resp: Any) -> int:
 
 
 def extract_http_error_info(exc: googleapiclient.errors.HttpError) -> HttpErrorInfo:
-    """Parse HTTP status, Google error ``reason``, message, and ``Retry-After``."""
-    resp_status = _extract_status_from_resp(getattr(exc, "resp", None))
-    retry_after = _get_header_ci(getattr(exc, "resp", None), "retry-after")
-
-    status_code = resp_status
+    """Parse HTTP status, Google error ``reason``, and message from an ``HttpError``."""
+    status_code = _extract_status_from_resp(getattr(exc, "resp", None))
     reason: str | None = None
     message = str(exc)
 
@@ -334,7 +287,6 @@ def extract_http_error_info(exc: googleapiclient.errors.HttpError) -> HttpErrorI
         status_code=status_code,
         reason=reason,
         message=message,
-        retry_after=retry_after,
     )
 
 
@@ -401,9 +353,10 @@ def execute_with_retry(
     retry_reasons: Collection[str] = (),
     throw_reasons: Collection[str] = (),
 ) -> T | None:
-    """Execute a Google API callable with AIMD pacing, Retry-After, and full-jitter backoff."""
+    """Execute a Google API callable with AIMD pacing and equal-jitter exponential backoff."""
     for attempt in range(max_retries + 1):
         limiter.acquire(weight=weight)
+        seen_gen = limiter.throttle_generation
         try:
             result = operation()
         except PayloadTooLargeError:
@@ -423,7 +376,10 @@ def execute_with_retry(
 
             if is_throttle_error(info):
                 if attempt < max_retries:
-                    wait_s = limiter.record_throttle(attempt, info.retry_after)
+                    wait_s = limiter.record_throttle(
+                        attempt,
+                        seen_generation=seen_gen,
+                    )
                     limiter.sleep(wait_s)
                     continue
                 if soft_errors:
@@ -440,7 +396,7 @@ def execute_with_retry(
                 or (info.reason is not None and info.reason in retry_reasons)
             )
             if is_retryable and attempt < max_retries:
-                wait_s = limiter.compute_backoff(attempt, info.retry_after)
+                wait_s = limiter.compute_backoff(attempt)
                 limiter.sleep(wait_s)
                 continue
 
@@ -477,5 +433,4 @@ __all__ = [
     "extract_http_error_info",
     "is_throttle_error",
     "is_transient_http_error",
-    "parse_retry_after",
 ]

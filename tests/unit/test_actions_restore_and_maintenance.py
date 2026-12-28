@@ -25,8 +25,8 @@ from gyb.actions.restore import (
     run_restore_mbox,
 )
 from gyb.actions.restore_group import RestoreGroupOptions, run_restore_group
-from gyb.api.batch import BatchItem, BatchResult
-from gyb.api.gmail import GmailClient, GmailImportSpec, GmailLabel
+from gyb.api.concurrency import StreamItem, StreamResult, is_fatal_api_error
+from gyb.api.gmail import GmailClient, GmailImportSpec, GmailLabel, is_invalid_thread_error
 from gyb.api.groups import GroupsMigrationClient
 from gyb.cli.main import cli
 from gyb.config.constants import SYSTEM_LABELS, LabelType
@@ -85,9 +85,7 @@ class FakeGmailClient:
         self.single_hook: (
             Callable[[bytes, Sequence[str], bool, str | None], dict[str, Any] | None] | None
         ) = None
-        self.batch_hook: (
-            Callable[[Sequence[GmailImportSpec]], BatchResult[Any, GmailImportSpec]] | None
-        ) = None
+        self.stream_calls: list[int] = []
 
     def list_labels(self) -> list[GmailLabel]:
         return list(self.labels.values())
@@ -135,33 +133,60 @@ class FakeGmailClient:
         )
         return {"id": mid}
 
-    def import_messages_batch(
+    def import_messages(
         self,
         specs: Sequence[GmailImportSpec],
         *,
-        batch_size: int = 10,
-        max_batch_bytes: int = 8 * 1024 * 1024,
+        max_streams: int = 10,
+        max_inflight_bytes: int = 8 * 1024 * 1024,
+        collect_results: bool = True,
         on_success: Any = None,
         on_permanent_error: Any = None,
-    ) -> BatchResult[Any, GmailImportSpec]:
-        _ = (batch_size, max_batch_bytes, on_success, on_permanent_error)
-        if self.batch_hook is not None:
-            return self.batch_hook(specs)
-        result: BatchResult[Any, GmailImportSpec] = BatchResult()
+    ) -> StreamResult[GmailImportSpec, dict[str, Any]]:
+        _ = max_inflight_bytes
+        self.stream_calls.append(max_streams)
+        result: StreamResult[GmailImportSpec, dict[str, Any]] = StreamResult()
         for spec in specs:
-            resp = self.import_message_single(
-                spec.raw_bytes,
-                spec.label_ids,
-                deleted=spec.deleted,
-                preserve_thread_id=spec.preserve_thread_id,
-            )
-            item: BatchItem[Any, GmailImportSpec] = BatchItem(
-                request_id=spec.item_id,
-                request=None,
+            item: StreamItem[GmailImportSpec, GmailImportSpec] = StreamItem(
+                item_id=spec.item_id,
+                payload=spec,
                 metadata=spec,
                 estimated_bytes=len(spec.raw_bytes),
             )
-            result.succeeded.append((item, resp or {}))
+            try:
+                try:
+                    resp = self.import_message_single(
+                        spec.raw_bytes,
+                        spec.label_ids,
+                        deleted=spec.deleted,
+                        preserve_thread_id=spec.preserve_thread_id,
+                    )
+                except ApiError as exc:
+                    if spec.preserve_thread_id is not None and is_invalid_thread_error(exc):
+                        resp = self.import_message_single(
+                            spec.raw_bytes,
+                            spec.label_ids,
+                            deleted=spec.deleted,
+                            preserve_thread_id=None,
+                        )
+                    else:
+                        raise
+            except ApiError as err:
+                if is_fatal_api_error(err):
+                    raise
+                result.failed_count += 1
+                if collect_results:
+                    result.failed.append((spec, err))
+                if on_permanent_error is not None:
+                    on_permanent_error(item, err)
+                continue
+
+            payload = resp or {}
+            result.succeeded_count += 1
+            if collect_results:
+                result.succeeded.append((spec, payload))
+            if on_success is not None:
+                on_success(item, payload)
         return result
 
 
@@ -384,43 +409,27 @@ class TestRestoreActionUnit:
 
         fake.single_hook = _single_hook
 
-        def _batch_hook(specs: Sequence[GmailImportSpec]) -> BatchResult[Any, GmailImportSpec]:
-            res: BatchResult[Any, GmailImportSpec] = BatchResult()
-            for spec in specs:
-                item: BatchItem[Any, GmailImportSpec] = BatchItem(
-                    request_id=spec.item_id, request=None, metadata=spec
-                )
-                res.failed.append(
-                    (
-                        item,
-                        ApiError(
-                            "Invalid threadId value", status_code=400, reason="invalidArgument"
-                        ),
-                    )
-                )
-            return res
-
-        fake.batch_hook = _batch_hook
-
-        # Batch mode: batch fails with invalid threadId -> falls back to single without threadId!
-        rep_batch = run_restore(
+        # Multistream mode: invalid threadId falls back inline to preserve_thread_id=None!
+        rep_multi = run_restore(
             _opts(isolated_env, email="b@example.com"),
-            RestoreOptions(folder=folder, batch_size=5),
+            RestoreOptions(folder=folder, max_streams=5),
             gmail=cast(GmailClient, fake),
         )
-        assert rep_batch.restored == 2
-        assert rep_batch.skipped_errors == 0
+        assert rep_multi.restored == 2
+        assert rep_multi.skipped_errors == 0
         assert len(fake.imported) == 2
 
-        # Single mode with --no-resume: first call fails with invalid thread_id, retries with None!
+        # --no-http2 mode forces effective_streams=1 even when max_streams=50!
         fake.imported.clear()
         attempts.clear()
-        rep_single = run_restore(
-            _opts(isolated_env, email="b@example.com"),
-            RestoreOptions(folder=folder, batch_size=1, no_resume=True),
+        fake.stream_calls.clear()
+        rep_no_h2 = run_restore(
+            _opts(isolated_env, email="b@example.com", enable_http2=False),
+            RestoreOptions(folder=folder, max_streams=50, no_resume=True),
             gmail=cast(GmailClient, fake),
         )
-        assert rep_single.restored == 2
+        assert rep_no_h2.restored == 2
+        assert fake.stream_calls == [1, 1]
         assert attempts == ["bad-thread-2", None, "bad-thread-1", None]
 
     def test_soft_skip_400_and_413_but_propagate_403(

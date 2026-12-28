@@ -1,14 +1,7 @@
-"""GYB 2.0 networking, AIMD rate limiting, batch execution, and Google API clients."""
+"""GYB 2.0 networking, AIMD rate limiting, HTTP/2 stream concurrency, and Google API clients."""
 
 from __future__ import annotations
 
-from gyb.api.batch import (
-    DEFAULT_MAX_BATCH_BYTES,
-    MAX_GMAIL_BATCH_ITEMS,
-    BatchExecutor,
-    BatchItem,
-    BatchResult,
-)
 from gyb.api.cloud_setup import (
     BOOTSTRAP_CLIENT_ID,
     BOOTSTRAP_CLIENT_SECRET,
@@ -16,6 +9,15 @@ from gyb.api.cloud_setup import (
     SERVICE_ACCOUNT_TOKEN_CREATOR_ROLE,
     CloudSetupClient,
     ServiceAccountInfo,
+)
+from gyb.api.concurrency import (
+    DEFAULT_MAX_INFLIGHT_BYTES,
+    MAX_CONCURRENT_STREAMS,
+    StreamItem,
+    StreamResult,
+    chunk_items_by_bounds,
+    execute_streams,
+    is_fatal_api_error,
 )
 from gyb.api.drive import DriveQuotaClient, QuotaReport, ServiceQuotaUsage
 from gyb.api.gmail import (
@@ -26,6 +28,7 @@ from gyb.api.gmail import (
     GmailClient,
     GmailImportSpec,
     GmailLabel,
+    is_invalid_thread_error,
 )
 from gyb.api.groups import (
     GROUPS_DEFAULT_MAX_BYTES,
@@ -44,7 +47,6 @@ from gyb.api.rate_limit import (
     extract_http_error_info,
     is_throttle_error,
     is_transient_http_error,
-    parse_retry_after,
 )
 from gyb.api.transport import (
     DEFAULT_TLS_PROBE_HOST,
@@ -52,6 +54,7 @@ from gyb.api.transport import (
     MTLS_CERT_ENV,
     MTLS_KEY_ENV,
     GybHttp,
+    ThreadSafeAuthorizedHttp,
     TlsProbeResult,
     apply_mtls_to_service,
     build_google_service,
@@ -60,6 +63,8 @@ from gyb.api.transport import (
     detect_ssl_library,
     get_mtls_cert_paths,
     get_mtls_client_options,
+    is_env_http2_disabled,
+    is_http2_enabled,
     is_mtls_enabled,
     probe_tls_connection,
     rewrite_url_for_mtls,
@@ -68,7 +73,7 @@ from gyb.api.transport import (
 __all__ = [
     "BOOTSTRAP_CLIENT_ID",
     "BOOTSTRAP_CLIENT_SECRET",
-    "DEFAULT_MAX_BATCH_BYTES",
+    "DEFAULT_MAX_INFLIGHT_BYTES",
     "DEFAULT_TLS_PROBE_HOST",
     "DEFAULT_TLS_PROBE_MTLS_HOST",
     "GMAIL_BATCH_DELETE_MAX_IDS",
@@ -77,7 +82,7 @@ __all__ = [
     "GMAIL_RESUMABLE_CHUNK_BYTES",
     "GROUPS_DEFAULT_MAX_BYTES",
     "GROUPS_RESUMABLE_CHUNK_BYTES",
-    "MAX_GMAIL_BATCH_ITEMS",
+    "MAX_CONCURRENT_STREAMS",
     "MTLS_CERT_ENV",
     "MTLS_KEY_ENV",
     "REQUIRED_PROJECT_APIS",
@@ -86,9 +91,6 @@ __all__ = [
     "TRANSIENT_REASONS",
     "TRANSIENT_STATUS_CODES",
     "AdaptiveRateLimiter",
-    "BatchExecutor",
-    "BatchItem",
-    "BatchResult",
     "CloudSetupClient",
     "DriveQuotaClient",
     "GmailClient",
@@ -101,21 +103,29 @@ __all__ = [
     "QuotaReport",
     "ServiceAccountInfo",
     "ServiceQuotaUsage",
+    "StreamItem",
+    "StreamResult",
+    "ThreadSafeAuthorizedHttp",
     "TlsProbeResult",
     "apply_mtls_to_service",
     "build_google_service",
     "build_user_agent",
+    "chunk_items_by_bounds",
     "create_http",
     "detect_ssl_library",
+    "execute_streams",
     "execute_with_retry",
     "extract_http_error_info",
     "get_mtls_cert_paths",
     "get_mtls_client_options",
+    "is_env_http2_disabled",
+    "is_fatal_api_error",
+    "is_http2_enabled",
+    "is_invalid_thread_error",
     "is_mtls_enabled",
     "is_throttle_error",
     "is_transient_http_error",
     "parse_discovery_size",
-    "parse_retry_after",
     "probe_tls_connection",
     "rewrite_url_for_mtls",
 ]

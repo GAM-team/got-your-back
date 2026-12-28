@@ -1,7 +1,8 @@
-"""Unit tests for GYB 2.0 zero-thread AIMD rate limiter, Retry-After, and retry middleware."""
+"""Unit tests for GYB 2.0 zero-thread AIMD rate limiter and retry middleware."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import random
 import ssl
@@ -17,29 +18,23 @@ from gyb.api.rate_limit import (
     extract_http_error_info,
     is_throttle_error,
     is_transient_http_error,
-    parse_retry_after,
 )
 from gyb.exceptions import ApiError, PayloadTooLargeError, TransportError
 
 
 class FakeClock:
-    """Deterministic monotonic + wall clock paired with a zero-delay sleeper."""
+    """Deterministic monotonic clock paired with a zero-delay sleeper."""
 
-    def __init__(self, start_mono: float = 100.0, start_wall: float = 1_700_000_000.0) -> None:
+    def __init__(self, start_mono: float = 100.0) -> None:
         self.mono = start_mono
-        self.wall = start_wall
         self.sleeps: list[float] = []
 
     def monotonic(self) -> float:
         return self.mono
 
-    def time(self) -> float:
-        return self.wall
-
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.mono += seconds
-        self.wall += seconds
 
 
 def make_http_error(
@@ -47,15 +42,10 @@ def make_http_error(
     *,
     reason: str | None = None,
     message: str = "error",
-    retry_after: str | None = None,
     details: list[dict[str, Any]] | None = None,
     raw_body: bytes | None = None,
 ) -> googleapiclient.errors.HttpError:
-    headers: dict[str, str] = {"status": str(status)}
-    if retry_after is not None:
-        headers["Retry-After"] = retry_after
-
-    resp = modern_httplib2.Response(headers)
+    resp = modern_httplib2.Response({"status": str(status)})
     if raw_body is not None:
         content = raw_body
     else:
@@ -66,30 +56,6 @@ def make_http_error(
             err_obj["details"] = details
         content = json.dumps({"error": err_obj}).encode("utf-8")
     return googleapiclient.errors.HttpError(resp, content)
-
-
-def test_parse_retry_after_delta_and_http_date() -> None:
-    assert parse_retry_after(None) is None
-    assert parse_retry_after("   ") is None
-    assert parse_retry_after("-5") is None
-    assert parse_retry_after("not-a-date") is None
-
-    assert parse_retry_after("7") == 7.0
-    assert parse_retry_after("2.5") == 2.5
-    assert parse_retry_after("120", max_backoff=60.0) == 60.0
-
-    # RFC 9110 HTTP-date (Thu, 14 Nov 2023 22:13:30 GMT == 1700000010)
-    # Using exact known epoch: 2023-11-14T22:13:20Z == 1700000000
-    assert parse_retry_after("Tue, 14 Nov 2023 22:13:35 GMT", now_wall=1_700_000_000.0) == 15.0
-    # Past date clamps to 0.0
-    assert parse_retry_after("Tue, 14 Nov 2023 22:13:00 GMT", now_wall=1_700_000_000.0) == 0.0
-    # Far future date clamps to max_backoff
-    assert (
-        parse_retry_after(
-            "Tue, 14 Nov 2023 22:30:00 GMT", now_wall=1_700_000_000.0, max_backoff=30.0
-        )
-        == 30.0
-    )
 
 
 def test_aimd_pacing_and_lock_released_during_sleep() -> None:
@@ -111,7 +77,6 @@ def test_aimd_pacing_and_lock_released_during_sleep() -> None:
         min_rate=1.0,
         max_rate=50.0,
         clock=clock.monotonic,
-        wall_clock=clock.time,
         sleeper=checking_sleeper,
         rng=random.Random(42),
     )
@@ -135,8 +100,9 @@ def test_aimd_additive_increase_and_multiplicative_decrease() -> None:
         max_rate=25.0,
         additive_alpha=2.0,
         multiplicative_beta=0.5,
+        base_backoff=2.0,
+        max_backoff=60.0,
         clock=clock.monotonic,
-        wall_clock=clock.time,
         sleeper=clock.sleep,
         rng=random.Random(7),
     )
@@ -144,18 +110,18 @@ def test_aimd_additive_increase_and_multiplicative_decrease() -> None:
     limiter.record_success()
     assert limiter.rate == pytest.approx(20.1)
 
-    wait_s = limiter.record_throttle(attempt=0, retry_after_header="5")
-    assert wait_s == 5.0
+    wait_s = limiter.record_throttle(attempt=0)
+    assert 1.0 <= wait_s <= 2.0
     assert limiter.rate == pytest.approx(10.05)
-    assert limiter.cooldown_until == pytest.approx(clock.mono + 5.0)
+    assert limiter.cooldown_until == pytest.approx(clock.mono + wait_s)
 
     # Next acquire waits out shared cooldown
     limiter.acquire()
-    assert clock.sleeps == [5.0]
+    assert clock.sleeps == [pytest.approx(wait_s)]
 
     # Repeated throttles floor at min_rate
     for _ in range(10):
-        limiter.record_throttle(attempt=0, retry_after_header="1")
+        limiter.record_throttle(attempt=0)
     assert limiter.rate == 2.0
 
 
@@ -164,7 +130,6 @@ def test_acquire_upload_gate_enforces_max_bytes_preflight() -> None:
     limiter = AdaptiveRateLimiter(
         initial_rate=10.0,
         clock=clock.monotonic,
-        wall_clock=clock.time,
         sleeper=clock.sleep,
         rng=random.Random(1),
     )
@@ -177,19 +142,16 @@ def test_acquire_upload_gate_enforces_max_bytes_preflight() -> None:
     assert clock.sleeps == []
 
     # Active cooldown delays upload gate; weight scales with payload MiB
-    limiter.record_throttle(attempt=0, retry_after_header="3")
+    wait_s = limiter.record_throttle(attempt=0)
     limiter.acquire_upload_gate(4 * 1024 * 1024, max_bytes=25 * 1024 * 1024)
-    assert clock.sleeps == [3.0]
+    assert clock.sleeps == [pytest.approx(wait_s)]
 
 
 def test_extract_http_error_info_formats() -> None:
-    err1 = make_http_error(
-        403, reason="userRateLimitExceeded", message="Slow down", retry_after="4"
-    )
+    err1 = make_http_error(403, reason="userRateLimitExceeded", message="Slow down")
     info1 = extract_http_error_info(err1)
     assert info1.status_code == 403
     assert info1.reason == "userRateLimitExceeded"
-    assert info1.retry_after == "4"
     assert is_throttle_error(info1) is True
 
     err2 = make_http_error(
@@ -213,7 +175,6 @@ def test_execute_with_retry_handles_throttle_transient_and_network() -> None:
     limiter = AdaptiveRateLimiter(
         initial_rate=25.0,
         clock=clock.monotonic,
-        wall_clock=clock.time,
         sleeper=clock.sleep,
         rng=random.Random(123),
     )
@@ -224,7 +185,7 @@ def test_execute_with_retry_handles_throttle_transient_and_network() -> None:
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            raise make_http_error(429, reason="rateLimitExceeded", retry_after="2")
+            raise make_http_error(429, reason="rateLimitExceeded")
         if attempts == 2:
             raise make_http_error(403, reason="userRateLimitExceeded")
         if attempts == 3:
@@ -233,21 +194,22 @@ def test_execute_with_retry_handles_throttle_transient_and_network() -> None:
             raise ssl.SSLEOFError("EOF occurred")
         if attempts == 5:
             raise modern_httplib2.ServerNotFoundError("dns blip")
+        if attempts == 6:
+            raise http.client.RemoteDisconnected("GOAWAY stream reset")
         return "ok"
 
     result = execute_with_retry(flaky_op, limiter=limiter, max_retries=10)
     assert result == "ok"
-    assert attempts == 6
+    assert attempts == 7
     # Rate decreased twice (429 + 403 rateLimit) then increased once on success
     assert limiter.rate < 25.0
-    assert any(s == 2.0 for s in clock.sleeps)
+    assert len(clock.sleeps) >= 5
 
 
 def test_execute_with_retry_fails_fast_on_non_retryable_client_errors() -> None:
     clock = FakeClock()
     limiter = AdaptiveRateLimiter(
         clock=clock.monotonic,
-        wall_clock=clock.time,
         sleeper=clock.sleep,
         rng=random.Random(1),
     )
@@ -286,7 +248,6 @@ def test_execute_with_retry_exhausts_network_error_to_transport_error() -> None:
     clock = FakeClock()
     limiter = AdaptiveRateLimiter(
         clock=clock.monotonic,
-        wall_clock=clock.time,
         sleeper=clock.sleep,
         rng=random.Random(1),
     )
@@ -303,7 +264,6 @@ def test_execute_with_retry_throw_reasons_media_size_and_validation() -> None:
     clock = FakeClock()
     limiter = AdaptiveRateLimiter(
         clock=clock.monotonic,
-        wall_clock=clock.time,
         sleeper=clock.sleep,
         rng=random.Random(1),
     )
@@ -355,3 +315,36 @@ def test_execute_with_retry_throw_reasons_media_size_and_validation() -> None:
         )
         is None
     )
+
+
+def test_aimd_coalesces_rate_cut_across_concurrent_inflight_generation() -> None:
+    clock = FakeClock()
+    limiter = AdaptiveRateLimiter(
+        initial_rate=40.0,
+        min_rate=1.0,
+        max_rate=50.0,
+        multiplicative_beta=0.5,
+        base_backoff=2.0,
+        clock=clock.monotonic,
+        sleeper=clock.sleep,
+        rng=random.Random(5),
+    )
+
+    gen0 = limiter.throttle_generation
+    # Simulate 8 concurrent in-flight HTTP/2 streams that all read gen0 before hitting 403/429
+    waits = [limiter.record_throttle(attempt=0, seen_generation=gen0) for _ in range(8)]
+    # Rate cut ONCE (40.0 -> 20.0), NOT 40.0 * 0.5^8!
+    assert limiter.rate == pytest.approx(20.0)
+    assert limiter.throttle_generation == gen0 + 1
+    assert all(w >= 1.0 for w in waits)
+
+    # Even if a new-generation stream hits 403 BEFORE cooldown expires, it does not cut again!
+    gen1 = limiter.throttle_generation
+    _ = limiter.record_throttle(attempt=0, seen_generation=gen1)
+    assert limiter.rate == pytest.approx(20.0)
+
+    # Once cooldown has elapsed, a fresh congestion event cuts rate again (20.0 -> 10.0)
+    clock.sleep(max(waits) + 1.0)
+    w_next = limiter.record_throttle(attempt=1, seen_generation=gen1)
+    assert limiter.rate == pytest.approx(10.0)
+    assert w_next >= 2.0

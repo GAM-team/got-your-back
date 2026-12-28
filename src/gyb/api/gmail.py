@@ -1,20 +1,31 @@
-"""Typed Gmail API v1 client wrapper with AIMD pacing, batching, and safe MIME import."""
+"""Typed Gmail API v1 client wrapper with AIMD pacing, HTTP/2 multistreaming, and MIME import."""
 
 from __future__ import annotations
 
 import base64
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Any, cast
 
-import google_auth_httplib2
 import googleapiclient.http
 
-from gyb.api.batch import DEFAULT_MAX_BATCH_BYTES, BatchExecutor, BatchItem, BatchResult
+from gyb.api.concurrency import (
+    DEFAULT_MAX_INFLIGHT_BYTES,
+    StreamItem,
+    StreamResult,
+    execute_streams,
+)
 from gyb.api.rate_limit import AdaptiveRateLimiter, execute_with_retry
-from gyb.api.transport import GybHttp, build_google_service, create_http
+from gyb.api.transport import (
+    GybHttp,
+    ThreadSafeAuthorizedHttp,
+    build_google_service,
+    create_http,
+    is_http2_enabled,
+)
 from gyb.config.constants import LabelType
 from gyb.config.settings import load_extra_api_args
 from gyb.exceptions import ApiError
@@ -26,6 +37,21 @@ GMAIL_JSON_IMPORT_THRESHOLD_BYTES = 1024 * 1024  # 1 MiB
 GMAIL_RESUMABLE_CHUNK_BYTES = 4 * 1024 * 1024  # 4 MiB
 GMAIL_MAX_MESSAGE_BYTES = 50 * 1024 * 1024  # 50 MiB
 GMAIL_BATCH_DELETE_MAX_IDS = 1000
+
+# Gmail v1 per-method AIMD weights normalized to messages.get = 1.0 (5 quota units)
+GMAIL_GET_WEIGHT = 1.0
+GMAIL_IMPORT_WEIGHT = 5.0  # 25 quota units -> caps at 8 imports/s (200 units/s)
+GMAIL_BATCH_DELETE_WEIGHT = 10.0  # 50 quota units -> caps at 4 batchDeletes/s
+GMAIL_DEFAULT_INITIAL_RATE = 30.0
+GMAIL_DEFAULT_MAX_RATE = 40.0
+
+
+def is_invalid_thread_error(err: ApiError) -> bool:
+    """Return True when Gmail rejects a cross-mailbox ``threadId`` on import."""
+    if err.status_code != 400:
+        return False
+    lowered = str(err).lower()
+    return "thread" in lowered and ("invalid" in lowered or "not found" in lowered)
 
 
 @dataclass(slots=True, frozen=True)
@@ -49,7 +75,7 @@ class GmailImportSpec:
 
 
 class GmailClient:
-    """Typed wrapper around the Gmail v1 API with AIMD rate limiting and batch retry."""
+    """Typed wrapper around the Gmail v1 API with AIMD rate limiting and HTTP/2 multistreaming."""
 
     def __init__(
         self,
@@ -59,12 +85,15 @@ class GmailClient:
         extra_args: Mapping[str, str | bool] | None = None,
         user_id: str = "me",
         max_retries: int = 10,
+        enable_http2: bool = True,
     ) -> None:
         self._service = service
         self._limiter = limiter
         self._extra_args: dict[str, str | bool] = dict(extra_args) if extra_args else {}
         self._user_id = user_id
         self._max_retries = max_retries
+        self._enable_http2 = enable_http2
+        self._req_build_lock = threading.Lock()
 
     @classmethod
     def from_credentials(
@@ -77,10 +106,16 @@ class GmailClient:
         debug: bool = False,
         user_id: str = "me",
         max_retries: int = 10,
+        enable_http2: bool | None = None,
     ) -> GmailClient:
         """Build a ``GmailClient`` from Google credentials and optional config/HTTP settings."""
         base_http = http if http is not None else create_http()
-        authorized_http = google_auth_httplib2.AuthorizedHttp(credentials, http=base_http)
+        effective_h2 = (
+            (bool(enable_http2) and is_http2_enabled(base_http))
+            if enable_http2 is not None
+            else is_http2_enabled(base_http)
+        )
+        authorized_http = ThreadSafeAuthorizedHttp(credentials, http=base_http)
         service = build_google_service(
             GMAIL_API_NAME,
             GMAIL_API_VERSION,
@@ -92,12 +127,21 @@ class GmailClient:
             if config_dir is not None
             else {"prettyPrint": debug}
         )
+        default_limiter = (
+            limiter
+            if limiter is not None
+            else AdaptiveRateLimiter(
+                initial_rate=GMAIL_DEFAULT_INITIAL_RATE,
+                max_rate=GMAIL_DEFAULT_MAX_RATE,
+            )
+        )
         return cls(
             service,
-            limiter=limiter if limiter is not None else AdaptiveRateLimiter(),
+            limiter=default_limiter,
             extra_args=extra_args,
             user_id=user_id,
             max_retries=max_retries,
+            enable_http2=effective_h2,
         )
 
     @property
@@ -107,6 +151,10 @@ class GmailClient:
     @property
     def limiter(self) -> AdaptiveRateLimiter:
         return self._limiter
+
+    @property
+    def enable_http2(self) -> bool:
+        return self._enable_http2
 
     def _params(self, **kwargs: Any) -> dict[str, Any]:
         params: dict[str, Any] = dict(self._extra_args)
@@ -126,6 +174,7 @@ class GmailClient:
         """Paginate ``users.messages.list`` and return all matching Gmail message IDs."""
         collected: list[str] = []
         page_token: str | None = None
+        messages_res = self._service.users().messages()
 
         while True:
             req_params = self._params(
@@ -138,11 +187,14 @@ class GmailClient:
             )
 
             def _do_list(p: dict[str, Any] = req_params) -> dict[str, Any]:
-                return cast(dict[str, Any], self._service.users().messages().list(**p).execute())
+                with self._req_build_lock:
+                    req = messages_res.list(**p)
+                return cast(dict[str, Any], req.execute())
 
             response = execute_with_retry(
                 _do_list,
                 limiter=self._limiter,
+                weight=GMAIL_GET_WEIGHT,
                 max_retries=self._max_retries,
             )
             messages = response.get("messages")
@@ -162,93 +214,116 @@ class GmailClient:
 
         return collected
 
-    def get_messages_raw_batch(
+    def get_messages_raw(
         self,
         ids: Sequence[str],
         *,
-        batch_size: int = 10,
-        max_batch_bytes: int = DEFAULT_MAX_BATCH_BYTES,
+        max_streams: int = 10,
+        max_inflight_bytes: int = DEFAULT_MAX_INFLIGHT_BYTES,
         estimated_sizes: Mapping[str, int] | None = None,
-        on_success: Callable[[BatchItem[Any, str], dict[str, Any]], None] | None = None,
-        on_permanent_error: Callable[[BatchItem[Any, str], ApiError], None] | None = None,
-    ) -> BatchResult[Any, str]:
-        """Fetch raw RFC 822 Gmail messages in memory- and count-bounded batches."""
-        items: list[BatchItem[Any, str]] = []
-        for msg_id in ids:
+        collect_results: bool = True,
+        on_success: Callable[[StreamItem[str, str], dict[str, Any]], None] | None = None,
+        on_permanent_error: Callable[[StreamItem[str, str], ApiError], None] | None = None,
+    ) -> StreamResult[str, dict[str, Any]]:
+        """Fetch raw RFC 822 Gmail messages concurrently over HTTP/2 streams."""
+        if not ids:
+            return StreamResult()
+
+        messages_res = self._service.users().messages()
+        items = [
+            StreamItem(
+                item_id=msg_id,
+                payload=msg_id,
+                metadata=msg_id,
+                estimated_bytes=(estimated_sizes.get(msg_id, 0) if estimated_sizes else 0),
+            )
+            for msg_id in ids
+        ]
+
+        def _fetch_one(item: StreamItem[str, str]) -> dict[str, Any]:
             params = self._params(
                 userId=self._user_id,
-                id=msg_id,
+                id=item.payload,
                 format="raw",
                 fields="id,threadId,labelIds,internalDate,raw",
             )
 
-            def _make_get(p: dict[str, Any] = params) -> Any:
-                return self._service.users().messages().get(**p)
+            def _do_get() -> dict[str, Any]:
+                with self._req_build_lock:
+                    req = messages_res.get(**params)
+                raw_resp = req.execute()
+                return dict(cast(dict[str, Any], raw_resp)) if isinstance(raw_resp, dict) else {}
 
-            est = estimated_sizes.get(msg_id, 0) if estimated_sizes is not None else 0
-            items.append(
-                BatchItem(
-                    request_id=msg_id,
-                    request=_make_get,
-                    metadata=msg_id,
-                    estimated_bytes=est,
-                )
+            return execute_with_retry(
+                _do_get,
+                limiter=self._limiter,
+                weight=GMAIL_GET_WEIGHT,
+                max_retries=self._max_retries,
             )
 
-        executor = BatchExecutor(
-            new_batch=self._service.new_batch_http_request,
-            limiter=self._limiter,
-            max_items=batch_size,
-            max_batch_bytes=max_batch_bytes,
-            max_retries=self._max_retries,
-        )
-        return executor.execute(
+        return execute_streams(
             items,
+            _fetch_one,
+            max_streams=max_streams,
+            enable_http2=self._enable_http2,
+            max_inflight_bytes=max_inflight_bytes,
+            collect_results=collect_results,
             on_success=on_success,
             on_permanent_error=on_permanent_error,
         )
 
-    def get_messages_minimal_batch(
+    def get_messages_minimal(
         self,
         ids: Sequence[str],
         *,
         fields: str = "id,labelIds,sizeEstimate",
-        batch_size: int = 50,
-        max_batch_bytes: int = DEFAULT_MAX_BATCH_BYTES,
-        on_success: Callable[[BatchItem[Any, str], dict[str, Any]], None] | None = None,
-        on_permanent_error: Callable[[BatchItem[Any, str], ApiError], None] | None = None,
-    ) -> BatchResult[Any, str]:
-        """Fetch minimal Gmail metadata (labels and/or sizeEstimate) in bounded batches."""
-        items: list[BatchItem[Any, str]] = []
-        for msg_id in ids:
+        max_streams: int = 25,
+        collect_results: bool = True,
+        on_success: Callable[[StreamItem[str, str], dict[str, Any]], None] | None = None,
+        on_permanent_error: Callable[[StreamItem[str, str], ApiError], None] | None = None,
+    ) -> StreamResult[str, dict[str, Any]]:
+        """Fetch minimal Gmail metadata (labels and/or sizeEstimate) over HTTP/2 streams."""
+        if not ids:
+            return StreamResult()
+
+        messages_res = self._service.users().messages()
+        items = [
+            StreamItem(
+                item_id=msg_id,
+                payload=msg_id,
+                metadata=msg_id,
+                estimated_bytes=1024,
+            )
+            for msg_id in ids
+        ]
+
+        def _fetch_min(item: StreamItem[str, str]) -> dict[str, Any]:
             params = self._params(
                 userId=self._user_id,
-                id=msg_id,
+                id=item.payload,
                 format="minimal",
                 fields=fields,
             )
 
-            def _make_min_get(p: dict[str, Any] = params) -> Any:
-                return self._service.users().messages().get(**p)
+            def _do_min_get() -> dict[str, Any]:
+                with self._req_build_lock:
+                    req = messages_res.get(**params)
+                raw_resp = req.execute()
+                return dict(cast(dict[str, Any], raw_resp)) if isinstance(raw_resp, dict) else {}
 
-            items.append(
-                BatchItem(
-                    request_id=msg_id,
-                    request=_make_min_get,
-                    metadata=msg_id,
-                    estimated_bytes=1024,
-                )
+            return execute_with_retry(
+                _do_min_get,
+                limiter=self._limiter,
+                weight=GMAIL_GET_WEIGHT,
+                max_retries=self._max_retries,
             )
 
-        executor = BatchExecutor(
-            new_batch=self._service.new_batch_http_request,
-            limiter=self._limiter,
-            max_items=batch_size,
-            max_batch_bytes=max_batch_bytes,
-            max_retries=self._max_retries,
-        )
-        return executor.execute(
+        return execute_streams(
             items,
+            _fetch_min,
+            max_streams=max_streams,
+            enable_http2=self._enable_http2,
+            collect_results=collect_results,
             on_success=on_success,
             on_permanent_error=on_permanent_error,
         )
@@ -300,14 +375,14 @@ class GmailClient:
             )
 
             def _do_json_import(p: dict[str, Any] = params) -> dict[str, Any]:
-                return cast(
-                    dict[str, Any],
-                    self._service.users().messages().import_(**p).execute(),
-                )
+                with self._req_build_lock:
+                    req = self._service.users().messages().import_(**p)
+                return cast(dict[str, Any], req.execute())
 
             return execute_with_retry(
                 _do_json_import,
                 limiter=self._limiter,
+                weight=GMAIL_IMPORT_WEIGHT,
                 max_retries=self._max_retries,
                 soft_errors=soft_errors,
             )
@@ -330,86 +405,56 @@ class GmailClient:
                 deleted=deleted_param,
                 fields="id",
             )
-            req = self._service.users().messages().import_(**params)
+            with self._req_build_lock:
+                req = self._service.users().messages().import_(**params)
             return cast(dict[str, Any], req.execute())
 
         return execute_with_retry(
             _upload,
             limiter=self._limiter,
+            weight=max(0.0, GMAIL_IMPORT_WEIGHT - max(1.0, len(raw_bytes) / (1024 * 1024))),
             max_retries=self._max_retries,
             soft_errors=soft_errors,
         )
 
-    def import_messages_batch(
+    def import_messages(
         self,
         specs: Sequence[GmailImportSpec],
         *,
-        batch_size: int = 10,
-        max_batch_bytes: int = DEFAULT_MAX_BATCH_BYTES,
-        on_success: Callable[[BatchItem[Any, GmailImportSpec], dict[str, Any]], None] | None = None,
-        on_permanent_error: (
-            Callable[[BatchItem[Any, GmailImportSpec], ApiError], None] | None
+        max_streams: int = 10,
+        max_inflight_bytes: int = DEFAULT_MAX_INFLIGHT_BYTES,
+        collect_results: bool = True,
+        on_success: (
+            Callable[[StreamItem[GmailImportSpec, GmailImportSpec], dict[str, Any]], None] | None
         ) = None,
-    ) -> BatchResult[Any, GmailImportSpec]:
-        """Batch-import ``< 1 MiB`` messages when ``batch_size > 1``; upload larger ones singly."""
-        small_items: list[BatchItem[Any, GmailImportSpec]] = []
-        single_specs: list[GmailImportSpec] = []
+        on_permanent_error: (
+            Callable[[StreamItem[GmailImportSpec, GmailImportSpec], ApiError], None] | None
+        ) = None,
+    ) -> StreamResult[GmailImportSpec, dict[str, Any]]:
+        """Import ``specs`` concurrently over HTTP/2 streams (both ``< 1 MiB`` and ``>= 1 MiB``).
 
-        for spec in specs:
-            if batch_size <= 1 or len(spec.raw_bytes) >= GMAIL_JSON_IMPORT_THRESHOLD_BYTES:
-                single_specs.append(spec)
-                continue
+        Automatically falls back once without ``preserve_thread_id`` when a target
+        mailbox rejects an unknown cross-account ``threadId``.
+        """
+        if not specs:
+            return StreamResult()
 
-            raw_b64 = base64.urlsafe_b64encode(spec.raw_bytes).decode("ascii")
-            body = self._build_import_body(
-                spec.label_ids,
-                raw_b64=raw_b64,
-                preserve_thread_id=spec.preserve_thread_id,
-            )
-            params = self._params(
-                userId=self._user_id,
-                body=body,
-                neverMarkSpam=True,
-                deleted=True if spec.deleted else None,
-                fields="id",
-            )
-
-            def _make_import(p: dict[str, Any] = params) -> Any:
-                return self._service.users().messages().import_(**p)
-
-            small_items.append(
-                BatchItem(
-                    request_id=spec.item_id,
-                    request=_make_import,
-                    metadata=spec,
-                    estimated_bytes=len(raw_b64),
-                )
-            )
-
-        result: BatchResult[Any, GmailImportSpec] = BatchResult()
-        if small_items:
-            executor = BatchExecutor(
-                new_batch=self._service.new_batch_http_request,
-                limiter=self._limiter,
-                max_items=batch_size,
-                max_batch_bytes=max_batch_bytes,
-                max_retries=self._max_retries,
-            )
-            result = executor.execute(
-                small_items,
-                on_success=on_success,
-                on_permanent_error=on_permanent_error,
-            )
-
-        for spec in single_specs:
-            synthetic_item: BatchItem[Any, GmailImportSpec] = BatchItem(
-                request_id=spec.item_id,
-                request=None,
+        items = [
+            StreamItem(
+                item_id=spec.item_id,
+                payload=spec,
                 metadata=spec,
                 estimated_bytes=len(spec.raw_bytes),
             )
+            for spec in specs
+        ]
+
+        def _import_one(
+            item: StreamItem[GmailImportSpec, GmailImportSpec],
+        ) -> dict[str, Any]:
+            spec = item.payload
             try:
-                response = self.import_message_single(
+                resp = self.import_message_single(
                     spec.raw_bytes,
                     spec.label_ids,
                     deleted=spec.deleted,
@@ -417,17 +462,28 @@ class GmailClient:
                     soft_errors=False,
                 )
             except ApiError as exc:
-                result.failed.append((synthetic_item, exc))
-                if on_permanent_error is not None:
-                    on_permanent_error(synthetic_item, exc)
-                continue
+                if spec.preserve_thread_id is not None and is_invalid_thread_error(exc):
+                    resp = self.import_message_single(
+                        spec.raw_bytes,
+                        spec.label_ids,
+                        deleted=spec.deleted,
+                        preserve_thread_id=None,
+                        soft_errors=False,
+                    )
+                else:
+                    raise
+            return resp if isinstance(resp, dict) else {}
 
-            resp_dict = response if isinstance(response, dict) else {}
-            result.succeeded.append((synthetic_item, resp_dict))
-            if on_success is not None:
-                on_success(synthetic_item, resp_dict)
-
-        return result
+        return execute_streams(
+            items,
+            _import_one,
+            max_streams=max_streams,
+            enable_http2=self._enable_http2,
+            max_inflight_bytes=max_inflight_bytes,
+            collect_results=collect_results,
+            on_success=on_success,
+            on_permanent_error=on_permanent_error,
+        )
 
     def batch_delete_messages(self, ids: Sequence[str]) -> None:
         """Permanently delete up to 1,000 Gmail messages via ``users.messages.batchDelete``."""
@@ -442,11 +498,14 @@ class GmailClient:
         params = self._params(userId=self._user_id, body={"ids": list(ids)})
 
         def _do_delete() -> Any:
-            return self._service.users().messages().batchDelete(**params).execute()
+            with self._req_build_lock:
+                req = self._service.users().messages().batchDelete(**params)
+            return req.execute()
 
         execute_with_retry(
             _do_delete,
             limiter=self._limiter,
+            weight=GMAIL_BATCH_DELETE_WEIGHT,
             max_retries=self._max_retries,
         )
 
@@ -455,7 +514,9 @@ class GmailClient:
         params = self._params(userId=self._user_id, fields="labels(id,name,type)")
 
         def _do_list_labels() -> dict[str, Any]:
-            return cast(dict[str, Any], self._service.users().labels().list(**params).execute())
+            with self._req_build_lock:
+                req = self._service.users().labels().list(**params)
+            return cast(dict[str, Any], req.execute())
 
         response = execute_with_retry(
             _do_list_labels,
@@ -487,7 +548,9 @@ class GmailClient:
         params = self._params(userId=self._user_id, body=body, fields="id,name,type")
 
         def _do_create() -> dict[str, Any]:
-            return cast(dict[str, Any], self._service.users().labels().create(**params).execute())
+            with self._req_build_lock:
+                req = self._service.users().labels().create(**params)
+            return cast(dict[str, Any], req.execute())
 
         response = execute_with_retry(
             _do_create,
@@ -506,7 +569,9 @@ class GmailClient:
         params = self._params(userId=self._user_id, id=label_id)
 
         def _do_delete_label() -> Any:
-            return self._service.users().labels().delete(**params).execute()
+            with self._req_build_lock:
+                req = self._service.users().labels().delete(**params)
+            return req.execute()
 
         execute_with_retry(
             _do_delete_label,
@@ -519,10 +584,16 @@ __all__ = [
     "GMAIL_API_NAME",
     "GMAIL_API_VERSION",
     "GMAIL_BATCH_DELETE_MAX_IDS",
+    "GMAIL_BATCH_DELETE_WEIGHT",
+    "GMAIL_DEFAULT_INITIAL_RATE",
+    "GMAIL_DEFAULT_MAX_RATE",
+    "GMAIL_GET_WEIGHT",
+    "GMAIL_IMPORT_WEIGHT",
     "GMAIL_JSON_IMPORT_THRESHOLD_BYTES",
     "GMAIL_MAX_MESSAGE_BYTES",
     "GMAIL_RESUMABLE_CHUNK_BYTES",
     "GmailClient",
     "GmailImportSpec",
     "GmailLabel",
+    "is_invalid_thread_error",
 ]

@@ -6,21 +6,23 @@ import base64
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import click
 
 from gyb.actions import build_gmail_client, default_backup_folder, require_email
-from gyb.api.batch import DEFAULT_MAX_BATCH_BYTES
+from gyb.api.concurrency import DEFAULT_MAX_INFLIGHT_BYTES, MAX_CONCURRENT_STREAMS, StreamItem
 from gyb.api.gmail import GmailClient
 from gyb.cli.output import ProgressReporter, print_error
 from gyb.config.constants import SYSTEM_LABELS, LabelType
 from gyb.config.settings import GlobalOptions
+from gyb.exceptions import ApiError, ConfigError
 from gyb.storage.base import NewBackupMessage
 from gyb.storage.migrations import DEFAULT_FALLBACK_TIMESTAMP_MS
 from gyb.storage.sqlite_repo import SqliteBackupRepository
 
 CHAT_LABEL_NAMES: frozenset[str] = frozenset({"CHAT", "CHATS"})
+DEFAULT_BACKUP_MAX_STREAMS = 16
 
 
 @dataclass(slots=True, frozen=True)
@@ -31,8 +33,18 @@ class BackupOptions:
     search: str = "-is:chat"
     spam_trash: bool = False
     fast_incremental: bool = False
-    batch_size: int = 10
+    max_streams: int = DEFAULT_BACKUP_MAX_STREAMS
     memory_limit_mb: int = 0
+    batch_size: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.batch_size is not None:
+            object.__setattr__(self, "max_streams", self.batch_size)
+        if not (1 <= self.max_streams <= MAX_CONCURRENT_STREAMS):
+            raise ConfigError(
+                f"--max-streams must be between 1 and {MAX_CONCURRENT_STREAMS}, "
+                f"got {self.max_streams}."
+            )
 
 
 @dataclass(slots=True, frozen=True)
@@ -105,38 +117,6 @@ def _parse_internal_date_ms(value: object) -> int:
     return DEFAULT_FALLBACK_TIMESTAMP_MS
 
 
-def _chunk_ids_for_download(
-    ids: Sequence[str],
-    *,
-    batch_size: int,
-    max_batch_bytes: int,
-    estimated_sizes: Mapping[str, int] | None,
-) -> list[list[str]]:
-    """Partition message IDs into count- and memory-bounded download chunks."""
-    chunks: list[list[str]] = []
-    current: list[str] = []
-    current_bytes = 0
-
-    for msg_id in ids:
-        est = max(0, estimated_sizes.get(msg_id, 0)) if estimated_sizes is not None else 0
-        exceeds_count = len(current) >= batch_size
-        exceeds_bytes = (
-            estimated_sizes is not None
-            and bool(current)
-            and (current_bytes + est > max_batch_bytes)
-        )
-        if exceeds_count or exceeds_bytes:
-            chunks.append(current)
-            current = []
-            current_bytes = 0
-        current.append(msg_id)
-        current_bytes += est
-
-    if current:
-        chunks.append(current)
-    return chunks
-
-
 def _noop_emit(_msg: str) -> None:
     return None
 
@@ -155,7 +135,12 @@ def run_backup(
     client = (
         gmail
         if gmail is not None
-        else build_gmail_client(opts, command_name="backup", target_email=email)
+        else build_gmail_client(
+            opts,
+            command_name="backup",
+            target_email=email,
+            max_streams=backup_opts.max_streams,
+        )
     )
     prog = (
         progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
@@ -204,97 +189,115 @@ def run_backup(
 
         # 4. Optional pre-flight size estimation when --memory-limit > 0
         estimated_sizes: dict[str, int] | None = None
-        max_batch_bytes = DEFAULT_MAX_BATCH_BYTES
+        max_inflight_bytes = DEFAULT_MAX_INFLIGHT_BYTES
         if backup_opts.memory_limit_mb > 0 and to_backup:
-            max_batch_bytes = backup_opts.memory_limit_mb * 1024 * 1024
-            estimated_sizes = {}
-            size_result = client.get_messages_minimal_batch(
-                to_backup,
-                fields="id,sizeEstimate",
-                batch_size=min(100, max(backup_opts.batch_size, 50)),
-            )
-            for item, resp in size_result.succeeded:
+            max_inflight_bytes = backup_opts.memory_limit_mb * 1024 * 1024
+            size_map: dict[str, int] = {}
+
+            def _record_size(item: StreamItem[str, str], resp: dict[str, Any]) -> None:
                 raw_size = resp.get("sizeEstimate")
                 if isinstance(raw_size, int):
-                    estimated_sizes[item.metadata] = raw_size
+                    size_map[item.metadata] = raw_size
                 elif isinstance(raw_size, str) and raw_size.isdigit():
-                    estimated_sizes[item.metadata] = int(raw_size)
+                    size_map[item.metadata] = int(raw_size)
 
-        # 5. Download & commit new messages batch-by-batch (with per-item 429/5xx retry)
+            client.get_messages_minimal(
+                to_backup,
+                fields="id,sizeEstimate",
+                max_streams=min(MAX_CONCURRENT_STREAMS, max(backup_opts.max_streams, 25)),
+                collect_results=False,
+                on_success=_record_size,
+            )
+            estimated_sizes = size_map
+
+        # 5. Stream raw messages over HTTP/2 and commit bounded batches on main thread
         backed_up = 0
         skipped_chat = 0
         failed_backup = 0
         processed_backup = 0
+        commit_count_cap = max(10, min(backup_opts.max_streams, 100))
+        pending_store: list[NewBackupMessage] = []
+        pending_store_bytes = 0
 
-        download_chunks = _chunk_ids_for_download(
-            to_backup,
-            batch_size=backup_opts.batch_size,
-            max_batch_bytes=max_batch_bytes,
-            estimated_sizes=estimated_sizes,
-        )
-        for chunk in download_chunks:
-            batch_result = client.get_messages_raw_batch(
-                chunk,
-                batch_size=backup_opts.batch_size,
-                max_batch_bytes=max_batch_bytes,
-                estimated_sizes=estimated_sizes,
-            )
+        def _flush_pending_store() -> None:
+            nonlocal backed_up, pending_store_bytes
+            if pending_store:
+                backed_up += repo.store_messages(pending_store)
+                pending_store.clear()
+                pending_store_bytes = 0
 
-            to_store: list[NewBackupMessage] = []
-            for item, resp in batch_result.succeeded:
-                msg_id = str(resp.get("id") or item.metadata)
-                raw_label_ids = resp.get("labelIds")
-                resolved_labels = _resolve_label_pairs(raw_label_ids, label_map)
-                if _is_chat_message(raw_label_ids, resolved_labels):
-                    skipped_chat += 1
-                    continue
+        def _on_raw_success(item: StreamItem[str, str], resp: dict[str, Any]) -> None:
+            nonlocal skipped_chat, failed_backup, processed_backup, pending_store_bytes
+            processed_backup += 1
+            msg_id = str(resp.get("id") or item.metadata)
+            raw_label_ids = resp.get("labelIds")
+            resolved_labels = _resolve_label_pairs(raw_label_ids, label_map)
+            if _is_chat_message(raw_label_ids, resolved_labels):
+                skipped_chat += 1
+                prog.update(f"backed up {processed_backup} of {needed_backup} messages")
+                return
 
-                raw_b64 = resp.get("raw")
-                if not isinstance(raw_b64, str) or not raw_b64:
-                    failed_backup += 1
-                    if not opts.quiet:
-                        print_error(f"Message {msg_id} returned empty raw payload; skipped.")
-                    continue
-
-                try:
-                    raw_bytes = _decode_raw_b64(raw_b64)
-                except Exception as exc:
-                    failed_backup += 1
-                    if not opts.quiet:
-                        print_error(f"Failed to decode raw payload for {msg_id}: {exc}")
-                    continue
-
-                thread_id_raw = resp.get("threadId")
-                thread_id = (
-                    thread_id_raw.strip()
-                    if isinstance(thread_id_raw, str) and thread_id_raw.strip()
-                    else None
-                )
-                internal_date_ms = _parse_internal_date_ms(resp.get("internalDate"))
-
-                to_store.append(
-                    NewBackupMessage(
-                        gmail_id=msg_id,
-                        thread_id=thread_id,
-                        internal_date_ms=internal_date_ms,
-                        raw_bytes=raw_bytes,
-                        labels=resolved_labels,
-                        is_chat=False,
-                    )
-                )
-
-            if to_store:
-                backed_up += repo.store_messages(to_store)
-
-            for item, err in batch_result.failed:
+            raw_b64 = resp.get("raw")
+            if not isinstance(raw_b64, str) or not raw_b64:
                 failed_backup += 1
                 if not opts.quiet:
-                    print_error(f"Failed to back up message {item.metadata}: {err}")
+                    print_error(f"Message {msg_id} returned empty raw payload; skipped.")
+                prog.update(f"backed up {processed_backup} of {needed_backup} messages")
+                return
 
-            processed_backup += len(chunk)
+            try:
+                raw_bytes = _decode_raw_b64(raw_b64)
+            except Exception as exc:
+                failed_backup += 1
+                if not opts.quiet:
+                    print_error(f"Failed to decode raw payload for {msg_id}: {exc}")
+                prog.update(f"backed up {processed_backup} of {needed_backup} messages")
+                return
+
+            thread_id_raw = resp.get("threadId")
+            thread_id = (
+                thread_id_raw.strip()
+                if isinstance(thread_id_raw, str) and thread_id_raw.strip()
+                else None
+            )
+            internal_date_ms = _parse_internal_date_ms(resp.get("internalDate"))
+
+            pending_store.append(
+                NewBackupMessage(
+                    gmail_id=msg_id,
+                    thread_id=thread_id,
+                    internal_date_ms=internal_date_ms,
+                    raw_bytes=raw_bytes,
+                    labels=resolved_labels,
+                    is_chat=False,
+                )
+            )
+            pending_store_bytes += len(raw_bytes)
+            if len(pending_store) >= commit_count_cap or pending_store_bytes >= max_inflight_bytes:
+                _flush_pending_store()
             prog.update(f"backed up {processed_backup} of {needed_backup} messages")
 
-        if download_chunks:
+        def _on_raw_error(item: StreamItem[str, str], err: ApiError) -> None:
+            nonlocal failed_backup, processed_backup
+            processed_backup += 1
+            failed_backup += 1
+            if not opts.quiet:
+                print_error(f"Failed to back up message {item.metadata}: {err}")
+            prog.update(f"backed up {processed_backup} of {needed_backup} messages")
+
+        if to_backup:
+            try:
+                client.get_messages_raw(
+                    to_backup,
+                    max_streams=backup_opts.max_streams,
+                    max_inflight_bytes=max_inflight_bytes,
+                    estimated_sizes=estimated_sizes,
+                    collect_results=False,
+                    on_success=_on_raw_success,
+                    on_permanent_error=_on_raw_error,
+                )
+            finally:
+                _flush_pending_store()
             prog.finish()
 
         # 6. Refresh labels on existing backed-up messages unless --fast-incremental
@@ -308,26 +311,32 @@ def run_backup(
         failed_refresh = 0
         processed_refresh = 0
 
-        if to_refresh:
-            for start in range(0, refresh_total, backup_opts.batch_size):
-                chunk = to_refresh[start : start + backup_opts.batch_size]
-                refresh_result = client.get_messages_minimal_batch(
-                    chunk,
-                    fields="id,labelIds",
-                    batch_size=backup_opts.batch_size,
-                )
-                for item, resp in refresh_result.succeeded:
-                    msg_id = str(resp.get("id") or item.metadata)
-                    resolved_labels = _resolve_label_pairs(resp.get("labelIds"), label_map)
-                    if repo.refresh_message_labels(msg_id, resolved_labels):
-                        refreshed += 1
-                for item, err in refresh_result.failed:
-                    failed_refresh += 1
-                    if not opts.quiet:
-                        print_error(f"Failed to refresh labels for {item.metadata}: {err}")
+        def _on_refresh_success(item: StreamItem[str, str], resp: dict[str, Any]) -> None:
+            nonlocal refreshed, processed_refresh
+            processed_refresh += 1
+            msg_id = str(resp.get("id") or item.metadata)
+            resolved_labels = _resolve_label_pairs(resp.get("labelIds"), label_map)
+            if repo.refresh_message_labels(msg_id, resolved_labels):
+                refreshed += 1
+            prog.update(f"refreshed {processed_refresh} of {refresh_total} messages")
 
-                processed_refresh += len(chunk)
-                prog.update(f"refreshed {processed_refresh} of {refresh_total} messages")
+        def _on_refresh_error(item: StreamItem[str, str], err: ApiError) -> None:
+            nonlocal failed_refresh, processed_refresh
+            processed_refresh += 1
+            failed_refresh += 1
+            if not opts.quiet:
+                print_error(f"Failed to refresh labels for {item.metadata}: {err}")
+            prog.update(f"refreshed {processed_refresh} of {refresh_total} messages")
+
+        if to_refresh:
+            client.get_messages_minimal(
+                to_refresh,
+                fields="id,labelIds",
+                max_streams=backup_opts.max_streams,
+                collect_results=False,
+                on_success=_on_refresh_success,
+                on_permanent_error=_on_refresh_error,
+            )
             prog.finish()
 
     return BackupReport(
@@ -348,6 +357,7 @@ def run_backup(
 
 __all__ = [
     "CHAT_LABEL_NAMES",
+    "DEFAULT_BACKUP_MAX_STREAMS",
     "BackupOptions",
     "BackupReport",
     "run_backup",

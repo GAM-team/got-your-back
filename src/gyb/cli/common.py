@@ -12,6 +12,7 @@ import click
 from click.core import ParameterSource
 
 from gyb import __version__
+from gyb.api.transport import is_env_http2_disabled
 from gyb.config.constants import AuthMode, TlsVersion
 from gyb.config.paths import resolve_config_dir
 from gyb.config.settings import GlobalOptions
@@ -133,7 +134,7 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
         tls_min_version=tls_min_version,
         tls_max_version=tls_max_version,
         ca_file=ca_file,
-        enable_http2=not no_http2,
+        enable_http2=(not no_http2) and (not is_env_http2_disabled()),
         no_update_check=no_update_check,
         debug=debug,
         quiet=quiet,
@@ -251,7 +252,7 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         default=None,
         expose_value=False,
         callback=_record_option,
-        help="Disable HTTP/2 multiplexing and force HTTP/1.1.",
+        help="Disable HTTP/2 multistreaming and fall back to sequential HTTP/1.1.",
     ),
     click.option(
         "--no-update-check",

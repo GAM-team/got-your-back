@@ -152,23 +152,21 @@ class TestE2EBackupAndMigration:
             label_ids=["SPAM"],
         )
 
-        # Inject BOTH an outer batch-level 429 AND per-part 429s at indices {1, 3}
+        # Inject per-message 429 throttle faults across concurrent streams
         mock_google_server.inject_failures(
-            "/batch/gmail/v1",
+            f"/gmail/v1/users/me/messages/{new_uids[1]}",
             status=429,
             reason="userRateLimitExceeded",
-            count=1,
-            retry_after="0",
+            count=2,
         )
-        mock_google_server.inject_batch_part_failures(
-            indices={1, 3},
+        mock_google_server.inject_failures(
+            f"/gmail/v1/users/me/messages/{new_uids[3]}",
             status=429,
             reason="userRateLimitExceeded",
             count=1,
-            retry_after="0",
         )
 
-        # Run gyb backup via CLI against local mock server
+        # Run gyb backup via CLI against local mock server using --max-streams
         res = cli_runner.invoke(
             cli,
             [
@@ -177,12 +175,13 @@ class TestE2EBackupAndMigration:
                 SAMPLE_EMAIL,
                 "-f",
                 str(backup_dir),
-                "--batch-size",
+                "--max-streams",
                 "10",
                 "--no-update-check",
             ],
         )
         assert res.exit_code == 0, res.output
+        assert all("/batch" not in rec.path for rec in mock_google_server.request_log)
         assert "GYB needs to examine 15 messages" in res.output
         assert "GYB already has a backup of 10 messages" in res.output
         assert "GYB needs to backup 5 messages" in res.output
@@ -250,6 +249,28 @@ class TestE2EBackupAndMigration:
                 msg.gmail_id: msg for msg in repo.iter_messages_for_restore() if msg.gmail_id
             }
             assert "FastSkipTag" not in stored_by_uid[existing_uids[0]].labels
+
+        # 5. Run with --no-http2 (without --fast-incremental) -> sequential fallback refreshes label
+        res_no_h2 = cli_runner.invoke(
+            cli,
+            [
+                "backup",
+                "--no-http2",
+                "-e",
+                SAMPLE_EMAIL,
+                "-f",
+                str(backup_dir),
+                "--max-streams",
+                "50",
+                "--no-update-check",
+            ],
+        )
+        assert res_no_h2.exit_code == 0, res_no_h2.output
+        with SqliteBackupRepository(backup_dir, read_only=True) as repo:
+            stored_by_uid = {
+                msg.gmail_id: msg for msg in repo.iter_messages_for_restore() if msg.gmail_id
+            }
+            assert "FastSkipTag" in stored_by_uid[existing_uids[0]].labels
 
 
 class TestE2EEstimateCountQuotaLabelsAndPurge:

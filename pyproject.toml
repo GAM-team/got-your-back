@@ -30,7 +30,7 @@ dependencies = [
     "google-api-python-client==2.204.1",
     "google-auth==2.63.5",
     "google-auth-httplib2==0.4.4",
-    "modern-httplib2==1.32.1.post3",
+    "modern-httplib2==1.32.1.post4",
     "pysocks==1.7.1",
 ]
 

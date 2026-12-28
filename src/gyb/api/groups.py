@@ -8,11 +8,15 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, cast
 
-import google_auth_httplib2
 import googleapiclient.http
 
 from gyb.api.rate_limit import AdaptiveRateLimiter, execute_with_retry
-from gyb.api.transport import GybHttp, build_google_service, create_http
+from gyb.api.transport import (
+    GybHttp,
+    ThreadSafeAuthorizedHttp,
+    build_google_service,
+    create_http,
+)
 from gyb.config.settings import load_extra_api_args
 
 GROUPS_API_NAME = "groupsmigration"
@@ -86,7 +90,7 @@ class GroupsMigrationClient:
     ) -> GroupsMigrationClient:
         """Build a ``GroupsMigrationClient`` from Google credentials."""
         base_http = http if http is not None else create_http()
-        authorized_http = google_auth_httplib2.AuthorizedHttp(credentials, http=base_http)
+        authorized_http = ThreadSafeAuthorizedHttp(credentials, http=base_http)
         service = build_google_service(
             GROUPS_API_NAME,
             GROUPS_API_VERSION,

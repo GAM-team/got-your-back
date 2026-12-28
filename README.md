@@ -13,7 +13,7 @@
   - **Workspace Admins:** Native Google **Application Default Credentials (ADC)** + keyless IAM `signJwt` Domain-Wide Delegation (works with `gcloud` service-account impersonation, GitHub Actions OIDC Workload Identity Federation, GCE/Cloud Run metadata, or `GOOGLE_APPLICATION_CREDENTIALS`). Static JSON keys are never created by `gyb project create`.
   - **3-Legged OAuth (3LO):** Mandatory S256 PKCE, `127.0.0.1` loopback callback with `--headless` paste-back fallback, direct Google OAuth URLs, least-privilege scopes per command, and automatic non-destructive import of legacy `<email>.cfg` files.
 - **BoringSSL & HTTP/2 Transport (`modern-httplib2`):** Multiplexed HTTP/2 with automatic HTTP/1.1 fallback, TLS 1.3 default minimum, bundled Google + Let's Encrypt `cacerts.pem`, enterprise mTLS, and standalone release binaries built on `jay0lee/python-boringssl-latest` with zero external OpenSSL shared libraries.
-- **Adaptive Rate Limiting & Safe Batching:** Zero-thread monotonic AIMD rate limiter honoring `Retry-After` headers, plus per-subrequest retry of `429`/`5xx` failures inside Gmail multipart batches so messages are never silently dropped.
+- **Adaptive Rate Limiting & HTTP/2 Multistreaming:** Zero-thread monotonic AIMD rate limiter with equal-jitter backoff and burst-coalesced throttle recovery over concurrent HTTP/2 streams (with automatic sequential HTTP/1.1 fallback under `--no-http2`), so throttled or transient `429`/`5xx` requests are retried individually and never silently dropped.
 - **Reliable WAL SQLite Storage (v200):** Atomic `.eml` writes in `YYYY/MM/DD/<id>.eml`, strict v200 SQLite schema with SHA-256 integrity hashing (`gyb reindex --verify-hashes`), automatic `.v1.bak` snapshotting on 1.9x upgrades, and `--read-only` support for immutable media.
 
 ---
@@ -126,8 +126,8 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 
 | Command | Description | Key Options |
 | :--- | :--- | :--- |
-| `gyb backup` | Incrementally back up Gmail messages and refresh labels | `-f/--folder` (`--local-folder`), `-q/--search` *(default: `-is:chat`)*, `--spam-trash`, `--fast-incremental`, `--batch-size 1..100` *(default: `10`)*, `--memory-limit MB` |
-| `gyb restore` | Restore a GYB SQLite + `.eml` backup into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--extra-reserved-labels`, `--extra-system-labels`, `--batch-size 1..100` *(default: `1`)*, `--read-only` |
+| `gyb backup` | Incrementally back up Gmail messages and refresh labels | `-f/--folder` (`--local-folder`), `-q/--search` *(default: `-is:chat`)*, `--spam-trash`, `--fast-incremental`, `--max-streams` (`--batch-size`) `1..1000` *(default: `16`)*, `--memory-limit MB` |
+| `gyb restore` | Restore a GYB SQLite + `.eml` backup into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--extra-reserved-labels`, `--extra-system-labels`, `--max-streams` (`--batch-size`) `1..1000` *(default: `8`)*, `--read-only` |
 | `gyb restore-mbox` | Restore `.mbox`, `.mbx`, or `.eml` files (Google Takeout with 73-language `X-Gmail-Labels`, Google Vault XML/CSV metadata + `^DELETED`/`^OPENED`, or standard mbox) | Same options as `gyb restore` |
 | `gyb restore-group` | Restore a GYB SQLite backup or mbox/eml folder into a Google Workspace Group archive | `-e GROUP_EMAIL`, `--use-admin ADMIN_EMAIL`, `-f/--folder`, `--no-resume`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--read-only` |
 
@@ -136,7 +136,7 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | Command | Description | Key Options |
 | :--- | :--- | :--- |
 | `gyb count` | Count matching messages and print `<email>,<count>` | `-q/--search` *(default: `-is:chat`)*, `--spam-trash` |
-| `gyb estimate` | Estimate byte size of matching messages not yet in `--folder` (strictly read-only; never creates or mutates `--folder`) | `-f/--folder`, `-q/--search`, `--spam-trash`, `--batch-size 1..100`, `--read-only` |
+| `gyb estimate` | Estimate byte size of matching messages not yet in `--folder` (strictly read-only; never creates or mutates `--folder`) | `-f/--folder`, `-q/--search`, `--spam-trash`, `--max-streams` (`--batch-size`) `1..1000` *(default: `20`)*, `--read-only` |
 | `gyb quota` | Show Google account storage quota and per-service breakdown | *(global options only)* |
 | `gyb purge` | Permanently delete matching messages via `messages.batchDelete` (always includes Spam & Trash) | `-q/--search` *(default: `-is:chat`)*, `--batch-size 1..1000` *(default: `1000`)*, `-y/--yes` |
 
@@ -183,7 +183,7 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | `--tls-min-version` | — | `TLSv1_3` | Minimum TLS version (`TLSv1_2` or `TLSv1_3`) |
 | `--tls-max-version` | — | *(none)* | Maximum TLS version (`TLSv1_2` or `TLSv1_3`) |
 | `--ca-file` | `SSL_CERT_FILE` | Bundled `cacerts.pem` | Custom CA certificate bundle PEM file |
-| `--no-http2` | `MODERN_HTTPLIB2_ENABLE_HTTP2=0` | HTTP/2 enabled | Disable HTTP/2 multiplexing and force HTTP/1.1 |
+| `--no-http2` | `MODERN_HTTPLIB2_ENABLE_HTTP2=0` | HTTP/2 enabled | Disable HTTP/2 multistreaming and fall back to sequential single-connection HTTP/1.1 |
 | `--no-update-check` | `GYB_NO_UPDATE_CHECK=1` | Enabled | Skip the non-blocking 2-second release check |
 | `--debug` | — | `false` | Enable verbose debug output and API pretty-printing |
 | `--quiet` | — | `false` | Suppress progress output and update check notices |
