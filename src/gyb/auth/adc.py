@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import google.auth
+import google.auth.credentials
 import google.auth.exceptions
 import google.auth.iam
 import google_auth_httplib2
@@ -136,6 +137,81 @@ def _resolve_service_account_email(
     return None
 
 
+def load_adc_source_credentials(
+    scopes: Sequence[str],
+    *,
+    auth_request: Any,
+) -> Any:
+    """Load ADC source credentials routing WIF/file requests through ``auth_request``.
+
+    When ``GOOGLE_APPLICATION_CREDENTIALS`` points to a file (such as a GitHub
+    Actions OIDC Workload Identity Federation ``external_account`` config),
+    ``google.auth.default()`` internally drops ``request`` and attempts to import
+    ``google.auth.transport.requests`` unless ``load_credentials_from_file(...,
+    request=auth_request)`` is invoked directly.
+    """
+    auth_mod: Any = google.auth
+    creds_mod: Any = google.auth.credentials
+    gac_raw = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    if gac_raw:
+        gac_path = Path(gac_raw).expanduser()
+        if not gac_path.is_file():
+            err_cls: Any = google.auth.exceptions.DefaultCredentialsError
+            raise err_cls(f"File {gac_path} was not found.")
+        try:
+            raw_info = json.loads(gac_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            err_cls = google.auth.exceptions.DefaultCredentialsError
+            raise err_cls(f"Failed to parse {gac_path}: {exc}") from exc
+        if not isinstance(raw_info, dict):
+            err_cls = google.auth.exceptions.DefaultCredentialsError
+            raise err_cls(f"Invalid JSON object in {gac_path}.")
+
+        info = cast(dict[str, Any], raw_info)
+        cred_type = info.get("type")
+        if cred_type == "service_account":
+            sa_cls: Any = service_account.Credentials
+            return sa_cls.from_service_account_info(info, scopes=list(scopes))
+        if cred_type == "external_account":
+            from google.auth import _default as google_auth_default
+
+            default_mod: Any = google_auth_default
+            ext_creds, _proj = cast(
+                tuple[Any, str | None],
+                default_mod._get_external_account_credentials(
+                    info,
+                    str(gac_path),
+                    scopes=None,
+                    request=auth_request,
+                ),
+            )
+            return creds_mod.with_scopes_if_required(ext_creds, list(scopes))
+
+        default_from_info: Any = getattr(google.auth, "_default", None)
+        if default_from_info is not None:
+            loaded_creds, _proj = cast(
+                tuple[Any, str | None],
+                default_from_info._load_credentials_from_info(
+                    str(gac_path),
+                    info,
+                    list(scopes),
+                    None,
+                    None,
+                    auth_request,
+                ),
+            )
+            return loaded_creds
+
+    source_creds, _project_id = cast(
+        tuple[Any, str | None],
+        auth_mod.default(
+            scopes=list(scopes),
+            request=auth_request,
+        ),
+    )
+    return source_creds
+
+
 def get_adc_credentials(
     target_email: str,
     scopes: Sequence[str],
@@ -150,14 +226,10 @@ def get_adc_credentials(
     http_obj = http if http is not None else create_http()
     auth_request = google_auth_httplib2.Request(http_obj)
 
-    auth_mod: Any = google.auth
     try:
-        source_creds, _project_id = cast(
-            tuple[Any, str | None],
-            auth_mod.default(
-                scopes=list(ADC_IAM_SCOPES),
-                request=auth_request,
-            ),
+        source_creds = load_adc_source_credentials(
+            ADC_IAM_SCOPES,
+            auth_request=auth_request,
         )
     except google.auth.exceptions.DefaultCredentialsError as exc:
         legacy = detect_legacy_service_account_file(config_dir, cwd=cwd, exe_dir=exe_dir)
@@ -228,4 +300,5 @@ __all__ = [
     "detect_legacy_service_account_file",
     "format_legacy_migration_message",
     "get_adc_credentials",
+    "load_adc_source_credentials",
 ]

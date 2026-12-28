@@ -26,10 +26,10 @@ classifiers = [
 ]
 dependencies = [
     "click==8.5.1",
+    "cryptography==51.0.1",
     "google-api-python-client==2.204.1",
     "google-auth==2.63.5",
     "google-auth-httplib2==0.4.4",
-    "google-auth-oauthlib==1.5.0",
     "modern-httplib2==1.32.1.post3",
     "pysocks==1.7.1",
 ]
@@ -90,7 +90,6 @@ mypy_path = "src"
 module = [
     "googleapiclient.*",
     "google_auth_httplib2.*",
-    "google_auth_oauthlib.*",
     "modern_httplib2.*",
 ]
 ignore_missing_imports = true

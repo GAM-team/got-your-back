@@ -338,3 +338,14 @@ def test_auto_migrate_false_rejects_legacy_db(tmp_path: Path) -> None:
     shutil.copytree(SAMPLES_GYB_DIR, work)
     with pytest.raises(SchemaVersionError, match="upgrade-db"):
         SqliteBackupRepository(work, auto_migrate=False)
+
+
+def test_special_uri_chars_in_backup_folder_path(tmp_path: Path) -> None:
+    work = tmp_path / "Backup #1 & 100%Test"
+    shutil.copytree(SAMPLES_GYB_DIR, work)
+    with SqliteBackupRepository(work, read_only=True) as ro_repo:
+        assert ro_repo.count_messages() == 11
+    with SqliteBackupRepository(work, account_email="gyb-travis-1@pdl.jaylee.us") as rw_repo:
+        assert rw_repo.count_messages() == 11
+        assert rw_repo.migration_report is not None
+        assert rw_repo.migration_report.migrated is True

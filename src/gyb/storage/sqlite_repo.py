@@ -34,6 +34,7 @@ from gyb.storage.migrations import (
     migrate_v1_to_v200,
     normalize_rel_path,
     parse_legacy_timestamp_ms,
+    sqlite_ro_uri,
 )
 
 DB_FILENAME = "msg-db.sqlite"
@@ -135,7 +136,7 @@ class SqliteBackupRepository(BackupRepository):
         if self.read_only:
             if not self.db_path.is_file():
                 raise StorageError(f"Backup database not found: {self.db_path}")
-            conn = sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True)
+            conn = sqlite3.connect(sqlite_ro_uri(self.db_path), uri=True)
             try:
                 conn.execute("PRAGMA busy_timeout = 5000")
                 conn.execute("PRAGMA query_only = ON")
@@ -169,7 +170,7 @@ class SqliteBackupRepository(BackupRepository):
         self.folder.mkdir(parents=True, exist_ok=True)
         db_exists = self.db_path.is_file() and self.db_path.stat().st_size > 0
         if db_exists:
-            peek = sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True)
+            peek = sqlite3.connect(sqlite_ro_uri(self.db_path), uri=True)
             try:
                 state = detect_schema_state(peek)
             finally:

@@ -79,6 +79,11 @@ class SchemaState:
     legacy_db_version: str | None = None
 
 
+def sqlite_ro_uri(db_path: Path) -> str:
+    """Build a cross-platform RFC 3986 ``file:///...?mode=ro`` SQLite URI."""
+    return f"{db_path.resolve().as_uri()}?mode=ro"
+
+
 def apply_rw_pragmas(conn: sqlite3.Connection) -> None:
     """Apply standard GYB 2.0 read-write SQLite pragmas."""
     conn.execute("PRAGMA journal_mode = WAL")
@@ -280,7 +285,7 @@ def create_v1_backup(db_path: Path) -> Path:
     src_conn: sqlite3.Connection | None = None
     dst_conn: sqlite3.Connection | None = None
     try:
-        src_conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+        src_conn = sqlite3.connect(sqlite_ro_uri(db_path), uri=True)
         dst_conn = sqlite3.connect(tmp_path)
         src_conn.backup(dst_conn)
         check_row = dst_conn.execute("PRAGMA quick_check").fetchone()
@@ -340,7 +345,7 @@ def migrate_v1_to_v200(
     if not db_path.is_file():
         raise StorageError(f"Backup database not found: {db_path}")
 
-    peek_conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+    peek_conn = sqlite3.connect(sqlite_ro_uri(db_path), uri=True)
     try:
         state = detect_schema_state(peek_conn)
     finally:

@@ -18,6 +18,7 @@ from gyb.auth.adc import (
     detect_legacy_service_account_file,
     format_legacy_migration_message,
     get_adc_credentials,
+    load_adc_source_credentials,
 )
 from gyb.auth.scopes import SCOPE_GMAIL_READONLY
 from gyb.config.settings import ProjectConfig, save_project_config
@@ -293,3 +294,35 @@ def test_adc_refresh_failure_raises_token_refresh_error(
             config_dir=isolated_env,
             http=MagicMock(),
         )
+
+
+def test_load_adc_source_credentials_wif_file_never_imports_requests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    wif_doc = {
+        "universe_domain": "googleapis.com",
+        "type": "external_account",
+        "audience": (
+            "//iam.googleapis.com/projects/123/locations/global/"
+            "workloadIdentityPools/p/providers/pr"
+        ),
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "token_url": "https://sts.googleapis.com/v1/token",
+        "service_account_impersonation_url": (
+            "https://iamcredentials.googleapis.com/v1/projects/-/"
+            "serviceAccounts/wif-sa@proj.iam.gserviceaccount.com:generateAccessToken"
+        ),
+        "credential_source": {"file": str(tmp_path / "oidc-token.txt")},
+    }
+    wif_file = tmp_path / "wif.json"
+    wif_file.write_text(json.dumps(wif_doc), encoding="utf-8")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(wif_file))
+    # Simulate frozen PyInstaller environment where requests is blocked/absent
+    monkeypatch.setitem(sys.modules, "google.auth.transport.requests", None)
+
+    creds = load_adc_source_credentials(ADC_IAM_SCOPES, auth_request=MagicMock())
+    assert getattr(creds, "service_account_email", None) == "wif-sa@proj.iam.gserviceaccount.com"
+    assert list(getattr(creds, "scopes", ())) == list(ADC_IAM_SCOPES)

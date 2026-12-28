@@ -24,6 +24,7 @@ from gyb.auth.adc import (
     ADC_IAM_SCOPES,
     detect_legacy_service_account_file,
     format_legacy_migration_message,
+    load_adc_source_credentials,
 )
 from gyb.auth.oauth import (
     CLIENT_SECRETS_FILENAME,
@@ -421,14 +422,10 @@ def run_check_service_account(
     auth_request = google_auth_httplib2.Request(http_obj)
     rate_limiter = limiter if limiter is not None else AdaptiveRateLimiter()
 
-    auth_mod: Any = google.auth
     try:
-        source_creds, _project_id = cast(
-            tuple[Any, str | None],
-            auth_mod.default(
-                scopes=list(ADC_IAM_SCOPES),
-                request=auth_request,
-            ),
+        source_creds = load_adc_source_credentials(
+            ADC_IAM_SCOPES,
+            auth_request=auth_request,
         )
     except google.auth.exceptions.DefaultCredentialsError as exc:
         legacy = detect_legacy_service_account_file(opts.config_dir, cwd=cwd, exe_dir=exe_dir)
@@ -605,18 +602,19 @@ def run_auth_status(
 
     adc_type = "unconfigured"
     adc_sa_email: str | None = None
-    auth_mod: Any = google.auth
+    status_http = create_action_http(opts)
+    status_auth_req = google_auth_httplib2.Request(status_http)
     try:
-        source_creds, _proj = cast(
-            tuple[Any, str | None],
-            auth_mod.default(scopes=list(ADC_IAM_SCOPES)),
+        source_creds = load_adc_source_credentials(
+            ADC_IAM_SCOPES,
+            auth_request=status_auth_req,
         )
         adc_type = _classify_adc_credentials(source_creds)
         adc_sa_email = _resolve_sa_email_from_source(
             source_creds,
             explicit_sa_email=opts.service_account_email,
             config_dir=config_dir,
-            auth_request=None,
+            auth_request=status_auth_req,
             allow_refresh=False,
         )
     except google.auth.exceptions.DefaultCredentialsError:
