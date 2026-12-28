@@ -1,0 +1,349 @@
+"""HTTP/TLS transport powered by modern-httplib2, mTLS support, and service discovery."""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import ssl
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as pkg_version
+from pathlib import Path
+from typing import Any, cast
+
+import googleapiclient.discovery
+import googleapiclient.errors
+import modern_httplib2
+import modern_httplib2.auto as _modern_httplib2_auto
+
+from gyb import __version__
+from gyb.config.constants import TlsVersion
+from gyb.config.paths import resolve_ca_bundle
+from gyb.exceptions import ApiError, TransportError
+
+# Ensure modern-httplib2 stays transparently registered as httplib2
+_ = _modern_httplib2_auto
+
+MTLS_CERT_ENV = "GOOGLE_API_CLIENT_CERTIFICATE"
+MTLS_KEY_ENV = "GOOGLE_API_CLIENT_PRIVATE_KEY"
+
+DEFAULT_TLS_PROBE_HOST = "gmail.googleapis.com"
+DEFAULT_TLS_PROBE_MTLS_HOST = "gmail.mtls.googleapis.com"
+
+_DEFAULT_DISCOVERY_APIS: frozenset[str] = frozenset({"drive", "oauth2"})
+_MTLS_HOST_RE = re.compile(r"(?<!mtls\.)googleapis\.com")
+
+
+def _get_modern_httplib2_version() -> str:
+    try:
+        return pkg_version("modern-httplib2")
+    except PackageNotFoundError:
+        raw = getattr(modern_httplib2, "__version__", None)
+        return str(raw) if raw else "unknown"
+
+
+def detect_ssl_library(openssl_version: str | None = None) -> str:
+    """Identify the active TLS backend (BoringSSL, LibreSSL, OpenSSL, or Unknown)."""
+    banner = (openssl_version if openssl_version is not None else ssl.OPENSSL_VERSION).strip()
+    lower = banner.lower()
+    if "boringssl" in lower:
+        return "BoringSSL"
+    if "libressl" in lower:
+        return "LibreSSL"
+    if "openssl" in lower:
+        return "OpenSSL"
+    return banner.split()[0] if banner else "Unknown"
+
+
+def build_user_agent() -> str:
+    """Build the GYB User-Agent string with Python, SSL, and modern-httplib2 versions."""
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    transport_ver = _get_modern_httplib2_version()
+    return (
+        f"Got Your Back {__version__} | Python {py_ver} | "
+        f"{ssl.OPENSSL_VERSION} | modern-httplib2 {transport_ver}"
+    )
+
+
+def get_mtls_cert_paths() -> tuple[str, str] | None:
+    """Return ``(cert_path, key_path)`` if both enterprise mTLS env vars are configured."""
+    cert = os.environ.get(MTLS_CERT_ENV, "").strip()
+    key = os.environ.get(MTLS_KEY_ENV, "").strip()
+    if cert and key:
+        return (cert, key)
+    return None
+
+
+def is_mtls_enabled() -> bool:
+    """Return True when enterprise mTLS client certificate and private key env vars are set."""
+    return get_mtls_cert_paths() is not None
+
+
+def get_mtls_client_options() -> dict[str, Any]:
+    """Return ``googleapiclient`` client_options dict for mTLS when configured."""
+    paths = get_mtls_cert_paths()
+    if paths is None:
+        return {}
+    cert, key = paths
+    return {"client_encrypted_cert_source": lambda: (cert, key, None)}
+
+
+def rewrite_url_for_mtls(url: str, *, api_name: str | None = None) -> str:
+    """Rewrite a ``googleapis.com`` URL to ``mtls.googleapis.com``.
+
+    The ``oauth2`` discovery API root does not support mTLS endpoints (matching
+    legacy GYB 1.9x behavior) and is returned unchanged when ``api_name == "oauth2"``.
+    """
+    if api_name == "oauth2":
+        return url
+    return _MTLS_HOST_RE.sub("mtls.googleapis.com", url)
+
+
+class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
+    """``modern_httplib2.Http`` subclass injecting a consistent GYB ``User-Agent`` header."""
+
+    def __init__(
+        self,
+        *args: Any,
+        user_agent: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        cast(Any, super()).__init__(*args, **kwargs)
+        self.user_agent: str = user_agent if user_agent is not None else build_user_agent()
+
+    def request(
+        self,
+        uri: str,
+        method: str = "GET",
+        body: Any = None,
+        headers: Mapping[str, str] | None = None,
+        redirections: int = 5,
+        connection_type: Any = None,
+    ) -> tuple[Any, bytes]:
+        merged_headers: dict[str, str] = dict(headers) if headers is not None else {}
+        if not any(key.lower() == "user-agent" for key in merged_headers):
+            merged_headers["User-Agent"] = self.user_agent
+        return cast(
+            tuple[Any, bytes],
+            cast(Any, super()).request(
+                uri,
+                method=method,
+                body=body,
+                headers=merged_headers,
+                redirections=redirections,
+                connection_type=connection_type,
+            ),
+        )
+
+
+def create_http(
+    *,
+    timeout: float = 600.0,
+    tls_min_version: TlsVersion = TlsVersion.TLSv1_3,
+    tls_max_version: TlsVersion | None = None,
+    ca_file: Path | None = None,
+    enable_http2: bool = True,
+    tls_groups: str | None = None,
+    pool_maxsize: int = 16,
+    user_agent: str | None = None,
+) -> GybHttp:
+    """Create a configured ``GybHttp`` (``modern_httplib2.Http``) transport instance."""
+    ca_path = resolve_ca_bundle(ca_file)
+    http = GybHttp(
+        timeout=timeout,
+        ca_certs=str(ca_path) if ca_path is not None else None,
+        tls_minimum_version=tls_min_version.value,
+        tls_maximum_version=tls_max_version.value if tls_max_version is not None else None,
+        enable_http2=enable_http2,
+        auto_downgrade_http2=True,
+        tls_groups=tls_groups,
+        pool_maxsize=pool_maxsize,
+        user_agent=user_agent,
+    )
+
+    mtls_paths = get_mtls_cert_paths()
+    if mtls_paths is not None:
+        cert_path, key_path = mtls_paths
+        http_any: Any = http
+        http_any.add_certificate(key_path, cert_path, "")
+
+    return http
+
+
+@dataclass(slots=True, frozen=True)
+class TlsProbeResult:
+    """Negotiated TLS protocol, cipher, and SSL backend diagnostics."""
+
+    host: str
+    port: int
+    tls_version: str | None
+    cipher_name: str | None
+    cipher_bits: int | None
+    openssl_version: str
+    ssl_library: str
+    mtls_enabled: bool
+
+
+def probe_tls_connection(
+    *,
+    host: str | None = None,
+    port: int = 443,
+    timeout: float = 5.0,
+    tls_min_version: TlsVersion = TlsVersion.TLSv1_3,
+    tls_max_version: TlsVersion | None = None,
+    ca_file: Path | None = None,
+) -> TlsProbeResult:
+    """Open a TLS handshake to Gmail (or ``host``) and report negotiated protocol & cipher."""
+    mtls_paths = get_mtls_cert_paths()
+    mtls_active = mtls_paths is not None
+    target_host = (
+        host
+        if host is not None
+        else (DEFAULT_TLS_PROBE_MTLS_HOST if mtls_active else DEFAULT_TLS_PROBE_HOST)
+    )
+
+    ca_path = resolve_ca_bundle(ca_file)
+    context = ssl.create_default_context(cafile=str(ca_path) if ca_path is not None else None)
+    context.minimum_version = cast(ssl.TLSVersion, getattr(ssl.TLSVersion, tls_min_version.value))
+    if tls_max_version is not None:
+        context.maximum_version = cast(
+            ssl.TLSVersion, getattr(ssl.TLSVersion, tls_max_version.value)
+        )
+    if mtls_paths is not None:
+        cert_path, key_path = mtls_paths
+        context.load_cert_chain(certfile=cert_path, keyfile=key_path)
+
+    try:
+        with (
+            socket.create_connection((target_host, port), timeout=timeout) as raw_sock,
+            context.wrap_socket(raw_sock, server_hostname=target_host) as tls_sock,
+        ):
+            negotiated_version = tls_sock.version()
+            cipher_info = tls_sock.cipher()
+    except (OSError, ssl.SSLError) as exc:
+        raise TransportError(f"TLS probe to {target_host}:{port} failed: {exc}") from exc
+
+    cipher_name: str | None = cipher_info[0] if cipher_info else None
+    cipher_bits: int | None = cipher_info[2] if cipher_info else None
+    openssl_banner = ssl.OPENSSL_VERSION
+
+    return TlsProbeResult(
+        host=target_host,
+        port=port,
+        tls_version=negotiated_version,
+        cipher_name=cipher_name,
+        cipher_bits=cipher_bits,
+        openssl_version=openssl_banner,
+        ssl_library=detect_ssl_library(openssl_banner),
+        mtls_enabled=mtls_active,
+    )
+
+
+def apply_mtls_to_service(service: Any, *, api_name: str) -> Any:
+    """Rewrite a discovered Google API Resource to use mTLS endpoints when enabled."""
+    if not is_mtls_enabled():
+        return service
+
+    root_desc = getattr(service, "_rootDesc", None)
+    if not isinstance(root_desc, dict):
+        return service
+    desc = cast(dict[str, Any], root_desc)
+
+    root_url = desc.get("rootUrl")
+    base_url = desc.get("baseUrl")
+    if not isinstance(root_url, str) or not isinstance(base_url, str):
+        return service
+
+    mtls_root_raw = desc.get("mtlsRootUrl")
+    if api_name == "oauth2":
+        mtls_root_url = root_url
+    elif isinstance(mtls_root_raw, str) and mtls_root_raw:
+        mtls_root_url = mtls_root_raw
+    else:
+        mtls_root_url = rewrite_url_for_mtls(root_url, api_name=api_name)
+
+    suffix = base_url.replace(root_url, "", 1)
+    mtls_base_url = f"{mtls_root_url}{suffix}"
+
+    desc["rootUrl"] = mtls_root_url
+    desc["baseUrl"] = mtls_base_url
+    service._baseUrl = mtls_base_url
+
+    add_basic = getattr(service, "_add_basic_methods", None)
+    if callable(add_basic) and hasattr(service, "_resourceDesc") and hasattr(service, "_schema"):
+        add_basic(service._resourceDesc, desc, service._schema)
+
+    return service
+
+
+def build_google_service(
+    api_name: str,
+    version: str,
+    *,
+    http: Any,
+    config_dir: Path | None = None,
+    num_retries: int = 0,
+) -> Any:
+    """Build a Google API discovery Resource with offline JSON fallback and mTLS support."""
+    discovery_url: str | None = (
+        None if api_name in _DEFAULT_DISCOVERY_APIS else googleapiclient.discovery.V2_DISCOVERY_URI
+    )
+    client_options = get_mtls_client_options() or None
+
+    discovery_mod: Any = googleapiclient.discovery
+    service: Any
+    try:
+        service = discovery_mod.build(
+            api_name,
+            version,
+            http=http,
+            cache_discovery=False,
+            static_discovery=False,
+            discoveryServiceUrl=discovery_url,
+            client_options=client_options,
+            num_retries=num_retries,
+        )
+    except (
+        googleapiclient.errors.UnknownApiNameOrVersion,
+        modern_httplib2.HttpLib2Error,
+        modern_httplib2.ServerNotFoundError,
+        OSError,
+    ) as exc:
+        if config_dir is not None:
+            local_doc = config_dir / f"{api_name}-{version}.json"
+            if local_doc.is_file():
+                doc_text = local_doc.read_text(encoding="utf-8")
+                service = discovery_mod.build_from_document(
+                    doc_text,
+                    http=http,
+                    client_options=client_options,
+                )
+                return apply_mtls_to_service(service, api_name=api_name)
+        if isinstance(exc, googleapiclient.errors.UnknownApiNameOrVersion):
+            raise ApiError(f"Failed to discover Google API {api_name} {version}: {exc}") from exc
+        raise TransportError(f"Failed to discover Google API {api_name} {version}: {exc}") from exc
+
+    return apply_mtls_to_service(service, api_name=api_name)
+
+
+__all__ = [
+    "DEFAULT_TLS_PROBE_HOST",
+    "DEFAULT_TLS_PROBE_MTLS_HOST",
+    "MTLS_CERT_ENV",
+    "MTLS_KEY_ENV",
+    "GybHttp",
+    "TlsProbeResult",
+    "apply_mtls_to_service",
+    "build_google_service",
+    "build_user_agent",
+    "create_http",
+    "detect_ssl_library",
+    "get_mtls_cert_paths",
+    "get_mtls_client_options",
+    "is_mtls_enabled",
+    "probe_tls_connection",
+    "rewrite_url_for_mtls",
+]

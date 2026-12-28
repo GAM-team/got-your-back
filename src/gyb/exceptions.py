@@ -92,6 +92,29 @@ class ApiError(GybError):
         self.reason = reason
 
 
+class PayloadTooLargeError(ApiError):
+    """Upload payload exceeds the target Google API maximum allowed byte size."""
+
+    exit_code: int = 1
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        payload_bytes: int | None = None,
+        max_bytes: int | None = None,
+        exit_code: int | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=413,
+            reason="payloadTooLarge",
+            exit_code=exit_code,
+        )
+        self.payload_bytes = payload_bytes
+        self.max_bytes = max_bytes
+
+
 __all__ = [
     "AccountMismatchError",
     "ApiError",
@@ -101,6 +124,7 @@ __all__ = [
     "GybError",
     "LegacyServiceAccountFileError",
     "MissingClientSecretsError",
+    "PayloadTooLargeError",
     "SchemaVersionError",
     "StorageError",
     "TokenRefreshError",
