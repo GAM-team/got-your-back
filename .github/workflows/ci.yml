@@ -141,11 +141,14 @@ jobs:
           export_environment_variables: true
 
       - name: Decrypt legacy creds.tar.gpg into runner temp (Track B)
-        if: secrets.PASSCODE != ''
         env:
           PASSCODE: ${{ secrets.PASSCODE }}
         shell: bash
         run: |
+          if [[ -z "${PASSCODE:-}" ]]; then
+            echo "PASSCODE secret is empty; skipping Track B legacy decryption."
+            exit 0
+          fi
           mkdir -p "${RUNNER_TEMP}/legacy-creds"
           chmod 700 "${RUNNER_TEMP}/legacy-creds"
           gpg --quiet --batch --yes --decrypt --passphrase="${PASSCODE}" \

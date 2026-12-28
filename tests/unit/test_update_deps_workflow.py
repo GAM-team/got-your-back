@@ -147,3 +147,15 @@ def test_live_workspace_suite_skips_cleanly_without_env_flag() -> None:
         "GOOGLE_APPLICATION_CREDENTIALS",
     ):
         assert required in content, f"Missing '{required}' in test_live_workspace.py"
+
+
+def test_workflows_never_reference_secrets_context_in_if_expressions() -> None:
+    workflows_dir = REPO_ROOT / ".github" / "workflows"
+    for wf in sorted(workflows_dir.glob("*.y*ml")):
+        for lineno, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), start=1):
+            stripped = line.lstrip()
+            if stripped.startswith("if:") and "secrets." in stripped:
+                raise AssertionError(
+                    f"Invalid GitHub Actions syntax in {wf.name}:{lineno} "
+                    f"('secrets' context cannot be used in 'if:'): {line}"
+                )

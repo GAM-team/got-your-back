@@ -84,7 +84,7 @@ jobs:
           echo "COMPILED_BORINGSSL_VERSION=${{ steps.setup-python.outputs.boringssl-version }}" >> "$GITHUB_ENV"
 
       - name: MacOS import developer certificates for signing
-        if: runner.os == 'macOS' && secrets.CERTIFICATES_P12 != ''
+        if: runner.os == 'macOS' && github.repository_owner == 'GAM-team'
         uses: apple-actions/import-codesign-certs@11e1bb2d3771ad8ffa8459dfe527bc26b2dd4b62 # v5.0.3
         with:
           p12-file-base64: ${{ secrets.CERTIFICATES_P12 }}
@@ -215,7 +215,7 @@ jobs:
 
       - name: Setup Certum Code Signing
         id: certum
-        if: runner.os == 'Windows' && secrets.TOTP_SECRET != ''
+        if: runner.os == 'Windows' && github.repository_owner == 'GAM-team'
         uses: jay0lee/certum-cloud-code-sign@a3324503499c49090869856eeeecfe95fb613d87 # v1
         with:
           username: ${{ secrets.CERTUM_USERNAME || 'jay0lee@gmail.com' }}
@@ -224,7 +224,7 @@ jobs:
           debug: 'false'
 
       - name: Sign Windows Binaries
-        if: runner.os == 'Windows' && secrets.TOTP_SECRET != ''
+        if: runner.os == 'Windows' && github.repository_owner == 'GAM-team'
         shell: pwsh
         run: |
           $signtool = "${{ steps.certum.outputs.signtool-path }}"
@@ -261,7 +261,7 @@ jobs:
           & "$signtool" verify /pa /v "$env:gyb"
 
       - name: MacOS send binary for Apple notarization
-        if: runner.os == 'macOS' && secrets.APPLE_KEY != ''
+        if: runner.os == 'macOS' && github.repository_owner == 'GAM-team'
         env:
           APPLE_KEY: ${{ secrets.APPLE_KEY }}
           APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
@@ -345,7 +345,7 @@ jobs:
           cd ..
 
       - name: Windows package exe with Inno Setup
-        if: runner.os == 'Windows' && secrets.TOTP_SECRET != ''
+        if: runner.os == 'Windows' && github.repository_owner == 'GAM-team'
         run: |
           choco install innosetup
           signtool="${{ steps.certum.outputs.signtool-path }}"
@@ -367,7 +367,7 @@ jobs:
             gyb*.exe
 
       - name: Test Windows Inno Setup installer
-        if: runner.os == 'Windows' && secrets.TOTP_SECRET != ''
+        if: runner.os == 'Windows' && github.repository_owner == 'GAM-team'
         shell: pwsh
         run: |
           $installer = Get-ChildItem -Filter "gyb-*-windows-*.exe" | Select-Object -First 1
@@ -403,10 +403,14 @@ jobs:
           export_environment_variables: true
 
       - name: Decrypt legacy creds.tar.gpg into runner temp (Track B)
-        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository_owner == 'GAM-team' && secrets.PASSCODE != ''
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository_owner == 'GAM-team'
         env:
           PASSCODE: ${{ secrets.PASSCODE }}
         run: |
+          if [[ -z "${PASSCODE:-}" ]]; then
+            echo "PASSCODE secret is empty; skipping Track B legacy decryption."
+            exit 0
+          fi
           mkdir -p "${RUNNER_TEMP}/legacy-creds"
           chmod 700 "${RUNNER_TEMP}/legacy-creds" || true
           gpg --quiet --batch --yes --decrypt --passphrase="${PASSCODE}" \
@@ -442,7 +446,7 @@ jobs:
             gyb*.exe
 
       - name: Teardown SimplySign Desktop Session
-        if: always() && runner.os == 'Windows' && secrets.TOTP_SECRET != ''
+        if: always() && runner.os == 'Windows' && github.repository_owner == 'GAM-team'
         uses: jay0lee/certum-cloud-code-sign/teardown@a3324503499c49090869856eeeecfe95fb613d87 # v1
 
   merge:
