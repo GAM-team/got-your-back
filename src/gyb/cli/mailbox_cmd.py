@@ -1,0 +1,173 @@
+"""Click CLI subcommands for ``count``, ``estimate``, ``quota``, and ``purge``."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import click
+
+from gyb.actions.inspect_mailbox import (
+    CountOptions,
+    EstimateOptions,
+    run_count,
+    run_estimate,
+    run_quota,
+)
+from gyb.actions.purge import PurgeOptions, run_purge
+from gyb.cli.common import common_options, get_global_options
+
+
+@click.command("count", help="Count matching Gmail messages and print '<email>,<count>'.")
+@click.option(
+    "-q",
+    "--search",
+    "search",
+    type=str,
+    default="-is:chat",
+    show_default=True,
+    help="Gmail search query selecting messages to count.",
+)
+@click.option(
+    "--spam-trash",
+    "spam_trash",
+    is_flag=True,
+    default=False,
+    help="Include messages from SPAM and TRASH.",
+)
+@common_options
+@click.pass_context
+def count_command(
+    ctx: click.Context,
+    search: str,
+    spam_trash: bool,
+) -> None:
+    """Count messages matching a Gmail query."""
+    opts = get_global_options(ctx)
+    run_count(opts, CountOptions(search=search, spam_trash=spam_trash))
+
+
+@click.command(
+    "estimate",
+    help="Estimate total byte size of matching messages not yet backed up locally.",
+)
+@click.option(
+    "-f",
+    "--folder",
+    "--local-folder",
+    "folder",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Existing backup directory to inspect read-only (default: GYB-GMail-Backup-<email>).",
+)
+@click.option(
+    "-q",
+    "--search",
+    "search",
+    type=str,
+    default="-is:chat",
+    show_default=True,
+    help="Gmail search query selecting messages to estimate.",
+)
+@click.option(
+    "--spam-trash",
+    "spam_trash",
+    is_flag=True,
+    default=False,
+    help="Include messages from SPAM and TRASH.",
+)
+@click.option(
+    "--batch-size",
+    "batch_size",
+    type=click.IntRange(1, 100),
+    default=10,
+    show_default=True,
+    help="Number of messages per Gmail API metadata batch (1-100).",
+)
+@click.option(
+    "--read-only",
+    "read_only",
+    is_flag=True,
+    default=False,
+    help="Inspect existing backup database strictly read-only (always enforced for estimate).",
+)
+@common_options
+@click.pass_context
+def estimate_command(
+    ctx: click.Context,
+    folder: Path | None,
+    search: str,
+    spam_trash: bool,
+    batch_size: int,
+    read_only: bool,
+) -> None:
+    """Estimate download size for messages not yet present in the local backup folder."""
+    opts = get_global_options(ctx)
+    run_estimate(
+        opts,
+        EstimateOptions(
+            folder=folder,
+            search=search,
+            spam_trash=spam_trash,
+            batch_size=batch_size,
+            read_only=read_only,
+        ),
+    )
+
+
+@click.command("quota", help="Display Google account storage quota and per-service usage.")
+@common_options
+@click.pass_context
+def quota_command(ctx: click.Context) -> None:
+    """Display Google storage quota via the Drive API."""
+    opts = get_global_options(ctx)
+    run_quota(opts)
+
+
+@click.command(
+    "purge",
+    help="Permanently delete matching Gmail messages (always includes Spam & Trash).",
+)
+@click.option(
+    "-q",
+    "--search",
+    "search",
+    type=str,
+    default="-is:chat",
+    show_default=True,
+    help="Gmail search query selecting messages to permanently delete.",
+)
+@click.option(
+    "--batch-size",
+    "batch_size",
+    type=click.IntRange(1, 1000),
+    default=1000,
+    show_default=True,
+    help="Number of message IDs per batchDelete API call (1-1000).",
+)
+@click.option(
+    "-y",
+    "--yes",
+    "yes",
+    is_flag=True,
+    default=False,
+    help="Skip interactive confirmation prompt before permanently deleting messages.",
+)
+@common_options
+@click.pass_context
+def purge_command(
+    ctx: click.Context,
+    search: str,
+    batch_size: int,
+    yes: bool,
+) -> None:
+    """Permanently delete matching Gmail messages via messages.batchDelete."""
+    opts = get_global_options(ctx)
+    run_purge(opts, PurgeOptions(search=search, batch_size=batch_size, yes=yes))
+
+
+__all__ = [
+    "count_command",
+    "estimate_command",
+    "purge_command",
+    "quota_command",
+]

@@ -14,7 +14,20 @@ from typing import Any
 import click
 
 from gyb import __author__, __email__, __version__, __website__
+from gyb.cli.backup_cmd import backup_command
 from gyb.cli.common import common_options
+from gyb.cli.labels_cmd import (
+    labels_create_command,
+    labels_group,
+    labels_list_command,
+    labels_purge_command,
+)
+from gyb.cli.mailbox_cmd import (
+    count_command,
+    estimate_command,
+    purge_command,
+    quota_command,
+)
 from gyb.cli.output import print_error
 from gyb.exceptions import GybError
 
@@ -146,6 +159,23 @@ def register_commands(commands: Iterable[click.Command]) -> None:
     """Register multiple subcommands on the root ``gyb`` CLI."""
     for command in commands:
         cli.add_command(command)
+
+
+def _register_builtin_commands() -> None:
+    """Attach built-in GYB 2.0 subcommands and legacy top-level aliases."""
+    cli.add_command(backup_command, name="backup")
+    cli.add_command(count_command, name="count")
+    cli.add_command(estimate_command, name="estimate")
+    cli.add_command(quota_command, name="quota")
+    cli.add_command(purge_command, name="purge")
+    cli.add_command(labels_group, name="labels")
+    # Legacy 1.9x top-level aliases
+    cli.add_command(labels_list_command, name="print-labels")
+    cli.add_command(labels_create_command, name="create-label")
+    cli.add_command(labels_purge_command, name="purge-labels")
+
+
+_register_builtin_commands()
 
 
 def entrypoint(argv: Sequence[str] | None = None) -> None:
