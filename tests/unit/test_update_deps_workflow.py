@@ -1,4 +1,4 @@
-"""Unit tests verifying 14-day soak configuration and GitHub Actions workflows."""
+"""Unit tests verifying 14-day soak config, PyInstaller spec, and GitHub Actions workflows."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def test_update_deps_workflow_contract() -> None:
     assert "gh pr create" in content
 
 
-def test_ci_workflow_covers_lint_types_and_python_matrix() -> None:
+def test_ci_workflow_covers_lint_types_python_matrix_and_wif_live_tests() -> None:
     ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
     assert ci_path.is_file()
     content = ci_path.read_text(encoding="utf-8")
@@ -57,10 +57,93 @@ def test_ci_workflow_covers_lint_types_and_python_matrix() -> None:
         "ruff format --check src tests",
         "uv run pyright",
         "mypy --strict src tests",
+        "ubuntu-latest",
+        "macos-15",
+        "windows-latest",
         '"3.11"',
         '"3.12"',
         '"3.13"',
         '"3.14"',
-        "pytest tests/unit",
+        "pytest tests/unit tests/integration",
+        "id-token: write",
+        "google-github-actions/auth@v3",
+        "vars.GYB_WIF_PROVIDER",
+        "vars.GYB_WIF_SERVICE_ACCOUNT",
+        "create_credentials_file: true",
+        "export_environment_variables: true",
+        "secrets.PASSCODE",
+        "tests/live/test_live_workspace.py",
+        "if: always()",
     ):
         assert required in content, f"Missing '{required}' in ci.yml"
+
+    assert "--action" not in content
+    assert "gyb.py" not in content
+
+
+def test_build_workflow_uses_boringssl_verifies_zero_openssl_leaks_and_wif() -> None:
+    build_path = REPO_ROOT / ".github" / "workflows" / "build.yml"
+    assert build_path.is_file()
+    content = build_path.read_text(encoding="utf-8")
+
+    for required in (
+        "jay0lee/python-boringssl-latest@v1",
+        "steps.setup-python.outputs.python-version",
+        "steps.setup-python.outputs.boringssl-version",
+        "BoringSSL",
+        "Analysis-00.toc",
+        "libssl",
+        "libcrypto",
+        "google-github-actions/auth@v3",
+        "vars.GYB_WIF_PROVIDER",
+        "vars.GYB_WIF_SERVICE_ACCOUNT",
+        "tests/live/test_live_workspace.py",
+        "GYB_ITEST_BIN",
+        "secrets.PASSCODE",
+        "if: always()",
+    ):
+        assert required in content, f"Missing '{required}' in build.yml"
+
+    assert "python-openssl-latest" not in content
+    assert "requirements.txt" not in content
+    assert "--action" not in content
+    assert "backup-chat" not in content
+
+
+def test_pyinstaller_spec_targets_v2_entrypoint_and_bundles_metadata() -> None:
+    spec_path = REPO_ROOT / "gyb.spec"
+    assert spec_path.is_file()
+    content = spec_path.read_text(encoding="utf-8")
+
+    for required in (
+        "src/gyb/__init__.py",
+        "src/gyb/__main__.py",
+        'pathex=["src"]',
+        '("cacerts.pem", ".")',
+        'copy_metadata("google-api-python-client")',
+        'copy_metadata("modern-httplib2")',
+        'copy_metadata("click")',
+    ):
+        assert required in content, f"Missing '{required}' in gyb.spec"
+
+    assert "gyb.py" not in content
+
+
+def test_live_workspace_suite_skips_cleanly_without_env_flag() -> None:
+    live_path = REPO_ROOT / "tests" / "live" / "test_live_workspace.py"
+    assert live_path.is_file()
+    content = live_path.read_text(encoding="utf-8")
+
+    for required in (
+        "GYB_LIVE_TESTS",
+        "external_account",
+        "check-service-account",
+        "restore-mbox",
+        "restore-group",
+        "--vault",
+        "--fast-incremental",
+        "--verify-hashes",
+        "GYB_ITEST_LEGACY_CREDS_DIR",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ):
+        assert required in content, f"Missing '{required}' in test_live_workspace.py"

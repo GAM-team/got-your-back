@@ -7,6 +7,8 @@ on:
   pull_request:
     branches:
       - v2
+  schedule:
+    - cron: '17 10 * * *'
   workflow_dispatch:
 
 permissions:
@@ -50,13 +52,13 @@ jobs:
       - name: Run mypy (--strict)
         run: uv run mypy --strict src tests
 
-  unit-tests:
-    name: Unit Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+  test-matrix:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-15, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - name: Checkout repository
@@ -73,10 +75,95 @@ jobs:
       - name: Sync dependencies
         run: uv sync --locked --dev --python ${{ matrix.python-version }}
 
-      - name: Run unit tests with coverage
-        run: uv run pytest tests/unit -v --cov=gyb --cov-report=term-missing
+      - name: Run unit and local mock-server integration tests
+        run: uv run pytest tests/unit tests/integration -v --cov=gyb --cov-report=term-missing
 
       - name: Smoke-test CLI entrypoint
         run: |
           uv run gyb --short-version
+          uv run gyb --version --no-probe
           uv run gyb --help
+
+      - name: Ensure sample fixtures were never modified
+        run: |
+          if [[ -n "$(git status --porcelain samples/)" ]]; then
+            echo "ERROR: samples/ was modified during tests!"
+            git status --short samples/
+            exit 1
+          fi
+        shell: bash
+
+  live-workspace-tests:
+    name: Live Workspace E2E (Python ${{ matrix.python-version }}, JID ${{ matrix.jid }})
+    if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository_owner == 'GAM-team'
+    needs: [lint-and-typecheck]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.11"
+            jid: 8
+          - python-version: "3.12"
+            jid: 9
+          - python-version: "3.13"
+            jid: 10
+          - python-version: "3.14"
+            jid: 11
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --locked --dev --python ${{ matrix.python-version }}
+
+      - name: Authenticate keyless via GitHub OIDC Workload Identity Federation
+        if: vars.GYB_WIF_PROVIDER != '' && vars.GYB_WIF_SERVICE_ACCOUNT != ''
+        id: wif-auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GYB_WIF_PROVIDER }}
+          service_account: ${{ vars.GYB_WIF_SERVICE_ACCOUNT }}
+          create_credentials_file: true
+          export_environment_variables: true
+
+      - name: Decrypt legacy creds.tar.gpg into runner temp (Track B)
+        if: secrets.PASSCODE != ''
+        env:
+          PASSCODE: ${{ secrets.PASSCODE }}
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/legacy-creds"
+          chmod 700 "${RUNNER_TEMP}/legacy-creds"
+          gpg --quiet --batch --yes --decrypt --passphrase="${PASSCODE}" \
+            --output "${RUNNER_TEMP}/creds.tar" ".github/actions/creds.tar.gpg"
+          tar xf "${RUNNER_TEMP}/creds.tar" --directory "${RUNNER_TEMP}/legacy-creds"
+          rm -f "${RUNNER_TEMP}/creds.tar"
+          echo "GYB_ITEST_LEGACY_CREDS_DIR=${RUNNER_TEMP}/legacy-creds" >> "${GITHUB_ENV}"
+
+      - name: Run live Google Workspace integration suite
+        env:
+          GYB_LIVE_TESTS: "1"
+          GYB_ITEST_JID: ${{ matrix.jid }}
+          GYB_ITEST_ADC_MODE: ${{ vars.GYB_WIF_PROVIDER != '' && 'wif' || 'adc' }}
+          GYB_NO_UPDATE_CHECK: "1"
+        run: uv run pytest tests/live/test_live_workspace.py -v
+
+      - name: Clean up decrypted legacy credentials
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "${RUNNER_TEMP}/legacy-creds" "${RUNNER_TEMP}/creds.tar"

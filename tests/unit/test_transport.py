@@ -328,3 +328,26 @@ def test_apply_mtls_to_service_rewrites_urls_and_excludes_oauth2(
     )
     apply_mtls_to_service(oauth_svc, api_name="oauth2")
     assert oauth_svc._baseUrl == "https://www.googleapis.com/oauth2/v2/"
+
+
+def test_create_http_honors_proxy_and_tls_groups_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(MTLS_CERT_ENV, raising=False)
+    monkeypatch.delenv(MTLS_KEY_ENV, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.internal.example:8443")
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1,.corp.local")
+    monkeypatch.setenv("MODERN_HTTPLIB2_TLS_GROUPS", "X25519:P-256")
+
+    http_any: Any = create_http(enable_http2=False)
+    assert http_any.enable_http2 is False
+    assert callable(http_any.proxy_info)
+
+    proxy_info: Any = http_any.proxy_info("https")
+    assert proxy_info is not None
+    assert proxy_info.proxy_host == "proxy.internal.example"
+    assert proxy_info.proxy_port == 8443
+    assert proxy_info.applies_to("gmail.googleapis.com") is True
+    assert proxy_info.applies_to("localhost") is False
+    assert proxy_info.applies_to("api.corp.local") is False
+    assert http_any.tls_groups is None

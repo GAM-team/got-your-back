@@ -1,0 +1,397 @@
+"""Live Google Workspace integration suite for GYB 2.0.
+
+Gated by ``GYB_LIVE_TESTS=1`` so local and PR unit/mock test runs never hit live APIs.
+
+Environment variables:
+- ``GYB_LIVE_TESTS``: must be ``"1"`` to execute this suite.
+- ``GYB_ITEST_JID`` / ``JID``: matrix job ID (default ``"1"``) isolating concurrent
+  mailboxes (``gyb-gha-<jid>@pdl.jaylee.us`` / ``gyb-travis-group-<jid>@pdl.jaylee.us``).
+- ``GYB_ITEST_GMAIL_USER``: optional override for the test Gmail address.
+- ``GYB_ITEST_GROUP_EMAIL``: optional override for the test Workspace Group address.
+- ``GYB_ITEST_BIN``: optional path to a compiled PyInstaller ``gyb`` binary; defaults to
+  ``sys.executable -m gyb``.
+- ``GYB_ITEST_ADC_MODE``: ``"wif"`` (enforces ``external_account`` assertion on
+  ``GOOGLE_APPLICATION_CREDENTIALS``) or ``"adc"``.
+- ``GYB_ITEST_LEGACY_CREDS_DIR``: optional directory containing decrypted legacy
+  ``creds.tar.gpg`` files (``client_secrets.json``, ``<user>.cfg``, ``oauth2service.json``)
+  for GHA-only Track B compatibility tests.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("GYB_LIVE_TESTS") != "1",
+    reason="Live Google Workspace tests require GYB_LIVE_TESTS=1",
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SAMPLES_DIR = REPO_ROOT / "samples"
+
+
+def _resolve_jid() -> str:
+    return (os.environ.get("GYB_ITEST_JID") or os.environ.get("JID") or "1").strip()
+
+
+def _resolve_gmail_user() -> str:
+    override = os.environ.get("GYB_ITEST_GMAIL_USER", "").strip()
+    if override:
+        return override
+    return f"gyb-gha-{_resolve_jid()}@pdl.jaylee.us"
+
+
+def _resolve_group_email() -> str:
+    override = os.environ.get("GYB_ITEST_GROUP_EMAIL", "").strip()
+    if override:
+        return override
+    return f"gyb-travis-group-{_resolve_jid()}@pdl.jaylee.us"
+
+
+def _gyb_command_prefix() -> list[str]:
+    binary = os.environ.get("GYB_ITEST_BIN", "").strip()
+    if binary:
+        return [binary]
+    return [sys.executable, "-m", "gyb"]
+
+
+def _run_gyb(
+    args: Sequence[str],
+    *,
+    env_overrides: Mapping[str, str | None] | None = None,
+    cwd: Path | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env.setdefault("GYB_NO_UPDATE_CHECK", "1")
+    if env_overrides:
+        for key, value in env_overrides.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+
+    cmd = [*_gyb_command_prefix(), *args]
+    result = subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if check and result.returncode != 0:
+        raise AssertionError(
+            f"GYB command failed (exit {result.returncode}): {cmd}\n"
+            f"--- STDOUT ---\n{result.stdout}\n"
+            f"--- STDERR ---\n{result.stderr}"
+        )
+    return result
+
+
+def _copy_sample(sample_name: str, dest_root: Path) -> Path:
+    src = SAMPLES_DIR / sample_name
+    assert src.is_dir(), f"Missing sample directory: {src}"
+    dst = dest_root / sample_name
+    shutil.copytree(src, dst)
+    return dst
+
+
+def _parse_count_output(stdout: str, email: str) -> int:
+    for line in reversed(stdout.splitlines()):
+        stripped = line.strip()
+        if stripped.lower().startswith(f"{email.lower()},"):
+            _, count_str = stripped.rsplit(",", 1)
+            return int(count_str.strip())
+    raise AssertionError(f"Expected '<email>,<count>' line for {email} in stdout:\n{stdout}")
+
+
+def _legacy_creds_dir() -> Path | None:
+    raw = os.environ.get("GYB_ITEST_LEGACY_CREDS_DIR", "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    return path if path.is_dir() else None
+
+
+class TestLiveTrackAKeylessWifAdc:
+    """Track A — Keyless WIF / ADC Domain-Wide Delegation end-to-end Workspace tests."""
+
+    def test_track_a_keyless_wif_end_to_end(self, tmp_path: Path) -> None:
+        user_email = _resolve_gmail_user()
+        group_email = _resolve_group_email()
+        adc_mode = os.environ.get("GYB_ITEST_ADC_MODE", "").strip().lower()
+        isolated_cfg = tmp_path / "wif-config"
+        isolated_cfg.mkdir()
+
+        # 1. Prove keyless WIF credentials (zero static private keys)
+        if adc_mode == "wif":
+            cred_file_raw = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+            assert cred_file_raw, (
+                "GOOGLE_APPLICATION_CREDENTIALS must be set when GYB_ITEST_ADC_MODE=wif"
+            )
+            cred_path = Path(cred_file_raw)
+            assert cred_path.is_file(), f"ADC file not found: {cred_path}"
+            info = json.loads(cred_path.read_text(encoding="utf-8"))
+            assert info.get("type") == "external_account", (
+                f"Expected keyless WIF 'external_account' credentials, got {info.get('type')!r}"
+            )
+            assert "private_key" not in info
+
+        cfg_args = ["--config-dir", str(isolated_cfg)]
+
+        # 2. Verify Domain-Wide Delegation across all required scopes
+        check_res = _run_gyb(["check-service-account", "-e", user_email, "-s", *cfg_args])
+        assert "All scopes passed" in check_res.stdout
+
+        # 3. Clean slate: purge existing messages and user labels
+        _run_gyb(["purge", "-e", user_email, "-s", "--yes", *cfg_args])
+        _run_gyb(["purge-labels", "-e", user_email, "-s", "--yes", *cfg_args])
+
+        # 4. Restore 1.9x gyb-format fixture (auto-upgrade + .eml + nested/Unicode labels)
+        gyb_format_copy = _copy_sample("gyb-format", tmp_path / "restore-1")
+        _run_gyb(
+            [
+                "restore",
+                "-e",
+                user_email,
+                "-s",
+                "-f",
+                str(gyb_format_copy),
+                "--cleanup",
+                *cfg_args,
+            ]
+        )
+        assert (gyb_format_copy / "msg-db.sqlite.v1.bak").is_file()
+        with sqlite3.connect(gyb_format_copy / "msg-db.sqlite") as conn:
+            user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        assert user_version == 200
+
+        labels_after_restore = _run_gyb(["print-labels", "-e", user_email, "-s", *cfg_args])
+        assert "top/nested" in labels_after_restore.stdout
+        assert "señor" in labels_after_restore.stdout
+
+        # 5. Restore with --vault --no-resume (deleted=True Vault-only import semantics)
+        _run_gyb(
+            [
+                "restore",
+                "-e",
+                user_email,
+                "-s",
+                "-f",
+                str(gyb_format_copy),
+                "--vault",
+                "--no-resume",
+                "--cleanup",
+                *cfg_args,
+            ]
+        )
+
+        # 6. Restore historic public mbox with --cleanup
+        historic_copy = _copy_sample("historic-public-mbox", tmp_path / "restore-mbox-historic")
+        _run_gyb(
+            [
+                "restore-mbox",
+                "-e",
+                user_email,
+                "-s",
+                "-f",
+                str(historic_copy),
+                "--cleanup",
+                *cfg_args,
+            ]
+        )
+
+        # 7. Restore Google Takeout mbox with custom --cleanup-from
+        takeout_copy = _copy_sample("google-takeout", tmp_path / "restore-mbox-takeout")
+        _run_gyb(
+            [
+                "restore-mbox",
+                "-e",
+                user_email,
+                "-s",
+                "-f",
+                str(takeout_copy),
+                "--cleanup",
+                "--cleanup-from",
+                "God of Thunder <thor@avengers.com>",
+                *cfg_args,
+            ]
+        )
+
+        # 8. Restore Google Vault export mbox (XML metadata + pseudo-labels)
+        vault_copy = _copy_sample("vault-export-mbox", tmp_path / "restore-mbox-vault")
+        _run_gyb(
+            [
+                "restore-mbox",
+                "-e",
+                user_email,
+                "-s",
+                "-f",
+                str(vault_copy),
+                *cfg_args,
+            ]
+        )
+
+        # 9. Restore into Workspace Group from both GYB SQLite backup and Vault mbox
+        group_gyb_copy = _copy_sample("gyb-format", tmp_path / "restore-group-gyb")
+        _run_gyb(
+            [
+                "restore-group",
+                "-e",
+                group_email,
+                "--use-admin",
+                user_email,
+                "-s",
+                "-f",
+                str(group_gyb_copy),
+                "--cleanup",
+                *cfg_args,
+            ]
+        )
+        group_vault_copy = _copy_sample("vault-export-mbox", tmp_path / "restore-group-vault")
+        _run_gyb(
+            [
+                "restore-group",
+                "-e",
+                group_email,
+                "--use-admin",
+                user_email,
+                "-s",
+                "-f",
+                str(group_vault_copy),
+                *cfg_args,
+            ]
+        )
+
+        # 10. Mailbox inspection & label management
+        count_res = _run_gyb(["count", "-e", user_email, "-s", *cfg_args])
+        msg_count = _parse_count_output(count_res.stdout, user_email)
+        assert msg_count > 0
+
+        quota_res = _run_gyb(["quota", "-e", user_email, "-s", *cfg_args])
+        assert "Storage" in quota_res.stdout or "Quota" in quota_res.stdout
+
+        fresh_estimate_dir = tmp_path / "estimate-empty"
+        est_res = _run_gyb(
+            ["estimate", "-e", user_email, "-s", "-f", str(fresh_estimate_dir), *cfg_args]
+        )
+        assert not fresh_estimate_dir.exists()
+        assert est_res.stdout.strip()
+
+        _run_gyb(["labels", "create", "-e", user_email, "-s", "gyb2-live-test/child", *cfg_args])
+        labels_res = _run_gyb(["print-labels", "-e", user_email, "-s", *cfg_args])
+        assert "gyb2-live-test/child" in labels_res.stdout
+
+        # 11. Full backup -> label modification -> incremental backup -> fast-incremental -> reindex
+        backup_dir = tmp_path / "live-backup"
+        _run_gyb(["backup", "-e", user_email, "-s", "-f", str(backup_dir), *cfg_args])
+        assert (backup_dir / "msg-db.sqlite").is_file()
+
+        _run_gyb(
+            ["labels", "create", "-e", user_email, "-s", "gyb2-live-test/refresh-check", *cfg_args]
+        )
+        _run_gyb(["backup", "-e", user_email, "-s", "-f", str(backup_dir), *cfg_args])
+        _run_gyb(
+            [
+                "backup",
+                "-e",
+                user_email,
+                "-s",
+                "-f",
+                str(backup_dir),
+                "--fast-incremental",
+                *cfg_args,
+            ]
+        )
+        _run_gyb(["reindex", "-f", str(backup_dir), "--verify-hashes", *cfg_args])
+
+
+class TestLiveTrackBLegacyCredsCompatibility:
+    """Track B — GHA-only legacy creds.tar.gpg 3LO .cfg import & SA file ADC compatibility."""
+
+    def test_track_b_legacy_3lo_cfg_auto_import_and_refresh(self, tmp_path: Path) -> None:
+        creds_dir = _legacy_creds_dir()
+        if creds_dir is None:
+            pytest.skip("GYB_ITEST_LEGACY_CREDS_DIR not set (Track B runs only when decrypted)")
+
+        user_email = _resolve_gmail_user()
+        group_email = _resolve_group_email()
+        client_secrets = creds_dir / "client_secrets.json"
+        legacy_cfg = creds_dir / f"{user_email}.cfg"
+        if not client_secrets.is_file() or not legacy_cfg.is_file():
+            pytest.skip(f"Missing legacy 3LO credentials for {user_email} in {creds_dir}")
+
+        cfg_copy = tmp_path / "legacy-3lo-config"
+        cfg_copy.mkdir()
+        shutil.copy2(client_secrets, cfg_copy / "client_secrets.json")
+        shutil.copy2(legacy_cfg, cfg_copy / f"{user_email}.cfg")
+
+        # Strip GOOGLE_APPLICATION_CREDENTIALS so this track strictly tests 3LO OAuth
+        env_3lo: dict[str, str | None] = {"GOOGLE_APPLICATION_CREDENTIALS": None}
+        cfg_args = ["--config-dir", str(cfg_copy)]
+
+        count_res = _run_gyb(["count", "-e", user_email, *cfg_args], env_overrides=env_3lo)
+        _parse_count_output(count_res.stdout, user_email)
+
+        # Verify non-destructive auto-import created tokens/<email>.json and preserved <email>.cfg
+        imported_token = cfg_copy / "tokens" / f"{user_email.lower()}.json"
+        assert imported_token.is_file()
+        assert (cfg_copy / f"{user_email}.cfg").is_file()
+
+        _run_gyb(["quota", "-e", user_email, *cfg_args], env_overrides=env_3lo)
+
+        backup_dir = tmp_path / "backup-3lo"
+        _run_gyb(
+            ["backup", "-e", user_email, "-f", str(backup_dir), *cfg_args],
+            env_overrides=env_3lo,
+        )
+        assert (backup_dir / "msg-db.sqlite").is_file()
+
+        group_copy = _copy_sample("gyb-format", tmp_path / "group-3lo")
+        _run_gyb(
+            [
+                "restore-group",
+                "-e",
+                group_email,
+                "--use-admin",
+                user_email,
+                "-f",
+                str(group_copy),
+                "--cleanup",
+                "--no-resume",
+                *cfg_args,
+            ],
+            env_overrides=env_3lo,
+        )
+
+    def test_track_b_legacy_oauth2service_json_via_google_application_credentials(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        creds_dir = _legacy_creds_dir()
+        if creds_dir is None:
+            pytest.skip("GYB_ITEST_LEGACY_CREDS_DIR not set (Track B runs only when decrypted)")
+
+        sa_json = creds_dir / "oauth2service.json"
+        if not sa_json.is_file():
+            pytest.skip(f"Missing oauth2service.json in {creds_dir}")
+
+        user_email = _resolve_gmail_user()
+        isolated_cfg = tmp_path / "adc-file-config"
+        isolated_cfg.mkdir()
+
+        count_res = _run_gyb(
+            ["count", "-e", user_email, "-s", "--config-dir", str(isolated_cfg)],
+            env_overrides={"GOOGLE_APPLICATION_CREDENTIALS": str(sa_json)},
+        )
+        _parse_count_output(count_res.stdout, user_email)

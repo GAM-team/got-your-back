@@ -117,11 +117,11 @@ jobs:
             git diff --stat pyproject.toml uv.lock
           fi
 
-      - name: Verify unit tests with updated lockfile
+      - name: Verify unit and integration tests with updated lockfile
         if: steps.diff.outputs.changed == 'true'
         run: |
           uv sync --locked --dev --python 3.11
-          uv run pytest tests/unit -v
+          uv run pytest tests/unit tests/integration -v
 
       - name: Create or update dependency PR
         if: steps.diff.outputs.changed == 'true'
