@@ -1,0 +1,305 @@
+"""Click CLI subcommands for ``gyb restore``, ``gyb restore-mbox``, and ``gyb restore-group``."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, TypeVar, cast
+
+import click
+
+from gyb.cli.common import common_options, get_global_options
+
+DEFAULT_RESTORE_CLEANUP_FROM = "GYB Restore <gyb-restore@gyb-restore.local>"
+
+F = TypeVar("F", bound=Callable[..., Any])
+_OptionDecorator = Callable[[Callable[..., Any]], Callable[..., Any]]
+
+
+_SHARED_RESTORE_DECORATORS: tuple[_OptionDecorator, ...] = (
+    click.option(
+        "-f",
+        "--folder",
+        "--local-folder",
+        "folder",
+        type=click.Path(path_type=Path),
+        default=None,
+        help=(
+            "Source folder containing GYB backup or .mbox/.eml files "
+            "(default: GYB-GMail-Backup-<email>)."
+        ),
+    ),
+    click.option(
+        "--label-restored",
+        "label_restored",
+        type=str,
+        multiple=True,
+        help="Apply an additional label to every restored message (repeatable).",
+    ),
+    click.option(
+        "--label-prefix",
+        "label_prefix",
+        type=str,
+        default=None,
+        help="Prefix restored labels with '<prefix>/' (mutually exclusive with --strip-labels).",
+    ),
+    click.option(
+        "--strip-labels",
+        "strip_labels",
+        is_flag=True,
+        default=False,
+        help="Do not restore original labels (mutually exclusive with --label-prefix).",
+    ),
+    click.option(
+        "--vault",
+        "vault",
+        is_flag=True,
+        default=False,
+        help=(
+            "Import messages with deleted=True so they are hidden from Gmail "
+            "and visible only to Google Vault."
+        ),
+    ),
+    click.option(
+        "--no-resume",
+        "--noresume",
+        "no_resume",
+        is_flag=True,
+        default=False,
+        help="Reset restore progress tracking and re-import all messages from scratch.",
+    ),
+    click.option(
+        "--cleanup",
+        "cleanup",
+        is_flag=True,
+        default=False,
+        help="Repair missing/invalid Message-ID, Date, and From headers before importing.",
+    ),
+    click.option(
+        "--cleanup-date",
+        "cleanup_date",
+        type=str,
+        default=None,
+        help="Fallback RFC 2822 Date header value for --cleanup (default: current local time).",
+    ),
+    click.option(
+        "--cleanup-from",
+        "cleanup_from",
+        type=str,
+        default=DEFAULT_RESTORE_CLEANUP_FROM,
+        show_default=True,
+        help="Fallback From header value for --cleanup.",
+    ),
+    click.option(
+        "--extra-reserved-labels",
+        "extra_reserved_labels",
+        type=str,
+        multiple=True,
+        help="Additional reserved label names to protect by prefixing with '_' (repeatable).",
+    ),
+    click.option(
+        "--extra-system-labels",
+        "extra_system_labels",
+        type=str,
+        multiple=True,
+        help="Additional Gmail system label names to pass through directly (repeatable).",
+    ),
+    click.option(
+        "--batch-size",
+        "batch_size",
+        type=click.IntRange(1, 100),
+        default=1,
+        show_default=True,
+        help="Number of messages per Gmail import batch request (1-100; default 1).",
+    ),
+    click.option(
+        "--read-only",
+        "read_only",
+        is_flag=True,
+        default=False,
+        help="Read backup folder without writing to it (stores resume state under config dir).",
+    ),
+)
+
+
+def _restore_options(func: F) -> F:
+    decorated: Callable[..., Any] = func
+    for dec in reversed(_SHARED_RESTORE_DECORATORS):
+        decorated = dec(decorated)
+    return cast(F, decorated)
+
+
+@click.command("restore", help="Restore messages from a GYB SQLite backup folder into Gmail.")
+@_restore_options
+@common_options
+@click.pass_context
+def restore_command(
+    ctx: click.Context,
+    folder: Path | None,
+    label_restored: tuple[str, ...],
+    label_prefix: str | None,
+    strip_labels: bool,
+    vault: bool,
+    no_resume: bool,
+    cleanup: bool,
+    cleanup_date: str | None,
+    cleanup_from: str,
+    extra_reserved_labels: tuple[str, ...],
+    extra_system_labels: tuple[str, ...],
+    batch_size: int,
+    read_only: bool,
+) -> None:
+    """Restore messages from a GYB SQLite backup folder into a Gmail mailbox."""
+    from gyb.actions.restore import RestoreOptions, run_restore
+
+    opts = get_global_options(ctx)
+    run_restore(
+        opts,
+        RestoreOptions(
+            folder=folder,
+            label_restored=label_restored,
+            label_prefix=label_prefix,
+            strip_labels=strip_labels,
+            vault=vault,
+            no_resume=no_resume,
+            cleanup=cleanup,
+            cleanup_date=cleanup_date,
+            cleanup_from=cleanup_from,
+            extra_reserved_labels=extra_reserved_labels,
+            extra_system_labels=extra_system_labels,
+            batch_size=batch_size,
+            read_only=read_only,
+        ),
+    )
+
+
+@click.command(
+    "restore-mbox",
+    help="Restore messages from .mbox/.mbx/.eml files (Takeout, Google Vault, or standard mbox).",
+)
+@_restore_options
+@common_options
+@click.pass_context
+def restore_mbox_command(
+    ctx: click.Context,
+    folder: Path | None,
+    label_restored: tuple[str, ...],
+    label_prefix: str | None,
+    strip_labels: bool,
+    vault: bool,
+    no_resume: bool,
+    cleanup: bool,
+    cleanup_date: str | None,
+    cleanup_from: str,
+    extra_reserved_labels: tuple[str, ...],
+    extra_system_labels: tuple[str, ...],
+    batch_size: int,
+    read_only: bool,
+) -> None:
+    """Restore messages from mbox, Google Takeout, or Google Vault exports into Gmail."""
+    from gyb.actions.restore import RestoreOptions, run_restore_mbox
+
+    opts = get_global_options(ctx)
+    run_restore_mbox(
+        opts,
+        RestoreOptions(
+            folder=folder,
+            label_restored=label_restored,
+            label_prefix=label_prefix,
+            strip_labels=strip_labels,
+            vault=vault,
+            no_resume=no_resume,
+            cleanup=cleanup,
+            cleanup_date=cleanup_date,
+            cleanup_from=cleanup_from,
+            extra_reserved_labels=extra_reserved_labels,
+            extra_system_labels=extra_system_labels,
+            batch_size=batch_size,
+            read_only=read_only,
+        ),
+    )
+
+
+@click.command(
+    "restore-group",
+    help="Restore messages from a GYB backup or mbox folder into a Google Workspace Group.",
+)
+@click.option(
+    "-f",
+    "--folder",
+    "--local-folder",
+    "folder",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Source folder containing GYB backup or .mbox/.eml files.",
+)
+@click.option(
+    "--no-resume",
+    "--noresume",
+    "no_resume",
+    is_flag=True,
+    default=False,
+    help="Reset restore progress tracking and re-upload all messages.",
+)
+@click.option(
+    "--cleanup",
+    "cleanup",
+    is_flag=True,
+    default=False,
+    help="Repair missing/invalid Message-ID, Date, and From headers before uploading.",
+)
+@click.option(
+    "--cleanup-date",
+    "cleanup_date",
+    type=str,
+    default=None,
+    help="Fallback RFC 2822 Date header value for --cleanup (default: current local time).",
+)
+@click.option(
+    "--cleanup-from",
+    "cleanup_from",
+    type=str,
+    default=DEFAULT_RESTORE_CLEANUP_FROM,
+    show_default=True,
+    help="Fallback From header value for --cleanup.",
+)
+@click.option(
+    "--read-only",
+    "read_only",
+    is_flag=True,
+    default=False,
+    help="Read backup folder without writing to it (stores resume state under config dir).",
+)
+@common_options
+@click.pass_context
+def restore_group_command(
+    ctx: click.Context,
+    folder: Path | None,
+    no_resume: bool,
+    cleanup: bool,
+    cleanup_date: str | None,
+    cleanup_from: str,
+    read_only: bool,
+) -> None:
+    """Restore messages into a Workspace Group archive via the Groups Migration API."""
+    from gyb.actions.restore_group import RestoreGroupOptions, run_restore_group
+
+    opts = get_global_options(ctx)
+    run_restore_group(
+        opts,
+        RestoreGroupOptions(
+            folder=folder,
+            no_resume=no_resume,
+            cleanup=cleanup,
+            cleanup_date=cleanup_date,
+            cleanup_from=cleanup_from,
+            read_only=read_only,
+        ),
+    )
+
+
+__all__ = [
+    "restore_command",
+    "restore_group_command",
+    "restore_mbox_command",
+]

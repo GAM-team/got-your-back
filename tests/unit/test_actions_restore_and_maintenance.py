@@ -1,0 +1,803 @@
+"""Unit tests for WP-05 actions: restore, restore-mbox, restore-group, reindex, upgrade-db."""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import sqlite3
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from click.testing import CliRunner
+
+from gyb.actions.maintenance import (
+    ReindexOptions,
+    UpgradeDbOptions,
+    run_reindex,
+    run_upgrade_db,
+)
+from gyb.actions.restore import (
+    RestoreOptions,
+    mbox_resume_keys,
+    run_restore,
+    run_restore_mbox,
+)
+from gyb.actions.restore_group import RestoreGroupOptions, run_restore_group
+from gyb.api.batch import BatchItem, BatchResult
+from gyb.api.gmail import GmailClient, GmailImportSpec, GmailLabel
+from gyb.api.groups import GroupsMigrationClient
+from gyb.cli.main import cli
+from gyb.config.constants import SYSTEM_LABELS, LabelType
+from gyb.config.settings import GlobalOptions
+from gyb.exceptions import ApiError, PayloadTooLargeError
+from gyb.storage.base import NewBackupMessage
+from gyb.storage.resume import RestoreResumeStore, resolve_resume_db_path
+from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
+
+SAMPLES_GYB_DIR = Path(__file__).resolve().parents[2] / "samples" / "gyb-format"
+
+
+def _make_eml(
+    subject: str,
+    *,
+    msgid: str | None = "<msg@example.com>",
+    extra_headers: str = "",
+    body: str = "Hello world",
+) -> bytes:
+    lines = [
+        "From: sender@example.com",
+        "To: user@example.com",
+        "Date: Tue, 16 Apr 2019 17:48:21 +0000",
+        f"Subject: {subject}",
+    ]
+    if msgid is not None:
+        lines.append(f"Message-ID: {msgid}")
+    if extra_headers:
+        lines.append(extra_headers.rstrip("\r\n"))
+    return ("\r\n".join(lines) + f"\r\n\r\n{body}\r\n").encode()
+
+
+def _opts(
+    config_dir: Path, email: str | None = "target@example.com", **kwargs: Any
+) -> GlobalOptions:
+    return GlobalOptions(
+        email=email,
+        config_dir=config_dir,
+        no_update_check=True,
+        **kwargs,
+    )
+
+
+class FakeGmailClient:
+    """In-memory fake matching the subset of ``GmailClient`` used by restore actions."""
+
+    def __init__(self) -> None:
+        self.labels: dict[str, GmailLabel] = {
+            lid: GmailLabel(id=lid, name=lid, label_type=LabelType.SYSTEM)
+            for lid in sorted(SYSTEM_LABELS)
+        }
+        self._next_label = 1
+        self._next_msg = 1
+        self.imported: list[dict[str, Any]] = []
+        self.fail_duplicate_once: set[str] = set()
+        self.single_hook: (
+            Callable[[bytes, Sequence[str], bool, str | None], dict[str, Any] | None] | None
+        ) = None
+        self.batch_hook: (
+            Callable[[Sequence[GmailImportSpec]], BatchResult[Any, GmailImportSpec]] | None
+        ) = None
+
+    def list_labels(self) -> list[GmailLabel]:
+        return list(self.labels.values())
+
+    def create_label(self, name: str) -> GmailLabel:
+        if name in self.fail_duplicate_once:
+            self.fail_duplicate_once.remove(name)
+            # Simulate concurrent creation on server before raising 409
+            lid = f"Label_{self._next_label}"
+            self._next_label += 1
+            self.labels[lid] = GmailLabel(id=lid, name=name, label_type=LabelType.USER)
+            raise ApiError(f"Duplicate label: {name}", status_code=409, reason="duplicate")
+
+        for existing in self.labels.values():
+            if existing.name.lower() == name.lower():
+                raise ApiError(f"Duplicate label: {name}", status_code=409, reason="duplicate")
+        lid = f"Label_{self._next_label}"
+        self._next_label += 1
+        lbl = GmailLabel(id=lid, name=name, label_type=LabelType.USER)
+        self.labels[lid] = lbl
+        return lbl
+
+    def import_message_single(
+        self,
+        raw_bytes: bytes,
+        label_ids: Sequence[str],
+        *,
+        deleted: bool = False,
+        preserve_thread_id: str | None = None,
+        soft_errors: bool = False,
+    ) -> dict[str, Any] | None:
+        _ = soft_errors
+        if self.single_hook is not None:
+            return self.single_hook(raw_bytes, label_ids, deleted, preserve_thread_id)
+        mid = f"imp-{self._next_msg}"
+        self._next_msg += 1
+        self.imported.append(
+            {
+                "id": mid,
+                "raw_bytes": raw_bytes,
+                "label_ids": tuple(label_ids),
+                "deleted": deleted,
+                "thread_id": preserve_thread_id,
+            }
+        )
+        return {"id": mid}
+
+    def import_messages_batch(
+        self,
+        specs: Sequence[GmailImportSpec],
+        *,
+        batch_size: int = 10,
+        max_batch_bytes: int = 8 * 1024 * 1024,
+        on_success: Any = None,
+        on_permanent_error: Any = None,
+    ) -> BatchResult[Any, GmailImportSpec]:
+        _ = (batch_size, max_batch_bytes, on_success, on_permanent_error)
+        if self.batch_hook is not None:
+            return self.batch_hook(specs)
+        result: BatchResult[Any, GmailImportSpec] = BatchResult()
+        for spec in specs:
+            resp = self.import_message_single(
+                spec.raw_bytes,
+                spec.label_ids,
+                deleted=spec.deleted,
+                preserve_thread_id=spec.preserve_thread_id,
+            )
+            item: BatchItem[Any, GmailImportSpec] = BatchItem(
+                request_id=spec.item_id,
+                request=None,
+                metadata=spec,
+                estimated_bytes=len(spec.raw_bytes),
+            )
+            result.succeeded.append((item, resp or {}))
+        return result
+
+
+class FakeGroupsClient:
+    """In-memory fake matching ``GroupsMigrationClient``."""
+
+    def __init__(self, *, max_bytes: int = 25 * 1024 * 1024) -> None:
+        self._max_bytes = max_bytes
+        self.inserted: list[tuple[str, bytes]] = []
+        self.hook: Callable[[str, bytes], dict[str, Any] | None] | None = None
+
+    def get_max_message_bytes(self) -> int:
+        return self._max_bytes
+
+    def insert_message(
+        self,
+        group_id: str,
+        raw_bytes: bytes,
+        *,
+        soft_errors: bool = False,
+    ) -> dict[str, Any] | None:
+        _ = soft_errors
+        if self.hook is not None:
+            return self.hook(group_id, raw_bytes)
+        if len(raw_bytes) > self._max_bytes:
+            raise PayloadTooLargeError(
+                "too large", payload_bytes=len(raw_bytes), max_bytes=self._max_bytes
+            )
+        self.inserted.append((group_id, raw_bytes))
+        return {"responseCode": "SUCCESS"}
+
+
+class TestCliValidationAndRegistration:
+    """Verify CLI registration, option validation, aliases, and deterministic exit codes."""
+
+    def test_wp05_commands_registered_and_help(
+        self, cli_runner: CliRunner, isolated_env: Path
+    ) -> None:
+        for cmd in ("restore", "restore-mbox", "restore-group", "reindex", "upgrade-db"):
+            res = cli_runner.invoke(cli, [cmd, "--help"])
+            assert res.exit_code == 0, f"{cmd} --help failed: {res.output}"
+
+    def test_restore_mutually_exclusive_label_prefix_and_strip_labels(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        folder = tmp_path / "src"
+        folder.mkdir()
+        for cmd in ("restore", "restore-mbox"):
+            res = cli_runner.invoke(
+                cli,
+                [
+                    cmd,
+                    "-e",
+                    "user@example.com",
+                    "-f",
+                    str(folder),
+                    "--label-prefix",
+                    "Migrated",
+                    "--strip-labels",
+                    "--no-update-check",
+                ],
+            )
+            assert res.exit_code == 3
+            assert "Cannot combine --label-prefix with --strip-labels" in res.output
+
+    def test_missing_folder_exits_3(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        missing = tmp_path / "does-not-exist"
+        for args in (
+            ["restore", "-e", "u@e.com", "-f", str(missing), "--no-update-check"],
+            ["restore-mbox", "-e", "u@e.com", "--local-folder", str(missing), "--no-update-check"],
+            ["restore-group", "-e", "g@e.com", "-f", str(missing), "--no-update-check"],
+            ["reindex", "-f", str(missing), "--no-update-check"],
+            ["upgrade-db", "-f", str(missing), "--no-update-check"],
+        ):
+            res = cli_runner.invoke(cli, args)
+            assert res.exit_code == 3, f"{args} -> {res.exit_code} {res.output}"
+
+    def test_restore_without_sqlite_db_exits_3(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        empty = tmp_path / "empty-dir"
+        empty.mkdir()
+        res = cli_runner.invoke(
+            cli,
+            ["restore", "-e", "u@e.com", "-f", str(empty), "--no-update-check"],
+        )
+        assert res.exit_code == 3
+        assert "restore-mbox" in res.output
+
+    def test_storage_commands_require_folder_or_email(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+    ) -> None:
+        for cmd in ("reindex", "upgrade-db"):
+            res = cli_runner.invoke(cli, [cmd, "--no-update-check"])
+            assert res.exit_code == 3
+            assert "--folder" in res.output
+
+
+class TestRestoreActionUnit:
+    """Isolated unit tests for ``run_restore``."""
+
+    def test_cross_account_restore_missing_file_chat_label_and_409_race(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        folder = tmp_path / "account-a-backup"
+        with SqliteBackupRepository(folder, account_email="source-a@example.com") as repo:
+            repo.store_messages(
+                [
+                    NewBackupMessage(
+                        gmail_id="1111111111111111",
+                        thread_id="t111",
+                        internal_date_ms=1_700_000_001_000,
+                        raw_bytes=_make_eml("Chat & Unread", msgid="<c1@example.com>"),
+                        labels=[
+                            ("CHAT", LabelType.SYSTEM),
+                            ("UNREAD", LabelType.SYSTEM),
+                            ("CustomReserved", LabelType.USER),
+                            ("EXTRA_SYS", LabelType.USER),
+                        ],
+                    ),
+                    NewBackupMessage(
+                        gmail_id="2222222222222222",
+                        thread_id="t222",
+                        internal_date_ms=1_700_000_002_000,
+                        raw_bytes=_make_eml("Will Be Deleted On Disk", msgid="<c2@example.com>"),
+                        labels=[("INBOX", LabelType.SYSTEM)],
+                    ),
+                ]
+            )
+            # Delete second message's .eml to verify graceful warning + skip
+            msgs = list(repo.iter_messages_for_restore())
+            missing_msg = next(m for m in msgs if m.gmail_id == "2222222222222222")
+            (folder / missing_msg.rel_path).unlink()
+
+        fake = FakeGmailClient()
+        fake.fail_duplicate_once.add("Imported2026/Chats_restored")
+
+        report = run_restore(
+            _opts(isolated_env, email="dest-b@example.com"),
+            RestoreOptions(
+                folder=folder,
+                label_prefix="Imported2026",
+                label_restored=("RestoredTag",),
+                extra_reserved_labels=("customreserved",),
+                extra_system_labels=("EXTRA_SYS",),
+            ),
+            gmail=cast(GmailClient, fake),
+        )
+        captured = capsys.readouterr()
+        assert "WARNING: file" in captured.err
+        assert "does not exist for message" in captured.err
+        assert report.restored == 1
+        assert report.skipped_missing_files == 1
+        assert len(fake.imported) == 1
+
+        id_to_name = {lbl.id: lbl.name for lbl in fake.labels.values()}
+        imported_names = {id_to_name.get(lid, lid) for lid in fake.imported[0]["label_ids"]}
+        assert "UNREAD" in imported_names
+        assert "Imported2026/Chats_restored" in imported_names
+        assert "RestoredTag" in imported_names
+
+    def test_invalid_thread_id_retries_without_thread_id_single_and_batch(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        folder = tmp_path / "thread-retry"
+        with SqliteBackupRepository(folder, account_email="a@example.com") as repo:
+            repo.store_messages(
+                [
+                    NewBackupMessage(
+                        gmail_id="aaaa000000000001",
+                        thread_id="bad-thread-1",
+                        internal_date_ms=1_700_000_001_000,
+                        raw_bytes=_make_eml("Msg 1", msgid="<t1@example.com>"),
+                        labels=[("INBOX", LabelType.SYSTEM)],
+                    ),
+                    NewBackupMessage(
+                        gmail_id="aaaa000000000002",
+                        thread_id="bad-thread-2",
+                        internal_date_ms=1_700_000_002_000,
+                        raw_bytes=_make_eml("Msg 2", msgid="<t2@example.com>"),
+                        labels=[("INBOX", LabelType.SYSTEM)],
+                    ),
+                ]
+            )
+
+        fake = FakeGmailClient()
+        attempts: list[str | None] = []
+
+        def _single_hook(
+            raw: bytes,
+            lids: Sequence[str],
+            deleted: bool,
+            tid: str | None,
+        ) -> dict[str, Any]:
+            attempts.append(tid)
+            if tid is not None:
+                raise ApiError("Invalid thread_id value", status_code=400, reason="invalidArgument")
+            fake.imported.append(
+                {"raw_bytes": raw, "label_ids": tuple(lids), "deleted": deleted, "thread_id": None}
+            )
+            return {"id": f"ok-{len(fake.imported)}"}
+
+        fake.single_hook = _single_hook
+
+        def _batch_hook(specs: Sequence[GmailImportSpec]) -> BatchResult[Any, GmailImportSpec]:
+            res: BatchResult[Any, GmailImportSpec] = BatchResult()
+            for spec in specs:
+                item: BatchItem[Any, GmailImportSpec] = BatchItem(
+                    request_id=spec.item_id, request=None, metadata=spec
+                )
+                res.failed.append(
+                    (
+                        item,
+                        ApiError(
+                            "Invalid threadId value", status_code=400, reason="invalidArgument"
+                        ),
+                    )
+                )
+            return res
+
+        fake.batch_hook = _batch_hook
+
+        # Batch mode: batch fails with invalid threadId -> falls back to single without threadId!
+        rep_batch = run_restore(
+            _opts(isolated_env, email="b@example.com"),
+            RestoreOptions(folder=folder, batch_size=5),
+            gmail=cast(GmailClient, fake),
+        )
+        assert rep_batch.restored == 2
+        assert rep_batch.skipped_errors == 0
+        assert len(fake.imported) == 2
+
+        # Single mode with --no-resume: first call fails with invalid thread_id, retries with None!
+        fake.imported.clear()
+        attempts.clear()
+        rep_single = run_restore(
+            _opts(isolated_env, email="b@example.com"),
+            RestoreOptions(folder=folder, batch_size=1, no_resume=True),
+            gmail=cast(GmailClient, fake),
+        )
+        assert rep_single.restored == 2
+        assert attempts == ["bad-thread-2", None, "bad-thread-1", None]
+
+    def test_soft_skip_400_and_413_but_propagate_403(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        folder = tmp_path / "err-backup"
+        with SqliteBackupRepository(folder, account_email="a@example.com") as repo:
+            repo.store_messages(
+                [
+                    NewBackupMessage(
+                        gmail_id="bbbb000000000001",
+                        thread_id=None,
+                        internal_date_ms=1_700_000_001_000,
+                        raw_bytes=_make_eml("Bad MIME", msgid="<b1@example.com>"),
+                        labels=[],
+                    ),
+                    NewBackupMessage(
+                        gmail_id="bbbb000000000002",
+                        thread_id=None,
+                        internal_date_ms=1_700_000_002_000,
+                        raw_bytes=_make_eml("Too Big", msgid="<b2@example.com>"),
+                        labels=[],
+                    ),
+                ]
+            )
+
+        fake = FakeGmailClient()
+        call_num = 0
+
+        def _fail_soft(
+            _raw: bytes,
+            _lids: Sequence[str],
+            _deleted: bool,
+            _tid: str | None,
+        ) -> dict[str, Any]:
+            nonlocal call_num
+            call_num += 1
+            if call_num == 1:
+                raise ApiError("Malformed MIME message", status_code=400, reason="invalidArgument")
+            raise PayloadTooLargeError(
+                "Exceeds 50MB", payload_bytes=60_000_000, max_bytes=50_000_000
+            )
+
+        fake.single_hook = _fail_soft
+        rep = run_restore(
+            _opts(isolated_env, email="b@example.com"),
+            RestoreOptions(folder=folder),
+            gmail=cast(GmailClient, fake),
+        )
+        assert rep.restored == 0
+        assert rep.skipped_errors == 2
+        assert "WARNING:" in capsys.readouterr().err
+
+        # 403 must NOT be swallowed
+        def _fail_403(*_args: Any) -> dict[str, Any]:
+            raise ApiError("Insufficient Permission", status_code=403, reason="forbidden")
+
+        fake.single_hook = _fail_403
+        with pytest.raises(ApiError, match="Insufficient Permission"):
+            run_restore(
+                _opts(isolated_env, email="b@example.com"),
+                RestoreOptions(folder=folder),
+                gmail=cast(GmailClient, fake),
+            )
+
+    def test_legacy_v1_resume_db_auto_imported_and_no_resume_resets(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        folder = tmp_path / "legacy-resume"
+        shutil.copytree(SAMPLES_GYB_DIR, folder)
+        target = "dest@example.com"
+
+        # Seed a legacy 1.9x <target>-restored.sqlite marking message_num 1..9 done
+        legacy_resume = folder / f"{target}-restored.sqlite"
+        with sqlite3.connect(legacy_resume) as conn:
+            conn.execute("CREATE TABLE restored_messages (message_num INTEGER PRIMARY KEY)")
+            conn.executemany(
+                "INSERT INTO restored_messages (message_num) VALUES (?)",
+                [(i,) for i in range(1, 10)],
+            )
+
+        fake = FakeGmailClient()
+        rep = run_restore(
+            _opts(isolated_env, email=target),
+            RestoreOptions(folder=folder),
+            gmail=cast(GmailClient, fake),
+        )
+        assert rep.skipped_already_restored == 9
+        assert rep.restored == 2  # messages 10 and 11
+
+        # --no-resume re-imports all 11
+        fake.imported.clear()
+        rep2 = run_restore(
+            _opts(isolated_env, email=target),
+            RestoreOptions(folder=folder, no_resume=True),
+            gmail=cast(GmailClient, fake),
+        )
+        assert rep2.skipped_already_restored == 0
+        assert rep2.restored == 11
+
+
+class TestRestoreMboxUnit:
+    """Isolated unit tests for ``run_restore_mbox``."""
+
+    def test_vault_csv_labels_deleted_flag_and_legacy_md5_resume_skip(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        mbox_dir = tmp_path / "vault-csv"
+        mbox_dir.mkdir()
+        mbox_file = mbox_dir / "export.mbox"
+
+        m1 = _make_eml("First", msgid="<id-one@example.com>")
+        m2 = _make_eml("Second Deleted", msgid="<id-two@example.com>")
+        m3 = _make_eml(
+            "Third Header Fallback",
+            msgid="<id-three@example.com>",
+            extra_headers="X-Gmail-Labels: Inbox,FromHeader",
+        )
+        mbox_file.write_bytes(
+            b"From a@x Tue Apr 16 12:00:00 2019\n"
+            + m1
+            + b"From b@x Tue Apr 16 12:01:00 2019\n"
+            + m2
+            + b"From c@x Tue Apr 16 12:02:00 2019\n"
+            + m3
+        )
+
+        # Vault CSV maps id-one and id-two (with ^DELETED + ^OPENED)
+        (mbox_dir / "meta.csv").write_text(
+            "Rfc822MessageId,Labels\n"
+            '<id-one@example.com>,"^INBOX,^OPENED,CsvLabel"\n'
+            '<id-two@example.com>,"^DELETED,^SENT,VaultOnly"\n',
+            encoding="utf-8",
+        )
+
+        target = "u@example.com"
+        # Pre-seed a 1.97 absolute-path MD5 resume key for message #1 so it is skipped via skip()
+        _, legacy_keys = mbox_resume_keys(mbox_dir, mbox_file, 1)
+        resume_path = resolve_resume_db_path(mbox_dir, target)
+        with RestoreResumeStore(resume_path) as store:
+            store.mark_restored(legacy_keys[0], "already-done-1")
+
+        fake = FakeGmailClient()
+        rep = run_restore_mbox(
+            _opts(isolated_env, email=target),
+            RestoreOptions(folder=mbox_dir, vault=False),
+            gmail=cast(GmailClient, fake),
+        )
+        assert rep.total_examined == 3
+        assert rep.skipped_already_restored == 1
+        assert rep.restored == 2
+
+        id_to_name = {lbl.id: lbl.name for lbl in fake.labels.values()}
+        # Msg #2 had ^DELETED -> deleted=True even with --vault=False!
+        imp2 = fake.imported[0]
+        assert imp2["deleted"] is True
+        assert {id_to_name[lid] for lid in imp2["label_ids"]} == {"SENT", "VaultOnly"}
+
+        # Msg #3 fell back to X-Gmail-Labels
+        imp3 = fake.imported[1]
+        assert imp3["deleted"] is False
+        assert {id_to_name[lid] for lid in imp3["label_ids"]} == {"INBOX", "FromHeader"}
+
+        # Moving the folder to a new path still resumes cleanly via relative POSIX MD5 keys!
+        moved_dir = tmp_path / "vault-csv-moved"
+        shutil.move(str(mbox_dir), str(moved_dir))
+        fake.imported.clear()
+        rep_moved = run_restore_mbox(
+            _opts(isolated_env, email=target),
+            RestoreOptions(folder=moved_dir),
+            gmail=cast(GmailClient, fake),
+        )
+        # Msg #2 and #3 skipped by relative key; Msg #1 had only old absolute key so re-imports
+        assert rep_moved.skipped_already_restored == 2
+        assert rep_moved.restored == 1
+
+
+class TestRestoreGroupUnit:
+    """Isolated unit tests for ``run_restore_group``."""
+
+    def test_group_restore_use_admin_oversized_soft_skip_and_read_only(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        folder = tmp_path / "grp-backup"
+        with SqliteBackupRepository(folder, account_email="source@example.com") as repo:
+            repo.store_messages(
+                [
+                    NewBackupMessage(
+                        gmail_id="cccc000000000001",
+                        thread_id=None,
+                        internal_date_ms=1_700_000_001_000,
+                        raw_bytes=_make_eml("Small OK", body="tiny"),
+                        labels=[],
+                    ),
+                    NewBackupMessage(
+                        gmail_id="cccc000000000002",
+                        thread_id=None,
+                        internal_date_ms=1_700_000_002_000,
+                        raw_bytes=_make_eml("Oversized", body="X" * 5000),
+                        labels=[],
+                    ),
+                ]
+            )
+
+        fake_groups = FakeGroupsClient(max_bytes=1024)
+        rep = run_restore_group(
+            _opts(isolated_env, email="team@example.com", use_admin="admin@example.com"),
+            RestoreGroupOptions(folder=folder, read_only=True),
+            groups_client=cast(GroupsMigrationClient, fake_groups),
+        )
+        assert rep.source_format == "sqlite"
+        assert rep.group_email == "team@example.com"
+        assert rep.actor_email == "admin@example.com"
+        assert rep.restored == 1
+        assert rep.skipped_oversized == 1
+        assert len(fake_groups.inserted) == 1
+        assert fake_groups.inserted[0][0] == "team@example.com"
+        assert "exceeds Groups Migration limit" in capsys.readouterr().err
+        # Read-only stored resume DB under config_dir/resume/, NOT in source folder
+        assert not (folder / "team@example.com-restored.sqlite").exists()
+        assert list((isolated_env / "resume").glob("*team@example.com-restored.sqlite"))
+
+    def test_group_restore_mbox_soft_skips_400_and_resumes(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        mbox_dir = tmp_path / "grp-mbox"
+        mbox_dir.mkdir()
+        (mbox_dir / "a.eml").write_bytes(_make_eml("Good Post"))
+        (mbox_dir / "b.eml").write_bytes(_make_eml("Bad Post"))
+
+        fake_groups = FakeGroupsClient()
+
+        def _hook(group_id: str, raw: bytes) -> dict[str, Any]:
+            if b"Bad Post" in raw:
+                raise ApiError("Invalid RFC822", status_code=400, reason="invalidArgument")
+            fake_groups.inserted.append((group_id, raw))
+            return {"responseCode": "SUCCESS"}
+
+        fake_groups.hook = _hook
+        rep = run_restore_group(
+            _opts(isolated_env, email="grp@example.com"),
+            RestoreGroupOptions(folder=mbox_dir),
+            groups_client=cast(GroupsMigrationClient, fake_groups),
+        )
+        assert rep.source_format == "mbox"
+        assert rep.actor_email == "grp@example.com"
+        assert rep.restored == 1
+        assert rep.skipped_errors == 1
+
+        # Resume skips a.eml and retries b.eml (now succeeding when hook removed)
+        fake_groups.hook = None
+        rep2 = run_restore_group(
+            _opts(isolated_env, email="grp@example.com"),
+            RestoreGroupOptions(folder=mbox_dir),
+            groups_client=cast(GroupsMigrationClient, fake_groups),
+        )
+        assert rep2.skipped_already_restored == 1
+        assert rep2.restored == 1
+
+
+class TestMaintenanceUnit:
+    """Isolated unit tests for ``run_reindex`` and ``run_upgrade_db``."""
+
+    def test_reindex_dummy_msgid_and_null_gmail_id_backfill(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        folder = tmp_path / "reindex-unit"
+        with SqliteBackupRepository(folder, account_email="u@example.com"):
+            pass
+        # Write an .eml with NO Message-ID and a 16-hex filename, inserted with gmail_id=NULL
+        rel = "2024/01/02/fedcba9876543210.eml"
+        eml_path = folder / rel
+        eml_path.parent.mkdir(parents=True, exist_ok=True)
+        raw = _make_eml("No Message-ID", msgid=None)
+        eml_path.write_bytes(raw)
+        with sqlite3.connect(folder / DB_FILENAME) as conn:
+            conn.execute(
+                """
+                INSERT INTO messages (
+                    gmail_id, thread_id, rfc822_msgid, internal_date_ms,
+                    size_bytes, sha256, rel_path, is_chat, backed_up_at_ms
+                ) VALUES (NULL, NULL, NULL, 1700000000000, NULL, NULL, ?, 0, 1700000000000)
+                """,
+                (rel,),
+            )
+            conn.commit()
+
+        lines: list[str] = []
+        rep = run_reindex(
+            _opts(isolated_env, email=None),
+            ReindexOptions(folder=folder, verify_hashes=True),
+            output_fn=lines.append,
+        )
+        assert rep.updated_metadata == 1
+        assert rep.total_db_messages == 1
+
+        with SqliteBackupRepository(folder, read_only=True) as ro:
+            msg = next(ro.iter_messages_for_restore())
+            assert msg.gmail_id == "fedcba9876543210"
+            assert msg.rfc822_msgid == "<DummyMsgID>"
+            assert msg.size_bytes == len(raw)
+            assert msg.sha256 == hashlib.sha256(raw).hexdigest()
+
+    def test_upgrade_db_dry_run_no_keep_backup_idempotent_and_empty(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        # 1. Dry-run on v6 copy writes nothing
+        work = tmp_path / "upg-v6"
+        shutil.copytree(SAMPLES_GYB_DIR, work)
+        before_sha = hashlib.sha256((work / DB_FILENAME).read_bytes()).hexdigest()
+
+        dry_lines: list[str] = []
+        dry_rep = run_upgrade_db(
+            _opts(isolated_env, email=None),
+            UpgradeDbOptions(folder=work, dry_run=True, keep_backup=False),
+            output_fn=dry_lines.append,
+        )
+        assert dry_rep.current_schema == "1.9x v6"
+        assert dry_rep.dry_run is True
+        assert dry_rep.migrated is False
+        assert dry_rep.messages_count == 11
+        assert not (work / f"{DB_FILENAME}.v1.bak").exists()
+        assert hashlib.sha256((work / DB_FILENAME).read_bytes()).hexdigest() == before_sha
+
+        # 2. Real upgrade with --no-keep-backup removes .v1.bak
+        upg_lines: list[str] = []
+        upg_rep = run_upgrade_db(
+            _opts(isolated_env, email=None),
+            UpgradeDbOptions(folder=work, dry_run=False, keep_backup=False),
+            output_fn=upg_lines.append,
+        )
+        assert upg_rep.migrated is True
+        assert upg_rep.backup_path is None
+        assert upg_rep.messages_count == 11
+        assert not (work / f"{DB_FILENAME}.v1.bak").exists()
+
+        # 3. Re-running on v200 is idempotent
+        idem_rep = run_upgrade_db(
+            _opts(isolated_env, email=None),
+            UpgradeDbOptions(folder=work),
+            output_fn=lambda _: None,
+        )
+        assert idem_rep.current_schema == "2.0 v200"
+        assert idem_rep.migrated is False
+        assert idem_rep.messages_count == 11
+
+        # 4. Empty SQLite DB dry-run & real initialization
+        empty_dir = tmp_path / "upg-empty"
+        empty_dir.mkdir()
+        sqlite3.connect(empty_dir / DB_FILENAME).close()
+        empty_dry = run_upgrade_db(
+            _opts(isolated_env, email="owner@example.com"),
+            UpgradeDbOptions(folder=empty_dir, dry_run=True),
+            output_fn=lambda _: None,
+        )
+        assert empty_dry.current_schema == "empty"
+        empty_real = run_upgrade_db(
+            _opts(isolated_env, email="owner@example.com"),
+            UpgradeDbOptions(folder=empty_dir, dry_run=False),
+            output_fn=lambda _: None,
+        )
+        assert empty_real.current_schema == "empty"
+        with sqlite3.connect(empty_dir / DB_FILENAME) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 200

@@ -29,6 +29,12 @@ from gyb.cli.mailbox_cmd import (
     quota_command,
 )
 from gyb.cli.output import print_error
+from gyb.cli.restore_cmd import (
+    restore_command,
+    restore_group_command,
+    restore_mbox_command,
+)
+from gyb.cli.storage_cmd import reindex_command, upgrade_db_command
 from gyb.exceptions import GybError
 
 
@@ -164,6 +170,11 @@ def register_commands(commands: Iterable[click.Command]) -> None:
 def _register_builtin_commands() -> None:
     """Attach built-in GYB 2.0 subcommands and legacy top-level aliases."""
     cli.add_command(backup_command, name="backup")
+    cli.add_command(restore_command, name="restore")
+    cli.add_command(restore_mbox_command, name="restore-mbox")
+    cli.add_command(restore_group_command, name="restore-group")
+    cli.add_command(reindex_command, name="reindex")
+    cli.add_command(upgrade_db_command, name="upgrade-db")
     cli.add_command(count_command, name="count")
     cli.add_command(estimate_command, name="estimate")
     cli.add_command(quota_command, name="quota")

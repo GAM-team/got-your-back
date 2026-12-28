@@ -650,14 +650,17 @@ class SqliteBackupRepository(BackupRepository):
         updated_metadata = 0
         removed_missing = 0
         ids_to_delete: list[int] = []
-        updates: list[tuple[str | None, int, str, int]] = []
+        updates: list[tuple[str | None, str | None, int, str, int]] = []
 
-        for msg_id, gmail_id, rfc822_msgid, size_bytes, sha256, rel_path in rows:
-            mid = int(msg_id)
+        for _msg_id, gmail_id, _rfc822_msgid, _size_bytes, _sha256, rel_path in rows:
             norm_path = normalize_rel_path(str(rel_path))
             tracked_paths.add(norm_path)
             if gmail_id is not None:
                 used_gmail_ids.add(str(gmail_id))
+
+        for msg_id, gmail_id, rfc822_msgid, size_bytes, sha256, rel_path in rows:
+            mid = int(msg_id)
+            norm_path = normalize_rel_path(str(rel_path))
 
             full_path = self._resolve_safe_path(norm_path)
             if not full_path.is_file():
@@ -666,8 +669,19 @@ class SqliteBackupRepository(BackupRepository):
                     ids_to_delete.append(mid)
                 continue
 
+            new_gmail_id: str | None = str(gmail_id) if gmail_id is not None else None
+            if new_gmail_id is None:
+                stem = full_path.stem
+                if _GMAIL_HEX_ID_RE.match(stem) and stem not in used_gmail_ids:
+                    new_gmail_id = stem
+                    used_gmail_ids.add(stem)
+
             needs_read = (
-                rfc822_msgid is None or size_bytes is None or sha256 is None or verify_hashes
+                rfc822_msgid is None
+                or size_bytes is None
+                or sha256 is None
+                or verify_hashes
+                or new_gmail_id != gmail_id
             )
             if not needs_read:
                 continue
@@ -679,11 +693,15 @@ class SqliteBackupRepository(BackupRepository):
             if verify_hashes and sha256 is not None and str(sha256) != actual_sha256:
                 corrupt_hashes.append(norm_path)
 
-            new_msgid = (
-                str(rfc822_msgid) if rfc822_msgid is not None else _extract_rfc822_msgid(raw_bytes)
-            )
-            if new_msgid != rfc822_msgid or size_bytes != actual_size or sha256 != actual_sha256:
-                updates.append((new_msgid, actual_size, actual_sha256, mid))
+            extracted_msgid = _extract_rfc822_msgid(raw_bytes) or "<DummyMsgID>"
+            new_msgid = str(rfc822_msgid) if rfc822_msgid is not None else extracted_msgid
+            if (
+                new_gmail_id != gmail_id
+                or new_msgid != rfc822_msgid
+                or size_bytes != actual_size
+                or sha256 != actual_sha256
+            ):
+                updates.append((new_gmail_id, new_msgid, actual_size, actual_sha256, mid))
 
         # Discover untracked .eml files on disk
         untracked_inserts: list[tuple[str | None, str | None, int, int, str, str, int]] = []
@@ -696,7 +714,7 @@ class SqliteBackupRepository(BackupRepository):
 
             raw_bytes = candidate.read_bytes()
             stat_mtime_ms = int(candidate.stat().st_mtime * 1000)
-            rfc822_msgid = _extract_rfc822_msgid(raw_bytes)
+            rfc822_msgid = _extract_rfc822_msgid(raw_bytes) or "<DummyMsgID>"
             internal_date_ms = _extract_date_ms(raw_bytes, stat_mtime_ms)
             size_bytes = len(raw_bytes)
             sha256 = hashlib.sha256(raw_bytes).hexdigest()
@@ -725,7 +743,7 @@ class SqliteBackupRepository(BackupRepository):
                 self._conn.executemany(
                     """
                     UPDATE messages
-                    SET rfc822_msgid = ?, size_bytes = ?, sha256 = ?
+                    SET gmail_id = ?, rfc822_msgid = ?, size_bytes = ?, sha256 = ?
                     WHERE id = ?
                     """,
                     updates,
