@@ -576,7 +576,7 @@ jobs:
           name: "GYB ${{ needs.prepare.outputs.gyb_version }}"
           generate_release_notes: true
           body: |
-            > **Upgrading from GYB 1.x?** GYB 2.x switches to subcommand CLI syntax (e.g. `gyb backup -e user@domain.com`) and keyless Application Default Credentials (ADC) instead of `oauth2service.json`. Existing 1.x backup folders and `.cfg` tokens upgrade automatically. See the [Migration Guide](https://github.com/GAM-team/got-your-back/blob/main/MIGRATING.md).
+            > **Upgrading from GYB 1.x?** GYB 2.x switches to subcommand CLI syntax (e.g. `gyb backup -e user@domain.com`) and keyless Application Default Credentials (ADC) instead of `oauth2service.json`. Existing 1.x backup folders and `.cfg` tokens upgrade automatically. See the [Migration Guide](https://github.com/GAM-team/got-your-back/blob/main/docs/migrating.md).
           fail_on_unmatched_files: true
           files: |
             gyb-binaries/*

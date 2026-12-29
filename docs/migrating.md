@@ -99,7 +99,7 @@ Eliminate the static JSON key file completely using the [Google Cloud CLI (`gclo
    gyb check-service-account -e user@yourdomain.com -s
    ```
 
-For CI/CD or Google Cloud VM setups, see the [Installation & Setup Guide](docs/installation.md#4-first-time-setup-google-workspace-admins).
+For CI/CD or Google Cloud VM setups, see the [Installation & Setup Guide](installation.md#4-first-time-setup-google-workspace-admins).
 
 ---
 

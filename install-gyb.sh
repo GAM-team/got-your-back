@@ -241,7 +241,7 @@ if [ "$upgrade_only" = true ]; then
   if [ -f "$target_dir/gyb/oauth2service.json" ] || compgen -G "$target_dir/gyb/*.cfg" > /dev/null 2>&1; then
     echo_yellow "NOTE (Upgrading from GYB 1.9x -> 2.0): GYB 2.0 uses subcommands (e.g. 'gyb backup -e user@domain.com')"
     echo_yellow "instead of '--action', and keyless Google ADC instead of auto-loading oauth2service.json."
-    echo_yellow "See MIGRATING.md: https://github.com/GAM-team/got-your-back/blob/main/MIGRATING.md"
+    echo_yellow "See Migration Guide: https://github.com/GAM-team/got-your-back/blob/main/docs/migrating.md"
   fi
 
   echo_green "GYB upgrade complete!"

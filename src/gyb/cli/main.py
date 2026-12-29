@@ -61,7 +61,7 @@ from gyb.config.paths import resolve_config_dir
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ConfigError, GybError, TransportError
 
-MIGRATION_GUIDE_URL = "https://github.com/GAM-team/got-your-back/blob/main/MIGRATING.md"
+MIGRATION_GUIDE_URL = "https://github.com/GAM-team/got-your-back/blob/main/docs/migrating.md"
 
 _ROOT_VALUE_OPTIONS: frozenset[str] = frozenset(
     {
@@ -115,13 +115,13 @@ _RETIRED_COMMAND_MESSAGES: dict[str, str] = {
         "'backup-chat' was removed in GYB 2.0 because legacy Gmail/Hangouts chat backup is "
         "deprecated ('gyb backup' skips CHAT messages by default via '-q \"-is:chat\"'; "
         "existing backups containing CHAT labels still restore to 'Chats_restored').\n"
-        f"See MIGRATING.md ({MIGRATION_GUIDE_URL})."
+        f"See docs/migrating.md ({MIGRATION_GUIDE_URL})."
     ),
     "split-mbox": (
         "'split-mbox' was removed in GYB 2.0. 'gyb restore-mbox' streams arbitrarily large MBOX "
         "files natively without splitting, and 'gyb export-mbox --max-size-mb N' can split "
         "exports from a GYB backup.\n"
-        f"See MIGRATING.md ({MIGRATION_GUIDE_URL})."
+        f"See docs/migrating.md ({MIGRATION_GUIDE_URL})."
     ),
 }
 
@@ -203,14 +203,14 @@ class GybGroup(click.Group):
                 raise ConfigError(
                     "GYB 2.0 replaced '--action <command>' with positional subcommands.\n"
                     f"Use:  gyb {subcmd} -e <email> [OPTIONS]\n"
-                    f"See MIGRATING.md ({MIGRATION_GUIDE_URL}) or run 'gyb --help'."
+                    f"See docs/migrating.md ({MIGRATION_GUIDE_URL}) or run 'gyb --help'."
                 )
             flag_name = token.split("=", 1)[0]
             if flag_name in _SUBCOMMAND_ONLY_FLAGS:
                 raise ConfigError(
                     f"Option '{flag_name}' must be placed after a subcommand in GYB 2.0.\n"
                     f"Example:  gyb backup -e <email> {flag_name} ...\n"
-                    f"See MIGRATING.md ({MIGRATION_GUIDE_URL}) or run 'gyb --help'."
+                    f"See docs/migrating.md ({MIGRATION_GUIDE_URL}) or run 'gyb --help'."
                 )
             if token in _ROOT_VALUE_OPTIONS:
                 idx += 2
@@ -324,7 +324,7 @@ def cli(
                 "Missing subcommand. GYB 2.0 changed from '--action' / implicit backup to "
                 "explicit subcommands.\n"
                 f"Correct syntax example:  gyb backup -e {email_hint}{sa_hint}\n"
-                f"See MIGRATING.md ({MIGRATION_GUIDE_URL}) or run 'gyb --help'."
+                f"See docs/migrating.md ({MIGRATION_GUIDE_URL}) or run 'gyb --help'."
             )
         click.echo(ctx.get_help())
 

@@ -4,7 +4,7 @@
 
 GYB works with both personal `@gmail.com` accounts and Google Workspace domains, saving your messages locally as standard `.eml` files alongside a fast local index so you always own a portable copy of your mail.
 
-> **Upgrading from GYB 1.x?** GYB 2.0 preserves your existing `.eml` files and automatically upgrades 1.x backup databases and login tokens. See the [Migration Guide](MIGRATING.md) for the updated command syntax and service account steps.
+> **Upgrading from GYB 1.x?** GYB 2.0 preserves your existing `.eml` files and automatically upgrades 1.x backup databases and login tokens. See the [Migration Guide](docs/migrating.md) for the updated command syntax and service account steps.
 
 ---
 
@@ -77,10 +77,10 @@ gyb backup -e user@yourdomain.com -s
 | **[Installation & Setup Guide](docs/installation.md)** | Windows, macOS, Linux, and Python installs; upgrading; first-time personal Gmail and Google Workspace Admin setup |
 | **[User Guide & Workflows](docs/usage.md)** | Backups, restores, Gmail search filters, Google Takeout & Vault MBOX restores, Workspace Groups, HTML reports, and NAS/network drives |
 | **[Command & Options Reference](docs/commands.md)** | Every subcommand, flag, environment variable, config file, and exit code |
-| **[Migrating from GYB 1.x](MIGRATING.md)** | Side-by-side 1.9x → 2.0 command table, automatic database & token upgrades, and service account migration |
+| **[Migrating from GYB 1.x](docs/migrating.md)** | Side-by-side 1.9x → 2.0 command table, automatic database & token upgrades, and service account migration |
 | **[Troubleshooting](docs/troubleshooting.md)** | Fixing common authentication, proxy/firewall, storage, and restore errors |
 | **[Verifying Official Builds](docs/verifying-builds.md)** | Confirming your GYB download is official using GitHub attestations, Apple notarization, and Windows code signatures |
-| **[Contributing](CONTRIBUTING.md)** | Developer setup, coding standards, and running the test suite |
+| **[Contributing](docs/contributing.md)** | Developer setup, coding standards, and running the test suite |
 
 ---
 

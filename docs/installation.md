@@ -2,7 +2,7 @@
 
 This guide covers installing GYB 2.0, upgrading from a previous version, and completing first-time setup for either personal Gmail or Google Workspace.
 
-> **Upgrading from GYB 1.x?** Read [Migrating from GYB 1.x](../MIGRATING.md) as well — GYB 2.0 uses subcommand syntax and modern service account authentication, while automatically upgrading your existing 1.x backup folders and login tokens.
+> **Upgrading from GYB 1.x?** Read [Migrating from GYB 1.x](migrating.md) as well — GYB 2.0 uses subcommand syntax and modern service account authentication, while automatically upgrading your existing 1.x backup folders and login tokens.
 
 ---
 
