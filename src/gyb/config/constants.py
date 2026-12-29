@@ -27,6 +27,23 @@ class LabelType(StrEnum):
     USER = "user"
 
 
+class ImportMode(StrEnum):
+    """Gmail ``users.messages.import`` transport framing strategy."""
+
+    AUTO = "auto"
+    JSON = "json"
+    MULTIPART = "multipart"
+    RESUMABLE = "resumable"
+
+
+class UploadCompression(StrEnum):
+    """Request body ``Content-Encoding: gzip`` policy for Gmail imports."""
+
+    AUTO = "auto"
+    ON = "on"
+    OFF = "off"
+
+
 RESERVED_LABELS: frozenset[str] = frozenset(
     {
         "inbox",
@@ -84,6 +101,8 @@ __all__ = [
     "UPDATE_CHECK_INTERVAL_SECONDS",
     "UPDATE_CHECK_TIMEOUT_SECONDS",
     "AuthMode",
+    "ImportMode",
     "LabelType",
     "TlsVersion",
+    "UploadCompression",
 ]

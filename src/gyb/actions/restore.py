@@ -11,19 +11,20 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, cast
 
 import click
 
 from gyb.actions import build_gmail_client, default_backup_folder, require_email
-from gyb.api.concurrency import DEFAULT_MAX_INFLIGHT_BYTES, MAX_CONCURRENT_STREAMS, StreamItem
+from gyb.api.concurrency import MAX_CONCURRENT_STREAMS, StreamItem
 from gyb.api.gmail import (
+    GMAIL_DEFAULT_MAX_BYTES,
     GmailClient,
     GmailImportSpec,
     GmailLabel,
 )
 from gyb.cli.output import ProgressReporter, format_bytes
-from gyb.config.constants import SYSTEM_LABELS, LabelType
+from gyb.config.constants import SYSTEM_LABELS, ImportMode, LabelType, UploadCompression
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError
 from gyb.reporting import (
@@ -49,6 +50,13 @@ from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 
 DEFAULT_RESTORE_CLEANUP_FROM = "GYB Restore <gyb-restore@gyb-restore.local>"
 DEFAULT_RESTORE_MAX_STREAMS = 8
+DEFAULT_RESTORE_MAX_INFLIGHT_BYTES = 32 * 1024 * 1024  # 32 MiB default restore stream buffer
+
+
+def _resolve_restore_inflight_bytes(memory_limit_mb: int) -> int:
+    return (
+        memory_limit_mb * 1024 * 1024 if memory_limit_mb > 0 else DEFAULT_RESTORE_MAX_INFLIGHT_BYTES
+    )
 
 
 def default_cleanup_date() -> str:
@@ -72,6 +80,9 @@ class RestoreOptions:
     extra_reserved_labels: tuple[str, ...] = ()
     extra_system_labels: tuple[str, ...] = ()
     max_streams: int = DEFAULT_RESTORE_MAX_STREAMS
+    memory_limit_mb: int = 0
+    import_mode: ImportMode = ImportMode.AUTO
+    upload_compression: UploadCompression = UploadCompression.AUTO
     read_only: bool = False
     batch_size: int | None = None
     report: ReportOptions | None = None
@@ -147,6 +158,10 @@ def _validate_restore_options(
         raise ConfigError(
             f"--max-streams must be between 1 and {MAX_CONCURRENT_STREAMS}, "
             f"got {restore_opts.max_streams}."
+        )
+    if restore_opts.memory_limit_mb < 0:
+        raise ConfigError(
+            f"--memory-limit must be non-negative, got {restore_opts.memory_limit_mb}."
         )
     if not folder.exists():
         raise ConfigError(f"Local folder does not exist: {folder}")
@@ -262,7 +277,9 @@ class _RestoreUploader:
         max_streams: int,
         enable_http2: bool = True,
         quiet: bool,
-        max_inflight_bytes: int = DEFAULT_MAX_INFLIGHT_BYTES,
+        max_inflight_bytes: int = DEFAULT_RESTORE_MAX_INFLIGHT_BYTES,
+        import_mode: ImportMode = ImportMode.AUTO,
+        upload_compression: UploadCompression = UploadCompression.AUTO,
         on_progress: Callable[[int], None] | None = None,
     ) -> None:
         self._client = client
@@ -274,6 +291,12 @@ class _RestoreUploader:
         self._quiet = quiet
         self._max_inflight_bytes = max_inflight_bytes
         self._on_progress = on_progress
+        configure_fn = getattr(client, "configure_import", None)
+        if callable(configure_fn):
+            configure_fn(
+                import_mode=import_mode,
+                upload_compression=upload_compression,
+            )
         self._pending: list[GmailImportSpec] = []
         self._pending_bytes = 0
         self._enqueue_seq = 0
@@ -340,6 +363,12 @@ class _RestoreUploader:
                 is_oversized = isinstance(err, PayloadTooLargeError) or err.status_code == 413
                 category = "oversized" if is_oversized else "restore_import"
                 max_bytes = err.max_bytes if isinstance(err, PayloadTooLargeError) else None
+                if (
+                    is_oversized
+                    and max_bytes is None
+                    and callable(getattr(self._client, "get_max_message_bytes", None))
+                ):
+                    max_bytes = self._client.get_max_message_bytes()
                 failure = MessageFailure(
                     category=category,
                     location=spec.source_desc or f"Message {spec.item_id}",
@@ -420,6 +449,37 @@ def _resolve_mbox_raw_labels(
     return mbox_msg.get_header("X-Gmail-Labels", decode=True)
 
 
+def _resolve_client_max_bytes(client: GmailClient) -> int:
+    getter = getattr(client, "get_max_message_bytes", None)
+    if callable(getter):
+        val = getter()
+        if isinstance(val, int) and val > 0:
+            return val
+    return GMAIL_DEFAULT_MAX_BYTES
+
+
+def _format_upload_compression_meta(
+    restore_opts: RestoreOptions,
+    client: GmailClient,
+) -> str:
+    mode_str = restore_opts.upload_compression.value
+    stats = getattr(client, "upload_wire_stats", None)
+    if isinstance(stats, tuple):
+        typed_stats = cast(tuple[object, ...], stats)
+        if len(typed_stats) == 3:
+            comp_count, uncomp_bytes, wire_bytes = typed_stats
+            if (
+                isinstance(comp_count, int)
+                and isinstance(uncomp_bytes, int)
+                and isinstance(wire_bytes, int)
+                and comp_count > 0
+                and uncomp_bytes > wire_bytes
+            ):
+                saved = uncomp_bytes - wire_bytes
+                return f"{mode_str} ({comp_count:,} compressed, saved {format_bytes(saved)})"
+    return mode_str
+
+
 def _write_restore_html_report(
     *,
     action: str,
@@ -436,12 +496,15 @@ def _write_restore_html_report(
     skipped_errors: int,
     labels_created: int,
     bytes_restored: int,
+    max_bytes: int,
+    compression_meta: str,
     failures: Sequence[MessageFailure],
     migrated: bool = False,
     snapshot_path: Path | None = None,
 ) -> Path | None:
     finished_at = dt.datetime.now(dt.UTC).astimezone()
     total_failures = skipped_errors + skipped_missing_files
+    inflight_cap = _resolve_restore_inflight_bytes(restore_opts.memory_limit_mb)
     stats = [
         ReportStat("Messages Examined", f"{total_examined:,}"),
         ReportStat("Newly Restored", f"{restored:,}", tone="ok" if restored else "neutral"),
@@ -458,12 +521,16 @@ def _write_restore_html_report(
         stats.append(ReportStat("Missing .eml Files", f"{skipped_missing_files:,}", tone="error"))
 
     meta: list[tuple[str, str]] = [
+        ("Max Message Size Limit", f"{format_bytes(max_bytes)} ({max_bytes:,} bytes)"),
+        ("Import Mode", restore_opts.import_mode.value),
+        ("Upload Compression", compression_meta),
+        ("Max Concurrent Streams", str(restore_opts.max_streams)),
+        ("In-Flight Memory Cap", format_bytes(inflight_cap)),
         ("Read-Only Source", "Yes" if restore_opts.read_only else "No"),
         ("Resume Enabled", "No (--no-resume)" if restore_opts.no_resume else "Yes"),
         ("Header Cleanup", "Yes (--cleanup)" if restore_opts.cleanup else "No"),
         ("Vault Mode (deleted=True)", "Yes" if restore_opts.vault else "No"),
         ("Strip Labels", "Yes" if restore_opts.strip_labels else "No"),
-        ("Max Concurrent Streams", str(restore_opts.max_streams)),
     ]
     if restore_opts.label_prefix:
         meta.append(("Label Prefix", restore_opts.label_prefix))
@@ -569,12 +636,16 @@ def run_restore(
         total_db = repo.count_messages()
         label_cache = _TargetLabelCache(client)
         effective_h2 = bool(opts.enable_http2 and getattr(client, "enable_http2", True))
+        inflight_bytes = _resolve_restore_inflight_bytes(restore_opts.memory_limit_mb)
         uploader = _RestoreUploader(
             client,
             resume_store,
             max_streams=restore_opts.max_streams,
             enable_http2=effective_h2,
             quiet=opts.quiet,
+            max_inflight_bytes=inflight_bytes,
+            import_mode=restore_opts.import_mode,
+            upload_compression=restore_opts.upload_compression,
             on_progress=lambda done: prog.update(f"restored {done} of {total_db} messages"),
         )
 
@@ -659,6 +730,8 @@ def run_restore(
         skipped_errors=uploader.skipped_errors,
         labels_created=label_cache.created_count,
         bytes_restored=uploader.bytes_restored,
+        max_bytes=_resolve_client_max_bytes(client),
+        compression_meta=_format_upload_compression_meta(restore_opts, client),
         failures=all_failures,
         migrated=migrated,
         snapshot_path=snapshot_path,
@@ -743,6 +816,7 @@ def run_restore_mbox(
         completed = resume_store.completed_keys()
         label_cache = _TargetLabelCache(client)
         effective_h2 = bool(opts.enable_http2 and getattr(client, "enable_http2", True))
+        inflight_bytes = _resolve_restore_inflight_bytes(restore_opts.memory_limit_mb)
         active_file_label = [""]
         active_pct = [0]
         uploader = _RestoreUploader(
@@ -751,6 +825,9 @@ def run_restore_mbox(
             max_streams=restore_opts.max_streams,
             enable_http2=effective_h2,
             quiet=opts.quiet,
+            max_inflight_bytes=inflight_bytes,
+            import_mode=restore_opts.import_mode,
+            upload_compression=restore_opts.upload_compression,
             on_progress=lambda done: prog.update(
                 f"restored {done} message(s) from {active_file_label[0]} ({active_pct[0]}%)"
             ),
@@ -846,6 +923,8 @@ def run_restore_mbox(
         skipped_errors=uploader.skipped_errors,
         labels_created=label_cache.created_count,
         bytes_restored=uploader.bytes_restored,
+        max_bytes=_resolve_client_max_bytes(client),
+        compression_meta=_format_upload_compression_meta(restore_opts, client),
         failures=all_failures,
     )
     if report_path is not None:
@@ -868,6 +947,7 @@ def run_restore_mbox(
 
 __all__ = [
     "DEFAULT_RESTORE_CLEANUP_FROM",
+    "DEFAULT_RESTORE_MAX_INFLIGHT_BYTES",
     "DEFAULT_RESTORE_MAX_STREAMS",
     "RestoreOptions",
     "RestoreReport",

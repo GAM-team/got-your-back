@@ -891,3 +891,31 @@ class TestMaintenanceUnit:
         )
         assert res_mbox.exit_code == 7, res_mbox.output
         assert "ERROR: Skipping message" in res_mbox.output
+
+    def test_restore_compression_and_import_mode_cli_flag_validation(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        folder = tmp_path / "src-flags"
+        folder.mkdir()
+        for bad_args in (
+            ["-z", "--no-compress-uploads"],
+            ["--compress-uploads", "--upload-compression", "off"],
+            ["--no-compress-uploads", "--upload-compression", "on"],
+        ):
+            res = cli_runner.invoke(
+                cli,
+                [
+                    "restore-mbox",
+                    "-e",
+                    "u@example.com",
+                    "-f",
+                    str(folder),
+                    *bad_args,
+                    "--no-update-check",
+                ],
+            )
+            assert res.exit_code == 3, res.output
+            assert "Cannot combine" in res.output

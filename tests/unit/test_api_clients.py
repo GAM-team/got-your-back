@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import base64
+import gzip
+import json
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock
 
+import googleapiclient
+import googleapiclient.discovery
 import googleapiclient.http
 import pytest
 
@@ -15,11 +20,15 @@ from gyb.api.cloud_setup import (
 )
 from gyb.api.drive import DriveQuotaClient
 from gyb.api.gmail import (
+    GMAIL_DEFAULT_MAX_BYTES,
     GMAIL_JSON_IMPORT_THRESHOLD_BYTES,
     GMAIL_MAX_MESSAGE_BYTES,
+    GMAIL_MULTIPART_IMPORT_THRESHOLD_BYTES,
     GMAIL_RESUMABLE_CHUNK_BYTES,
     GmailClient,
     GmailImportSpec,
+    build_multipart_related,
+    resolve_import_tier,
 )
 from gyb.api.groups import (
     GROUPS_DEFAULT_MAX_BYTES,
@@ -27,7 +36,7 @@ from gyb.api.groups import (
     parse_discovery_size,
 )
 from gyb.api.rate_limit import AdaptiveRateLimiter
-from gyb.config.constants import LabelType
+from gyb.config.constants import ImportMode, LabelType, UploadCompression
 from gyb.exceptions import ApiError, PayloadTooLargeError
 
 
@@ -110,24 +119,161 @@ def test_gmail_import_message_single_json_vs_resumable_and_deleted_flag() -> Non
     client.import_message_single(b"From: b@example.com\r\n\r\nbody", ["TRASH"], deleted=True)
     assert import_calls[1]["deleted"] is True
 
-    # 3. Large (>= 1 MiB) message -> resumable MediaIoBaseUpload (4 MiB chunks)
-    large_raw = b"X" * GMAIL_JSON_IMPORT_THRESHOLD_BYTES
-    client.import_message_single(large_raw, ["INBOX"], deleted=False)
+    # 3. Medium (1 MiB .. < 8 MiB) message -> direct multipart tier
+    med_raw = b"M" * GMAIL_JSON_IMPORT_THRESHOLD_BYTES
+    client.import_message_single(med_raw, ["INBOX"], deleted=False)
     call2 = import_calls[2]
+    assert "media_body" not in call2
     assert "raw" not in call2["body"]
+    assert call2["body"]["labelIds"] == ["INBOX"]
     assert "deleted" not in call2
-    media = call2["media_body"]
+
+    # 4. Large (>= 8 MiB) message -> resumable MediaIoBaseUpload (4 MiB chunks)
+    large_raw = b"X" * GMAIL_MULTIPART_IMPORT_THRESHOLD_BYTES
+    client.import_message_single(large_raw, ["INBOX"], deleted=False)
+    call3 = import_calls[3]
+    assert "raw" not in call3["body"]
+    assert "deleted" not in call3
+    media = call3["media_body"]
     assert isinstance(media, googleapiclient.http.MediaIoBaseUpload)
     assert media.mimetype() == "message/rfc822"
     assert media.resumable() is True
     assert media.chunksize() == GMAIL_RESUMABLE_CHUNK_BYTES
 
-    # 4. Oversized (> 50 MiB) raises PayloadTooLargeError before calling API
-    too_big = b"Y" * (GMAIL_MAX_MESSAGE_BYTES + 1)
+    # 5. Dynamic discovery maxSize (e.g. 1 TB or 2 KB) is respected and stated in error
+    svc._rootDesc = {
+        "resources": {
+            "users": {
+                "resources": {
+                    "messages": {
+                        "methods": {
+                            "import": {
+                                "mediaUpload": {"maxSize": "1TB"},
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert client.get_max_message_bytes() == 1024 * 1024 * 1024 * 1024
+
+    svc._rootDesc["resources"]["users"]["resources"]["messages"]["methods"]["import"][
+        "mediaUpload"
+    ]["maxSize"] = "2KB"
+    assert client.get_max_message_bytes() == 2048
+
+    too_big = b"Y" * 2049
     before_calls = len(import_calls)
-    with pytest.raises(PayloadTooLargeError):
+    with pytest.raises(PayloadTooLargeError) as exc_info:
         client.import_message_single(too_big, ["INBOX"])
     assert len(import_calls) == before_calls
+    assert exc_info.value.max_bytes == 2048
+    assert "2.00 KB" in str(exc_info.value)
+    assert "2,048 bytes" in str(exc_info.value)
+
+
+def test_gmail_multipart_8bit_compression_and_adaptive_link_selection() -> None:
+    tricky_raw = (
+        b"From: sender@example.com\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        b"Caf\xc3\xa9 \xf0\x9f\x9a\x80 \xff\x00\xfe\r\n"
+    )
+    ctype, mp_body = build_multipart_related({"labelIds": ["INBOX"]}, tricky_raw)
+    assert ctype.startswith('multipart/related; boundary="')
+    assert tricky_raw in mp_body
+    assert b"\r\nContent-Transfer-Encoding: binary\r\n\r\n" in mp_body
+
+    assert resolve_import_tier(4096, ImportMode.AUTO) == "json"
+    assert resolve_import_tier(2 * 1024 * 1024, ImportMode.AUTO) == "multipart"
+    assert resolve_import_tier(9 * 1024 * 1024, ImportMode.AUTO) == "resumable"
+    assert resolve_import_tier(4096, ImportMode.MULTIPART) == "multipart"
+    assert resolve_import_tier(9 * 1024 * 1024, ImportMode.JSON) == "json"
+    assert resolve_import_tier(4096, ImportMode.RESUMABLE) == "resumable"
+
+    doc_path = Path(googleapiclient.__file__).parent / "discovery_cache/documents/gmail.v1.json"
+    doc = json.loads(doc_path.read_text(encoding="utf-8"))
+    doc["rootUrl"] = "https://gmail.mtls.googleapis.com/"
+    doc["baseUrl"] = "https://gmail.mtls.googleapis.com/gmail/v1/"
+
+    captured_requests: list[tuple[str, str, bytes, dict[str, str]]] = []
+
+    class _FakeHttp:
+        def request(
+            self,
+            uri: str,
+            method: str = "GET",
+            body: Any = None,
+            headers: dict[str, str] | None = None,
+            redirections: int = 5,
+            connection_type: Any = None,
+        ) -> tuple[Any, bytes]:
+            _ = (redirections, connection_type)
+            raw_b = body.encode("utf-8") if isinstance(body, str) else bytes(body or b"")
+            hdrs = {k.lower(): v for k, v in (headers or {}).items()}
+            captured_requests.append((method, uri, raw_b, hdrs))
+
+            class _Resp(dict[str, str]):
+                status = 200
+
+            r = _Resp({"status": "200", "content-type": "application/json"})
+            return r, b'{"id": "ok-1"}'
+
+    discovery_mod: Any = googleapiclient.discovery
+    svc: Any = discovery_mod.build_from_document(doc, http=_FakeHttp())
+    client = GmailClient(svc, limiter=_make_limiter())
+    assert client.get_max_message_bytes() == GMAIL_DEFAULT_MAX_BYTES == GMAIL_MAX_MESSAGE_BYTES
+
+    msg_4k = tricky_raw + (b"Hello world line!\r\n" * 240)
+    client.import_message_single(msg_4k, ["INBOX"])
+    _, uri0, body0, hdrs0 = captured_requests[0]
+    assert uri0.startswith("https://gmail.mtls.googleapis.com/gmail/v1/users/me/messages/import")
+    assert hdrs0.get("content-encoding") == "gzip"
+    decoded_json = json.loads(gzip.decompress(body0).decode("utf-8"))
+    assert base64.urlsafe_b64decode(decoded_json["raw"].encode("ascii")) == msg_4k
+
+    client.import_message_single(
+        msg_4k,
+        ["INBOX", "Label_7"],
+        import_mode=ImportMode.MULTIPART,
+        upload_compression=UploadCompression.OFF,
+    )
+    _, uri1, body1, hdrs1 = captured_requests[1]
+    assert uri1.startswith(
+        "https://gmail.mtls.googleapis.com/upload/gmail/v1/users/me/messages/import"
+    )
+    assert "uploadType=multipart" in uri1
+    assert "content-encoding" not in hdrs1
+    assert msg_4k in body1
+
+    for _ in range(10):
+        client.record_upload_sample(
+            uncompressed_bytes=50 * 1024 * 1024,
+            wire_bytes=50 * 1024 * 1024,
+            elapsed_s=1.0,
+            compressed=False,
+        )
+    assert client.should_compress_upload(8192, "json", UploadCompression.AUTO) is True
+    assert client.should_compress_upload(512 * 1024, "json", UploadCompression.AUTO) is False
+    assert (
+        client.should_compress_upload(2 * 1024 * 1024, "multipart", UploadCompression.AUTO) is False
+    )
+
+    slow_client = GmailClient(svc, limiter=_make_limiter())
+    slow_client.record_upload_sample(
+        uncompressed_bytes=1024 * 1024,
+        wire_bytes=1024 * 1024,
+        elapsed_s=1.0,
+        compressed=False,
+    )
+    assert (
+        slow_client.should_compress_upload(2 * 1024 * 1024, "multipart", UploadCompression.AUTO)
+        is True
+    )
+    assert (
+        slow_client.should_compress_upload(9 * 1024 * 1024, "resumable", UploadCompression.ON)
+        is False
+    )
 
 
 def test_gmail_multistream_get_import_delete_and_labels() -> None:

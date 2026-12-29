@@ -11,6 +11,7 @@ import base64
 import copy
 import email.parser
 import email.policy
+import gzip
 import http.server
 import json
 import re
@@ -82,6 +83,10 @@ class MockLabel:
     type: str = "user"  # "system" | "user"
 
 
+def _empty_str_dict() -> dict[str, str]:
+    return {}
+
+
 @dataclass(slots=True)
 class MockRequestRecord:
     """Recorded HTTP request for test assertions."""
@@ -89,6 +94,7 @@ class MockRequestRecord:
     method: str
     path: str
     query: dict[str, list[str]]
+    headers: dict[str, str] = field(default_factory=_empty_str_dict)
 
 
 @dataclass(slots=True)
@@ -257,6 +263,7 @@ class MockGoogleServer:
         self.reject_invalid_thread_ids: bool = False
         self.valid_thread_ids: set[str] = set()
         self.strict_gmail_import_validation: bool = False
+        self.gmail_import_max_size: str | None = None
 
         self._path_faults: list[_PathFault] = []
         self._resumable_sessions: dict[str, _ResumableSession] = {}
@@ -493,11 +500,29 @@ class MockGoogleServer:
                     method=method,
                     path=path,
                     query=query,
+                    headers=dict(headers),
                 )
             )
             fault_resp = self._consume_path_fault_locked(raw_path)
             if fault_resp is not None:
                 return fault_resp
+
+        content_enc = headers.get("content-encoding", "").strip().lower()
+        if content_enc and content_enc != "identity":
+            if content_enc != "gzip":
+                return _google_error_response(
+                    415,
+                    reason="failedPrecondition",
+                    message="Unsupported Content-Encoding; only identity/gzip are supported.",
+                )
+            try:
+                body = gzip.decompress(body)
+            except (OSError, EOFError) as exc:
+                return _google_error_response(
+                    400,
+                    reason="invalidArgument",
+                    message=f"Invalid gzip request body: {exc}",
+                )
 
         return self._dispatch_route(method, path, query, headers, body)
 
@@ -607,7 +632,8 @@ class MockGoogleServer:
     def _handle_discovery(self, api_name: str, api_version: str) -> _HttpResponse:
         key = (api_name, api_version)
         with self._lock:
-            cached = self._discovery_cache.get(key)
+            max_size_override = self.gmail_import_max_size if api_name == "gmail" else None
+            cached = self._discovery_cache.get(key) if max_size_override is None else None
         if cached is not None:
             return _HttpResponse(
                 status=200,
@@ -620,9 +646,15 @@ class MockGoogleServer:
         except (KeyError, OSError) as exc:
             return _google_error_response(404, reason="notFound", message=str(exc))
 
+        if max_size_override is not None:
+            doc["resources"]["users"]["resources"]["messages"]["methods"]["import"]["mediaUpload"][
+                "maxSize"
+            ] = max_size_override
+
         encoded = json.dumps(doc).encode("utf-8")
-        with self._lock:
-            self._discovery_cache[key] = encoded
+        if max_size_override is None:
+            with self._lock:
+                self._discovery_cache[key] = encoded
         return _HttpResponse(
             status=200,
             headers={"Content-Type": "application/json; charset=utf-8"},
@@ -911,11 +943,49 @@ class MockGoogleServer:
         content_type: str,
         body: bytes,
     ) -> tuple[dict[str, Any], bytes]:
+        m_bnd = re.search(r'boundary=(?:"([^"]+)"|([^\s;]+))', content_type, re.IGNORECASE)
+        if m_bnd is not None:
+            boundary = (m_bnd.group(1) or m_bnd.group(2) or "").encode("ascii")
+            delim = b"--" + boundary
+            raw_segments = body.split(delim)
+            metadata: dict[str, Any] = {}
+            media_bytes = b""
+            for seg in raw_segments[1:]:
+                if seg.startswith(b"--"):
+                    break
+                if seg.startswith(b"\r\n"):
+                    seg = seg[2:]
+                elif seg.startswith(b"\n"):
+                    seg = seg[1:]
+                if seg.endswith(b"\r\n"):
+                    seg = seg[:-2]
+                elif seg.endswith(b"\n"):
+                    seg = seg[:-1]
+
+                sep_idx = seg.find(b"\r\n\r\n")
+                sep_len = 4
+                if sep_idx == -1:
+                    sep_idx = seg.find(b"\n\n")
+                    sep_len = 2
+                if sep_idx == -1:
+                    continue
+                part_hdr_bytes = seg[:sep_idx]
+                part_body = seg[sep_idx + sep_len :]
+                part_hdr = _HEADER_PARSER.parsebytes(part_hdr_bytes)
+                part_ct = str(part_hdr.get_content_type()).lower()
+                if part_ct == "application/json":
+                    parsed = json.loads(part_body.decode("utf-8"))
+                    if isinstance(parsed, dict):
+                        metadata = cast(dict[str, Any], parsed)
+                else:
+                    media_bytes = part_body
+            return metadata, media_bytes
+
         parser = email.parser.BytesFeedParser(policy=email.policy.compat32)
         parser.feed(f"Content-Type: {content_type}\r\n\r\n".encode())
         parser.feed(body)
         mime_msg = parser.close()
-        metadata: dict[str, Any] = {}
+        metadata = {}
         media_bytes = b""
         if mime_msg.is_multipart():
             parts = cast(list[Any], mime_msg.get_payload())

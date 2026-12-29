@@ -263,13 +263,13 @@ def generate_problem_mbox(
         ).encode()
     )
 
-    # 13: Oversized message (>50 MiB, pre-flight rejection)
-    big_chunk = (b"A" * 76 + b"\n") * 700_000
+    # 13: Oversized message (>150 MiB Gmail discovery maxSize, pre-flight rejection)
+    big_chunk = (b"A" * 79 + b"\n") * 2_000_000
     messages.append(
         (
             f"From: Video Team <video@pdl.jaylee.us>\n"
             f"To: {target_email}\n"
-            f"Subject: Problem 8 - Oversized Message (>50 MiB)\n"
+            f"Subject: Problem 8 - Oversized Message (>150 MiB)\n"
             f"Date: {now_rfc}\n"
             f"Message-ID: <prob-oversized@pdl.jaylee.us>\n\n"
         ).encode()

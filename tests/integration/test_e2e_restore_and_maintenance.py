@@ -731,3 +731,80 @@ class TestE2EProblemMboxHtmlReport:
             mbox_path=mbox_path,
             target_email=TARGET_EMAIL,
         )
+
+    def test_e2e_restore_multipart_gzip_and_dynamic_discovery_maxsize(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        mock_google_server: MockGoogleServer,
+        tmp_path: Path,
+    ) -> None:
+        _seed_mock_credentials(isolated_env, TARGET_EMAIL, mock_google_server)
+        mock_google_server.gmail_import_max_size = "4KB"
+
+        mbox_dir = tmp_path / "mp-gzip-mbox"
+        mbox_dir.mkdir()
+        small_8bit = (
+            b"From: Caf\xc3\xa9 <cafe@example.com>\r\n"
+            b"To: restore-target@pdl.jaylee.us\r\n"
+            b"Subject: Multipart Gzip 8-Bit Test\r\n"
+            b"Date: Tue, 29 Dec 2026 09:00:00 +0000\r\n"
+            b"Message-ID: <mp-gz-ok@example.com>\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n"
+            b"Content-Transfer-Encoding: 8bit\r\n\r\n"
+            + (b"Caf\xc3\xa9 \xf0\x9f\x9a\x80 compression test line!\r\n" * 50)
+        )
+        assert 1024 < len(small_8bit) < 4096
+        (mbox_dir / "01_ok.eml").write_bytes(small_8bit)
+
+        too_big_for_4k = (
+            b"From: Big <big@example.com>\r\n"
+            b"To: restore-target@pdl.jaylee.us\r\n"
+            b"Subject: Exceeds Dynamic 4KB Discovery Cap\r\n"
+            b"Date: Tue, 29 Dec 2026 09:01:00 +0000\r\n"
+            b"Message-ID: <mp-gz-big@example.com>\r\n\r\n" + (b"Z" * 5000)
+        )
+        (mbox_dir / "02_too_big.eml").write_bytes(too_big_for_4k)
+
+        report_file = tmp_path / "mp-gzip-report.html"
+        res = cli_runner.invoke(
+            cli,
+            [
+                "restore-mbox",
+                "-e",
+                TARGET_EMAIL,
+                "-f",
+                str(mbox_dir),
+                "--import-mode",
+                "multipart",
+                "-z",
+                "--memory-limit",
+                "16",
+                "--report-file",
+                str(report_file),
+                "--no-update-check",
+            ],
+        )
+        assert res.exit_code == 7, res.output
+        assert "4.00 KB" in res.output
+        assert "4,096 bytes" in res.output
+
+        # Verify the <4KB message uploaded via /upload/...?uploadType=multipart with gzip
+        # and preserved 8-bit UTF-8 bytes verbatim!
+        assert len(mock_google_server.messages) == 1
+        stored = next(iter(mock_google_server.messages.values()))
+        assert b"Caf\xc3\xa9 \xf0\x9f\x9a\x80 compression test line!" in stored.raw_bytes
+        assert stored.raw_bytes == small_8bit.replace(b"\r\n", b"\n")
+        import_reqs = [
+            r for r in mock_google_server.request_log if r.path.endswith("/messages/import")
+        ]
+        assert len(import_reqs) == 1
+        assert import_reqs[0].path.startswith("/upload/gmail/v1/")
+        assert import_reqs[0].query.get("uploadType") == ["multipart"]
+        assert import_reqs[0].headers.get("content-encoding") == "gzip"
+
+        html_text = report_file.read_text(encoding="utf-8")
+        assert "4.00 KB (4,096 bytes)" in html_text
+        assert "multipart" in html_text
+        assert "compressed, saved" in html_text
+        assert "16.00 MB" in html_text

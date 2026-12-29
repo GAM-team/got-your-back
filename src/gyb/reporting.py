@@ -41,12 +41,8 @@ class ReportOptions:
     report_location: Path | None = None
 
     def __post_init__(self) -> None:
-        if not self.enabled and (
-            self.report_file is not None or self.report_location is not None
-        ):
-            raise ConfigError(
-                "Cannot combine --no-report with --report-file or --report-location."
-            )
+        if not self.enabled and (self.report_file is not None or self.report_location is not None):
+            raise ConfigError("Cannot combine --no-report with --report-file or --report-location.")
         if self.report_file is not None and self.report_location is not None:
             raise ConfigError("Cannot combine --report-file with --report-location.")
 
@@ -241,9 +237,15 @@ def diagnose_failure(
             "'gyb backup' to retry; if the error persists, the message may be corrupted in Gmail."
         )
 
-    if category == "oversized" or status_code == 413 or "larger than" in msg_lower or (
-        "exceeds" in msg_lower and ("limit" in msg_lower or "maximum" in msg_lower)
-        and "header" not in msg_lower
+    if (
+        category == "oversized"
+        or status_code == 413
+        or "larger than" in msg_lower
+        or (
+            "exceeds" in msg_lower
+            and ("limit" in msg_lower or "maximum" in msg_lower)
+            and "header" not in msg_lower
+        )
     ):
         size_note = f" ({format_bytes(size_bytes)})" if size_bytes is not None else ""
         limit_note = f" of {format_bytes(max_bytes)}" if max_bytes is not None else ""

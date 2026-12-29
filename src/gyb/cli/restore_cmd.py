@@ -10,7 +10,8 @@ import click
 
 from gyb.api.concurrency import MAX_CONCURRENT_STREAMS
 from gyb.cli.common import common_options, get_global_options, report_options
-from gyb.exceptions import PartialFailureError
+from gyb.config.constants import ImportMode, UploadCompression
+from gyb.exceptions import ConfigError, PartialFailureError
 from gyb.reporting import resolve_report_options
 
 DEFAULT_RESTORE_CLEANUP_FROM = "GYB Restore <gyb-restore@gyb-restore.local>"
@@ -118,6 +119,50 @@ _SHARED_RESTORE_DECORATORS: tuple[_OptionDecorator, ...] = (
         help="Maximum concurrent HTTP/2 import streams (1-1000; sequential 1 under --no-http2).",
     ),
     click.option(
+        "--memory-limit",
+        "memory_limit_mb",
+        type=click.IntRange(min=0),
+        default=0,
+        show_default=True,
+        help="Memory cap in MB for in-flight restore message streams (0 = 32 MiB default cap).",
+    ),
+    click.option(
+        "--import-mode",
+        "import_mode",
+        type=click.Choice([m.value for m in ImportMode], case_sensitive=False),
+        default=ImportMode.AUTO.value,
+        show_default=True,
+        help=(
+            "Import wire protocol: auto (<1 MiB JSON, 1-8 MiB binary multipart, "
+            ">=8 MiB resumable), json, multipart, or resumable."
+        ),
+    ),
+    click.option(
+        "--upload-compression",
+        "upload_compression",
+        type=click.Choice([c.value for c in UploadCompression], case_sensitive=False),
+        default=None,
+        help=(
+            "Request body gzip compression: auto (default; adapts to message size and "
+            "observed link speed), on, or off."
+        ),
+    ),
+    click.option(
+        "-z",
+        "--compress-uploads",
+        "compress_uploads",
+        is_flag=True,
+        default=False,
+        help="Shorthand for --upload-compression on (always gzip non-resumable uploads).",
+    ),
+    click.option(
+        "--no-compress-uploads",
+        "no_compress_uploads",
+        is_flag=True,
+        default=False,
+        help="Shorthand for --upload-compression off (disable upload gzip compression).",
+    ),
+    click.option(
         "--read-only",
         "read_only",
         is_flag=True,
@@ -125,6 +170,30 @@ _SHARED_RESTORE_DECORATORS: tuple[_OptionDecorator, ...] = (
         help="Read backup folder without writing to it (stores resume state under config dir).",
     ),
 )
+
+
+def _resolve_upload_compression_flags(
+    upload_compression: str | None,
+    *,
+    compress_uploads: bool,
+    no_compress_uploads: bool,
+) -> UploadCompression:
+    if compress_uploads and no_compress_uploads:
+        raise ConfigError("Cannot combine --compress-uploads with --no-compress-uploads.")
+    explicit = UploadCompression(upload_compression.lower()) if upload_compression else None
+    if compress_uploads:
+        if explicit is not None and explicit != UploadCompression.ON:
+            raise ConfigError(
+                f"Cannot combine --compress-uploads with --upload-compression {explicit.value}."
+            )
+        return UploadCompression.ON
+    if no_compress_uploads:
+        if explicit is not None and explicit != UploadCompression.OFF:
+            raise ConfigError(
+                f"Cannot combine --no-compress-uploads with --upload-compression {explicit.value}."
+            )
+        return UploadCompression.OFF
+    return explicit if explicit is not None else UploadCompression.AUTO
 
 
 def _restore_options(func: F) -> F:
@@ -153,6 +222,11 @@ def restore_command(
     extra_reserved_labels: tuple[str, ...],
     extra_system_labels: tuple[str, ...],
     max_streams: int,
+    memory_limit_mb: int,
+    import_mode: str,
+    upload_compression: str | None,
+    compress_uploads: bool,
+    no_compress_uploads: bool,
     read_only: bool,
     report_file: Path | None,
     report_location: Path | None,
@@ -162,6 +236,11 @@ def restore_command(
     from gyb.actions.restore import RestoreOptions, run_restore
 
     opts = get_global_options(ctx)
+    comp_mode = _resolve_upload_compression_flags(
+        upload_compression,
+        compress_uploads=compress_uploads,
+        no_compress_uploads=no_compress_uploads,
+    )
     rep_opts = resolve_report_options(
         report_file=report_file,
         report_location=report_location,
@@ -182,6 +261,9 @@ def restore_command(
             extra_reserved_labels=extra_reserved_labels,
             extra_system_labels=extra_system_labels,
             max_streams=max_streams,
+            memory_limit_mb=memory_limit_mb,
+            import_mode=ImportMode(import_mode.lower()),
+            upload_compression=comp_mode,
             read_only=read_only,
             report=rep_opts,
         ),
@@ -215,6 +297,11 @@ def restore_mbox_command(
     extra_reserved_labels: tuple[str, ...],
     extra_system_labels: tuple[str, ...],
     max_streams: int,
+    memory_limit_mb: int,
+    import_mode: str,
+    upload_compression: str | None,
+    compress_uploads: bool,
+    no_compress_uploads: bool,
     read_only: bool,
     report_file: Path | None,
     report_location: Path | None,
@@ -224,6 +311,11 @@ def restore_mbox_command(
     from gyb.actions.restore import RestoreOptions, run_restore_mbox
 
     opts = get_global_options(ctx)
+    comp_mode = _resolve_upload_compression_flags(
+        upload_compression,
+        compress_uploads=compress_uploads,
+        no_compress_uploads=no_compress_uploads,
+    )
     rep_opts = resolve_report_options(
         report_file=report_file,
         report_location=report_location,
@@ -244,6 +336,9 @@ def restore_mbox_command(
             extra_reserved_labels=extra_reserved_labels,
             extra_system_labels=extra_system_labels,
             max_streams=max_streams,
+            memory_limit_mb=memory_limit_mb,
+            import_mode=ImportMode(import_mode.lower()),
+            upload_compression=comp_mode,
             read_only=read_only,
             report=rep_opts,
         ),
