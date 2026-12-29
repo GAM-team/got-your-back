@@ -503,9 +503,6 @@ jobs:
           fi
           echo "GYB_ITEST_LEGACY_CREDS_DIR=${NATIVE_CREDS_DIR}" >> "${GITHUB_ENV}"
           echo "GYB_ITEST_RAW_CREDS_DIR=${CREDS_DIR}" >> "${GITHUB_ENV}"
-          if [[ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" && -f "${CREDS_DIR}/oauth2service.json" ]]; then
-            echo "GOOGLE_APPLICATION_CREDENTIALS=${NATIVE_CREDS_DIR}/oauth2service.json" >> "${GITHUB_ENV}"
-          fi
 
       - name: Run live Google Workspace integration suite against compiled binary
         if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository_owner == 'GAM-team'

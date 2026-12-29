@@ -12,7 +12,6 @@ PORTABLE_CONFIG_MARKERS: tuple[str, ...] = (
     "client_secrets.json",
     "config.toml",
     "noupdatecheck.txt",
-    "oauth2service.json",
     "nobrowser.txt",
     "extra-args.txt",
 )

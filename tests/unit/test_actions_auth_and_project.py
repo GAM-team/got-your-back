@@ -56,7 +56,6 @@ from gyb.exceptions import (
     AuthError,
     ConfigError,
     DelegationCheckFailedError,
-    LegacyServiceAccountFileError,
     MissingClientSecretsError,
     TokenRefreshError,
     TransportError,
@@ -341,14 +340,12 @@ class TestCheckServiceAccountAndStatus:
             overwrite=True,
         )
 
-    def test_check_service_account_detects_legacy_oauth2service_json(
+    def test_check_service_account_requires_adc_and_ignores_oauth2service_json(
         self,
         isolated_env: Path,
-        tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        legacy_file = isolated_env / "oauth2service.json"
-        legacy_file.write_text(
+        (isolated_env / "oauth2service.json").write_text(
             json.dumps({"client_email": "old-sa@proj.iam.gserviceaccount.com"}),
             encoding="utf-8",
         )
@@ -360,17 +357,15 @@ class TestCheckServiceAccountAndStatus:
         monkeypatch.setattr(google.auth, "default", raise_no_adc)
 
         opts = GlobalOptions(email="user@example.com", config_dir=isolated_env)
-        with pytest.raises(LegacyServiceAccountFileError) as exc_info:
-            run_check_service_account(opts, http=MagicMock(), cwd=tmp_path)
+        with pytest.raises(AuthError) as exc_info:
+            run_check_service_account(opts, http=MagicMock())
 
-        assert exc_info.value.exit_code == 6
-        assert "GOOGLE_APPLICATION_CREDENTIALS" in str(exc_info.value)
-        assert "old-sa@proj.iam.gserviceaccount.com" in str(exc_info.value)
+        assert exc_info.value.exit_code == 9
+        assert "gcloud auth application-default login" in str(exc_info.value)
 
-    def test_auth_status_reports_tokens_adc_and_legacy_files(
+    def test_auth_status_reports_tokens_adc_and_legacy_cfg_files(
         self,
         isolated_env: Path,
-        tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         write_client_secrets_file(
@@ -389,10 +384,6 @@ class TestCheckServiceAccountAndStatus:
         )
         save_token(isolated_env, "alice@example.com", _make_fake_creds())
         (isolated_env / "legacy@example.com.cfg").write_text("{}", encoding="utf-8")
-        (isolated_env / "oauth2service.json").write_text(
-            json.dumps({"client_email": "old@proj.iam.gserviceaccount.com"}),
-            encoding="utf-8",
-        )
 
         def raise_no_adc(**kw: Any) -> Any:
             err_cls: Any = google.auth.exceptions.DefaultCredentialsError
@@ -402,7 +393,7 @@ class TestCheckServiceAccountAndStatus:
 
         lines: list[str] = []
         opts = GlobalOptions(email="alice@example.com", config_dir=isolated_env)
-        report = run_auth_status(opts, cwd=tmp_path, exe_dir=None, output_fn=lines.append)
+        report = run_auth_status(opts, output_fn=lines.append)
 
         assert report.client_secrets_present is True
         assert report.token_present is True
@@ -411,7 +402,6 @@ class TestCheckServiceAccountAndStatus:
             report.service_account_email == "gyb-sa@gyb-project-abc-def-ghi.iam.gserviceaccount.com"
         )
         assert len(report.legacy_cfg_files) == 1
-        assert report.legacy_sa_path is not None
 
         output = "\n".join(lines)
         assert f"Config Directory: {isolated_env}" in output
@@ -419,7 +409,6 @@ class TestCheckServiceAccountAndStatus:
         assert "3LO Token (alice@example.com): present" in output
         assert "Active ADC Credential Type: unconfigured" in output
         assert "legacy@example.com.cfg" in output
-        assert "GOOGLE_APPLICATION_CREDENTIALS" in output
 
 
 class TestProjectCreateAndDelete:
@@ -847,8 +836,6 @@ class TestProjectCreateAndDelete:
         lines: list[str] = []
         run_auth_status(
             GlobalOptions(config_dir=isolated_env),
-            cwd=isolated_env,
-            exe_dir=isolated_env,
             output_fn=lines.append,
         )
         text = "\n".join(lines)

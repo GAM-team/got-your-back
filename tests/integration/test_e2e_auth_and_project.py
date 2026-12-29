@@ -142,14 +142,14 @@ class TestE2ECheckServiceAccountAndAuth:
         assert "clientScopeToAdd=" in res_fresh.output
         assert "overwriteClientId" not in res_fresh.output
 
-    def test_e2e_auth_status_and_legacy_oauth2service_migration_advisor(
+    def test_e2e_auth_status_and_unconfigured_adc_error(
         self,
         cli_runner: CliRunner,
         isolated_env: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        legacy_sa = isolated_env / "oauth2service.json"
-        legacy_sa.write_text(
+        # Even if an old oauth2service.json sits in config_dir, GYB 2 honors ADC only
+        (isolated_env / "oauth2service.json").write_text(
             json.dumps({"client_email": "legacy-sa@old-proj.iam.gserviceaccount.com"}),
             encoding="utf-8",
         )
@@ -160,23 +160,20 @@ class TestE2ECheckServiceAccountAndAuth:
 
         monkeypatch.setattr(google.auth, "default", no_adc)
 
-        # 1. gyb auth status displays unconfigured ADC + copy-pasteable migration instructions
+        # 1. gyb auth status displays unconfigured ADC
         status_res = cli_runner.invoke(
             cli,
             ["auth", "status", "-e", TARGET_EMAIL, "--no-update-check"],
         )
         assert status_res.exit_code == 0, status_res.output
         assert "Active ADC Credential Type: unconfigured" in status_res.output
-        assert "GOOGLE_APPLICATION_CREDENTIALS" in status_res.output
-        assert "legacy-sa@old-proj.iam.gserviceaccount.com" in status_res.output
 
-        # 2. gyb check-service-account raises LegacyServiceAccountFileError (exit 6) with guidance
+        # 2. gyb check-service-account raises AuthError (exit 9) with ADC setup guidance
         check_res = cli_runner.invoke(
             cli,
             ["check-service-account", "-e", TARGET_EMAIL, "--no-update-check"],
         )
-        assert check_res.exit_code == 6, check_res.output
-        assert "GOOGLE_APPLICATION_CREDENTIALS" in check_res.output
+        assert check_res.exit_code == 9, check_res.output
         assert (
             "gcloud auth application-default login --impersonate-service-account="
             in check_res.output

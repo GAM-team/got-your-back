@@ -42,9 +42,9 @@ gyb auth login --email you@gmail.com --force
 
 Or remove the old token first with `gyb auth revoke --email you@gmail.com`.
 
-### Legacy `oauth2service.json` Detected (Exit Code `6`)
+### No Application Default Credentials (ADC) Found (Exit Code `9`)
 
-GYB 2 no longer auto-loads `oauth2service.json` from the config directory. Either switch to keyless `gcloud` impersonation (recommended) or export `GOOGLE_APPLICATION_CREDENTIALS=/path/to/oauth2service.json`. See [Migrating from GYB 1.x](migrating.md#3-workspace-service-accounts-oauth2servicejson).
+GYB 2 only uses Google Application Default Credentials (ADC) for `--service-account` and does not look for `oauth2service.json`. Switch to keyless `gcloud` impersonation (recommended) or export `GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json`. See [Migrating from GYB 1.x](migrating.md#3-workspace-service-accounts-oauth2servicejson).
 
 ### Read-Only Scope Conflict (`https://mail.google.com/` Still Active)
 

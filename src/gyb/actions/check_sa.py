@@ -21,8 +21,6 @@ from gyb.api.transport import GybHttp, build_google_service
 from gyb.auth.adc import (
     ADC_IAM_SCOPES,
     create_delegated_credentials,
-    detect_legacy_service_account_file,
-    format_legacy_migration_message,
     load_adc_source_credentials,
     resolve_service_account_email,
 )
@@ -52,7 +50,6 @@ from gyb.exceptions import (
     ApiError,
     AuthError,
     DelegationCheckFailedError,
-    LegacyServiceAccountFileError,
     TokenRefreshError,
 )
 
@@ -126,8 +123,6 @@ class AuthStatusReport:
     project_id: str | None
     service_account_client_id: str | None
     legacy_cfg_files: tuple[Path, ...]
-    legacy_sa_path: Path | None
-    legacy_sa_email: str | None
 
 
 def build_dwd_admin_url(
@@ -370,8 +365,6 @@ def run_check_service_account(
     oauth2_service: Any | None = None,
     iam_service: Any | None = None,
     limiter: AdaptiveRateLimiter | None = None,
-    cwd: Path | None = None,
-    exe_dir: Path | None = None,
     output_fn: Callable[[str], None] = click.echo,
 ) -> CheckServiceAccountReport:
     """Verify Workspace Domain-Wide Delegation for ``--email`` across required scopes."""
@@ -390,12 +383,6 @@ def run_check_service_account(
             auth_request=auth_request,
         )
     except google.auth.exceptions.DefaultCredentialsError as exc:
-        legacy = detect_legacy_service_account_file(opts.config_dir, cwd=cwd, exe_dir=exe_dir)
-        if legacy is not None:
-            legacy_path, client_email = legacy
-            raise LegacyServiceAccountFileError(
-                format_legacy_migration_message(legacy_path, client_email)
-            ) from exc
         project_cfg = load_project_config(opts.config_dir)
         sa_hint = opts.service_account_email or project_cfg.service_account_email or "<sa@...>"
         msg_lines = [
@@ -422,12 +409,6 @@ def run_check_service_account(
         auth_request=auth_request,
     )
     if not isinstance(source_creds, service_account.Credentials) and sa_email is None:
-        legacy = detect_legacy_service_account_file(opts.config_dir, cwd=cwd, exe_dir=exe_dir)
-        if legacy is not None:
-            legacy_path, client_email = legacy
-            raise LegacyServiceAccountFileError(
-                format_legacy_migration_message(legacy_path, client_email)
-            )
         raise AuthError(
             "Application Default Credentials do not include a service account email. "
             "Specify --service-account-email <sa@project.iam.gserviceaccount.com> "
@@ -572,8 +553,6 @@ def _classify_adc_credentials(source_creds: Any) -> str:
 def run_auth_status(
     opts: GlobalOptions,
     *,
-    cwd: Path | None = None,
-    exe_dir: Path | None = None,
     output_fn: Callable[[str], None] = click.echo,
 ) -> AuthStatusReport:
     """Report resolved config dir, 3LO token state, active ADC type, and legacy file status."""
@@ -642,10 +621,6 @@ def run_auth_status(
         if specific_legacy is not None and specific_legacy not in legacy_cfgs:
             legacy_cfgs.append(specific_legacy)
 
-    legacy_sa = detect_legacy_service_account_file(config_dir, cwd=cwd, exe_dir=exe_dir)
-    legacy_sa_path = legacy_sa[0] if legacy_sa is not None else None
-    legacy_sa_email = legacy_sa[1] if legacy_sa is not None else None
-
     output_fn(f"Config Directory: {config_dir}")
     active_project_id = project_cfg.project_id or secrets_project_id
     if active_project_id:
@@ -690,9 +665,6 @@ def run_auth_status(
     if legacy_cfgs:
         names = ", ".join(p.name for p in legacy_cfgs)
         output_fn(f"Legacy 1.9x .cfg token files detected: {names}")
-    if legacy_sa_path is not None:
-        output_fn("\nWARNING: Unmigrated legacy oauth2service.json detected!")
-        output_fn(format_legacy_migration_message(legacy_sa_path, legacy_sa_email))
 
     return AuthStatusReport(
         config_dir=config_dir,
@@ -709,8 +681,6 @@ def run_auth_status(
         project_id=project_cfg.project_id,
         service_account_client_id=project_cfg.service_account_client_id,
         legacy_cfg_files=tuple(legacy_cfgs),
-        legacy_sa_path=legacy_sa_path,
-        legacy_sa_email=legacy_sa_email,
     )
 
 

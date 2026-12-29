@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from gyb.auth.adc import (
     ADC_IAM_SCOPES,
-    LEGACY_SA_FILENAME,
-    detect_legacy_service_account_file,
-    format_legacy_migration_message,
     get_adc_credentials,
 )
 from gyb.auth.oauth import (
@@ -70,7 +67,6 @@ __all__ = [
     "DWD_CHECK_SCOPES",
     "GOOGLE_AUTH_URI",
     "GOOGLE_REVOKE_URI",
-    "LEGACY_SA_FILENAME",
     "LOOPBACK_FALLBACK_PORTS",
     "LOOPBACK_HOST",
     "MTLS_OAUTH_TOKEN_URI",
@@ -92,10 +88,8 @@ __all__ = [
     "ClientSecrets",
     "build_authorization_url",
     "delete_token",
-    "detect_legacy_service_account_file",
     "exchange_code_for_tokens",
     "expand_granted_scopes",
-    "format_legacy_migration_message",
     "generate_pkce_pair",
     "get_adc_credentials",
     "get_oauth_credentials",

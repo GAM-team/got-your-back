@@ -13,8 +13,8 @@ Environment variables:
 - ``GYB_ITEST_ADC_MODE``: ``"wif"`` (enforces ``external_account`` assertion on
   ``GOOGLE_APPLICATION_CREDENTIALS``) or ``"adc"``.
 - ``GYB_ITEST_LEGACY_CREDS_DIR``: optional directory containing decrypted legacy
-  ``creds.tar.gpg`` files (``client_secrets.json``, ``<user>.cfg``, ``oauth2service.json``)
-  for GHA-only Track B compatibility tests.
+  ``creds.tar.gpg`` files (``client_secrets.json``, ``<user>.cfg``)
+  for GHA-only Track B 3LO compatibility tests.
 """
 
 from __future__ import annotations
@@ -486,25 +486,3 @@ class TestLiveTrackBLegacyCredsCompatibility:
             ],
             env_overrides=env_3lo,
         )
-
-    def test_track_b_legacy_oauth2service_json_via_google_application_credentials(
-        self,
-        tmp_path: Path,
-    ) -> None:
-        creds_dir = _legacy_creds_dir()
-        if creds_dir is None:
-            pytest.skip("GYB_ITEST_LEGACY_CREDS_DIR not set (Track B runs only when decrypted)")
-
-        sa_json = creds_dir / "oauth2service.json"
-        if not sa_json.is_file():
-            pytest.skip(f"Missing oauth2service.json in {creds_dir}")
-
-        user_email = _resolve_gmail_user()
-        isolated_cfg = tmp_path / "adc-file-config"
-        isolated_cfg.mkdir()
-
-        count_res = _run_gyb(
-            ["count", "-e", user_email, "-s", "--config-dir", str(isolated_cfg)],
-            env_overrides={"GOOGLE_APPLICATION_CREDENTIALS": str(sa_json)},
-        )
-        _parse_count_output(count_res.stdout, user_email)

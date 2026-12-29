@@ -294,7 +294,7 @@ Delete matching GYB Google Cloud projects via Cloud Resource Manager.
 
 1. `--config-dir` / `--config-folder`
 2. `GYB_CONFIG_DIR`
-3. **Portable pre-built binary directory:** If running a compiled GYB binary and its directory already contains `client_secrets.json`, `config.toml`, `noupdatecheck.txt`, `oauth2service.json`, `nobrowser.txt`, `extra-args.txt`, or `*.cfg`, GYB uses that directory.
+3. **Portable pre-built binary directory:** If running a compiled GYB binary and its directory already contains `client_secrets.json`, `config.toml`, `noupdatecheck.txt`, `nobrowser.txt`, `extra-args.txt`, or `*.cfg`, GYB uses that directory.
 4. **OS-native default:** `~/.config/gyb` (macOS/Linux) or `%APPDATA%\gyb` (Windows).
 
 ### Files Inside the Config Directory
@@ -321,7 +321,6 @@ Delete matching GYB Google Cloud projects via Cloud Resource Manager.
 | `3` | Configuration error, legacy 1.x CLI syntax, missing folder, or failed `check-service-account` DwD verification |
 | `4` | Network/TLS transport error, unsupported/corrupt backup database schema, or `Ctrl-C` interruption |
 | `5` | Account mismatch (backup folder belongs to a different email), existing `client_secrets.json` guard, or invalid revoke mode |
-| `6` | Legacy `oauth2service.json` detected without Application Default Credentials configured |
 | `7` | Partial failure (one or more messages failed/skipped permanently, or `reindex --verify-hashes` detected hash mismatches) |
 | `8` | Local storage, SQLite, or filesystem error |
 | `9` | Authentication error (missing ADC, read-only vs. read/write DwD scope conflict, or unauthorized OAuth token) |

@@ -171,7 +171,6 @@ def test_live_workspace_suite_skips_cleanly_without_env_flag() -> None:
         "--fast-incremental",
         "--verify-hashes",
         "GYB_ITEST_LEGACY_CREDS_DIR",
-        "GOOGLE_APPLICATION_CREDENTIALS",
     ):
         assert required in content, f"Missing '{required}' in test_live_workspace.py"
 

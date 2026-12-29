@@ -239,8 +239,6 @@ class TestCheckSaAndAdcEdgeCases:
         with pytest.raises(AuthError) as exc_info:
             run_check_service_account(
                 GlobalOptions(email="u@example.com", config_dir=isolated_env),
-                cwd=tmp_path,
-                exe_dir=tmp_path,
             )
         err_msg = str(exc_info.value)
         assert "impersonate-service-account=gyb-sa@my-proj.iam.gserviceaccount.com" in err_msg
@@ -348,8 +346,6 @@ class TestCheckSaAndAdcEdgeCases:
         status_lines: list[str] = []
         run_auth_status(
             GlobalOptions(email="u@example.com", config_dir=isolated_env),
-            cwd=tmp_path,
-            exe_dir=tmp_path,
             output_fn=status_lines.append,
         )
         assert any("differs from client_secrets.json project" in line for line in status_lines)

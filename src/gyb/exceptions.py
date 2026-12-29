@@ -32,12 +32,6 @@ class MissingClientSecretsError(AuthError):
     exit_code: int = 14
 
 
-class LegacyServiceAccountFileError(AuthError):
-    """Legacy oauth2service.json detected instead of ADC credentials."""
-
-    exit_code: int = 6
-
-
 class TokenRefreshError(AuthError):
     """Stored OAuth token could not be refreshed."""
 
@@ -128,7 +122,6 @@ __all__ = [
     "ConfigError",
     "DelegationCheckFailedError",
     "GybError",
-    "LegacyServiceAccountFileError",
     "MissingClientSecretsError",
     "PartialFailureError",
     "PayloadTooLargeError",

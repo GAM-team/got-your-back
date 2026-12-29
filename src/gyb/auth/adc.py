@@ -1,4 +1,4 @@
-"""Keyless ADC + IAM signJwt Domain-Wide Delegation and legacy oauth2service.json advisor."""
+"""Keyless Application Default Credentials (ADC) + IAM signJwt Domain-Wide Delegation."""
 
 from __future__ import annotations
 
@@ -18,81 +18,14 @@ from google.oauth2 import service_account
 from gyb.api.transport import GybHttp, create_http, is_mtls_enabled
 from gyb.auth.scopes import SCOPE_CLOUD_PLATFORM, SCOPE_IAM
 from gyb.auth.store import DEFAULT_OAUTH_TOKEN_URI, MTLS_OAUTH_TOKEN_URI
-from gyb.config.paths import get_executable_dir
 from gyb.config.settings import load_project_config
 from gyb.exceptions import (
     AuthError,
-    LegacyServiceAccountFileError,
     TokenRefreshError,
     TransportError,
 )
 
-LEGACY_SA_FILENAME = "oauth2service.json"
 ADC_IAM_SCOPES: tuple[str, ...] = (SCOPE_CLOUD_PLATFORM, SCOPE_IAM)
-
-
-def detect_legacy_service_account_file(
-    config_dir: Path,
-    *,
-    cwd: Path | None = None,
-    exe_dir: Path | None = None,
-) -> tuple[Path, str | None] | None:
-    """Search for a legacy GYB 1.9x ``oauth2service.json`` file and extract ``client_email``."""
-    search_dirs: list[Path] = [config_dir]
-    effective_cwd = cwd if cwd is not None else Path.cwd()
-    if effective_cwd not in search_dirs:
-        search_dirs.append(effective_cwd)
-    effective_exe = exe_dir if exe_dir is not None else get_executable_dir()
-    if effective_exe is not None and effective_exe not in search_dirs:
-        search_dirs.append(effective_exe)
-
-    for directory in search_dirs:
-        candidate = directory / LEGACY_SA_FILENAME
-        if not candidate.is_file():
-            continue
-        client_email: str | None = None
-        try:
-            raw = json.loads(candidate.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                val = cast(dict[str, Any], raw).get("client_email")
-                if isinstance(val, str) and val.strip():
-                    client_email = val.strip()
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            client_email = None
-        return (candidate.resolve(), client_email)
-
-    return None
-
-
-def format_legacy_migration_message(
-    legacy_path: Path,
-    client_email: str | None,
-    *,
-    is_windows: bool | None = None,
-) -> str:
-    """Build copy-pasteable OS-aware migration instructions away from ``oauth2service.json``."""
-    windows = (os.name == "nt") if is_windows is None else is_windows
-    sa_placeholder = (
-        client_email if client_email else "<service-account@project.iam.gserviceaccount.com>"
-    )
-    abs_path = str(legacy_path)
-
-    if windows:
-        env_cmd = f'$env:GOOGLE_APPLICATION_CREDENTIALS="{abs_path}"'
-    else:
-        env_cmd = f'export GOOGLE_APPLICATION_CREDENTIALS="{abs_path}"'
-
-    impersonate_cmd = (
-        f"gcloud auth application-default login --impersonate-service-account={sa_placeholder}"
-    )
-    return (
-        f"GYB 2.0 no longer loads '{LEGACY_SA_FILENAME}' automatically (found at {abs_path}).\n"
-        "Migrate to Google Application Default Credentials (ADC) using one of these options:\n\n"
-        "  1. Keyless ADC impersonation (recommended — no static JSON key needed):\n"
-        f"     {impersonate_cmd}\n\n"
-        "  2. Direct ADC file migration (temporary compatibility with your existing key file):\n"
-        f"     {env_cmd}\n"
-    )
 
 
 def refresh_adc_credentials(credentials: Any, auth_request: Any) -> None:
@@ -276,8 +209,6 @@ def get_adc_credentials(
     config_dir: Path,
     service_account_email: str | None = None,
     http: GybHttp | None = None,
-    cwd: Path | None = None,
-    exe_dir: Path | None = None,
 ) -> service_account.Credentials:
     """Resolve Domain-Wide Delegation credentials via ADC (native SA or keyless IAM signJwt)."""
     http_obj = http if http is not None else create_http()
@@ -289,12 +220,6 @@ def get_adc_credentials(
             auth_request=auth_request,
         )
     except google.auth.exceptions.DefaultCredentialsError as exc:
-        legacy = detect_legacy_service_account_file(config_dir, cwd=cwd, exe_dir=exe_dir)
-        if legacy is not None:
-            legacy_path, client_email = legacy
-            raise LegacyServiceAccountFileError(
-                format_legacy_migration_message(legacy_path, client_email)
-            ) from exc
         raise AuthError(
             "No Application Default Credentials (ADC) found. Configure ADC via "
             "'gcloud auth application-default login --impersonate-service-account=<sa@...>', "
@@ -311,13 +236,6 @@ def get_adc_credentials(
             auth_request=auth_request,
         )
     )
-    if not isinstance(source_creds, service_account.Credentials) and sa_email is None:
-        legacy = detect_legacy_service_account_file(config_dir, cwd=cwd, exe_dir=exe_dir)
-        if legacy is not None:
-            legacy_path, client_email = legacy
-            raise LegacyServiceAccountFileError(
-                format_legacy_migration_message(legacy_path, client_email)
-            )
     return create_delegated_credentials(
         source_creds,
         sa_email=sa_email,
@@ -329,10 +247,7 @@ def get_adc_credentials(
 
 __all__ = [
     "ADC_IAM_SCOPES",
-    "LEGACY_SA_FILENAME",
     "create_delegated_credentials",
-    "detect_legacy_service_account_file",
-    "format_legacy_migration_message",
     "get_adc_credentials",
     "load_adc_source_credentials",
     "refresh_adc_credentials",

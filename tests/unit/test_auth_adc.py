@@ -1,4 +1,4 @@
-"""Unit tests for Keyless ADC + IAM signJwt DwD and legacy oauth2service.json advisor."""
+"""Unit tests for Keyless ADC + IAM signJwt Domain-Wide Delegation."""
 
 from __future__ import annotations
 
@@ -15,14 +15,12 @@ from google.oauth2 import service_account
 
 from gyb.auth.adc import (
     ADC_IAM_SCOPES,
-    detect_legacy_service_account_file,
-    format_legacy_migration_message,
     get_adc_credentials,
     load_adc_source_credentials,
 )
 from gyb.auth.scopes import SCOPE_GMAIL_READONLY
 from gyb.config.settings import ProjectConfig, save_project_config
-from gyb.exceptions import AuthError, LegacyServiceAccountFileError, TokenRefreshError
+from gyb.exceptions import AuthError, TokenRefreshError
 
 
 def test_adc_case_a_native_service_account_credentials(
@@ -218,30 +216,13 @@ def test_adc_case_b_user_adc_without_sa_email_raises_actionable_error(
     assert "--service-account-email" in msg
     assert "GYB_SERVICE_ACCOUNT_EMAIL" in msg
 
-    # If an unmigrated legacy oauth2service.json is present alongside personal user ADC,
-    # surface LegacyServiceAccountFileError (exit 6) instead of generic AuthError.
-    (isolated_env / "oauth2service.json").write_text(
-        json.dumps({"client_email": "legacy-sa@old.iam.gserviceaccount.com"}),
-        encoding="utf-8",
-    )
-    with pytest.raises(
-        LegacyServiceAccountFileError, match=r"legacy-sa@old\.iam\.gserviceaccount\.com"
-    ):
-        get_adc_credentials(
-            "u@example.com",
-            [SCOPE_GMAIL_READONLY],
-            config_dir=isolated_env,
-            http=MagicMock(),
-        )
 
-
-def test_adc_case_c_detects_legacy_oauth2service_json_and_guides_migration(
+def test_adc_missing_credentials_raises_auth_error_even_if_oauth2service_present(
     isolated_env: Path,
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    legacy_file = isolated_env / "oauth2service.json"
-    legacy_file.write_text(
+    # GYB 2 honors ADC only and ignores any oauth2service.json sitting in config_dir
+    (isolated_env / "oauth2service.json").write_text(
         json.dumps({"client_email": "legacy-sa@my-proj.iam.gserviceaccount.com"}),
         encoding="utf-8",
     )
@@ -252,40 +233,15 @@ def test_adc_case_c_detects_legacy_oauth2service_json_and_guides_migration(
 
     monkeypatch.setattr(google.auth, "default", raise_no_adc)
 
-    with pytest.raises(LegacyServiceAccountFileError) as exc_info:
-        get_adc_credentials(
-            "u@example.com",
-            [SCOPE_GMAIL_READONLY],
-            config_dir=isolated_env,
-            http=MagicMock(),
-            cwd=tmp_path,
-        )
-    msg = str(exc_info.value)
-    assert "legacy-sa@my-proj.iam.gserviceaccount.com" in msg
-    assert "gcloud auth application-default login --impersonate-service-account=" in msg
-    assert "GOOGLE_APPLICATION_CREDENTIALS" in msg
-
-    # Verify Windows PowerShell formatting explicitly
-    win_msg = format_legacy_migration_message(
-        legacy_file,
-        "legacy-sa@my-proj.iam.gserviceaccount.com",
-        is_windows=True,
-    )
-    assert '$env:GOOGLE_APPLICATION_CREDENTIALS="' in win_msg
-
-    # When no oauth2service.json exists anywhere, raises plain AuthError
-    legacy_file.unlink()
-    assert detect_legacy_service_account_file(isolated_env, cwd=tmp_path, exe_dir=None) is None
     with pytest.raises(AuthError) as auth_exc:
         get_adc_credentials(
             "u@example.com",
             [SCOPE_GMAIL_READONLY],
             config_dir=isolated_env,
             http=MagicMock(),
-            cwd=tmp_path,
-            exe_dir=None,
         )
-    assert not isinstance(auth_exc.value, LegacyServiceAccountFileError)
+    assert auth_exc.value.exit_code == 9
+    assert "gcloud auth application-default login" in str(auth_exc.value)
 
 
 def test_adc_refresh_failure_raises_token_refresh_error(
