@@ -74,12 +74,12 @@ jobs:
 
       - name: Scan Gmail languages via API + IMAP XOAUTH2
         env:
-          GYB_LABELLANG_EMAIL: ${{ vars.GYB_LABELLANG_EMAIL }}
+          GYB_LABELLANG_EMAIL: ${{ secrets.GYB_LABELLANG_EMAIL || vars.GYB_LABELLANG_EMAIL }}
           GYB_LABELLANG_TOKEN_JSON: ${{ secrets.GYB_LABELLANG_TOKEN_JSON }}
           GYB_NO_UPDATE_CHECK: "1"
         run: |
           if [[ -z "${GYB_LABELLANG_EMAIL:-}" ]]; then
-            echo "ERROR: Set repository variable GYB_LABELLANG_EMAIL to the dedicated test mailbox."
+            echo "ERROR: Set secret or variable GYB_LABELLANG_EMAIL to the dedicated test mailbox."
             exit 1
           fi
 
