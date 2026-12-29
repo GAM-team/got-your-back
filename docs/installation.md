@@ -1,8 +1,8 @@
 # Installation & First-Time Setup
 
-This guide covers installing GYB 2.0, upgrading from a previous version, and completing first-time setup for either personal Gmail or Google Workspace.
+This guide covers installing GYB 2, upgrading from a previous version, and completing first-time setup for either personal Gmail or Google Workspace.
 
-> **Upgrading from GYB 1.x?** Read [Migrating from GYB 1.x](migrating.md) as well — GYB 2.0 uses subcommand syntax and modern service account authentication, while automatically upgrading your existing 1.x backup folders and login tokens.
+> **Upgrading from GYB 1.x?** Read [Migrating from GYB 1.x](migrating.md) as well — GYB 2 uses subcommand syntax and modern service account authentication, while automatically upgrading your existing 1.x backup folders and login tokens.
 
 ---
 
@@ -47,7 +47,7 @@ If you downloaded a `.tar.xz` or `.zip` manually:
 
 ### Option B: Install from Python Source (Python 3.11–3.14)
 
-GYB 2.0 requires **Python 3.11 or newer** and uses [`uv`](https://docs.astral.sh/uv/) for reproducible installs:
+GYB 2 requires **Python 3.11 or newer** and uses [`uv`](https://docs.astral.sh/uv/) for reproducible installs:
 
 ```bash
 git clone https://github.com/GAM-team/got-your-back.git
@@ -147,7 +147,7 @@ GYB creates a Google Cloud project, enables the required APIs, creates a service
 
 ### Step 2: Choose How GYB Authenticates to Google Cloud
 
-GYB 2.0 supports flexible Google Cloud **Application Default Credentials (ADC)** so you can pick the safest authentication option for your environment:
+GYB 2 supports flexible Google Cloud **Application Default Credentials (ADC)** so you can pick the safest authentication option for your environment:
 
 - **Local workstation (recommended — keyless):** Install the [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk/docs/install) and sign in with service-account impersonation:
   ```bash

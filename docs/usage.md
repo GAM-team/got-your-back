@@ -1,6 +1,6 @@
 # User Guide & Common Workflows
 
-This guide covers everyday GYB 2.0 tasks — backing up, restoring, filtering with Gmail search, importing Google Takeout and Vault MBOX files, working with Google Workspace Groups, and reading HTML run reports.
+This guide covers everyday GYB 2 tasks — backing up, restoring, filtering with Gmail search, importing Google Takeout and Vault MBOX files, working with Google Workspace Groups, and reading HTML run reports.
 
 For a full list of every command and option, see the [Command & Options Reference](commands.md).
 

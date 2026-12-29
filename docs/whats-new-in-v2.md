@@ -1,6 +1,6 @@
-# What's New in GYB 2.0?
+# What's New in GYB 2?
 
-GYB 2.0 is a ground-up rewrite focused on speed, reliability, clearer output, and modern security — while keeping your existing backups and workflows moving forward smoothly.
+GYB 2 is a ground-up rewrite focused on speed, reliability, clearer output, and modern security — while keeping your existing backups and workflows moving forward smoothly.
 
 Here are the biggest improvements, ranked by everyday impact:
 
@@ -8,10 +8,10 @@ Here are the biggest improvements, ranked by everyday impact:
 
 ## 1. Faster, More Reliable Transfers — No More Silent Message Drops
 
-GYB 2.0 moves from legacy multipart batches to **parallel HTTP/2 transfers** paired with smart adaptive rate-limit recovery.
+GYB 2 moves from legacy multipart batches to **parallel HTTP/2 transfers** paired with smart adaptive rate-limit recovery.
 
 - **Higher throughput out of the box:** Multiple messages download or upload concurrently over a single connection, automatically adjusting speed when Google throttles requests.
-- **No more silently dropped messages:** In GYB 1.x, a single throttled message inside a batch could fail and get skipped. GYB 2.0 retries each transient `429` or `5xx` error individually.
+- **No more silently dropped messages:** In GYB 1.x, a single throttled message inside a batch could fail and get skipped. GYB 2 retries each transient `429` or `5xx` error individually.
 - **Resilient on flaky Wi-Fi and hotspots:** Stalled connections are reset and retried cleanly; if your internet drops completely, GYB exits transparently so you can re-run and pick up right where you left off.
 - **Smart upload framing & compression:** Automatically picks the fastest upload path for small, medium, and large messages (with adaptive gzip compression).
 
@@ -46,17 +46,17 @@ gyb labels list -e you@gmail.com
 ```
 
 - **Global flags work anywhere:** Put `-e`, `-s`, `--config-dir`, or `--quiet` before or after the subcommand.
-- **Helpful migration hints:** Running old 1.x `--action` or flag-only syntax exits with a clear message showing the corrected 2.0 command instead of failing cryptically.
+- **Helpful migration hints:** Running old 1.x `--action` or flag-only syntax exits with a clear message showing the corrected GYB 2 command instead of failing cryptically.
 - **Built-in safety on destructive actions:** `gyb purge`, `gyb labels purge`, and `gyb project delete` support `--dry-run` previews, prompt interactively before deleting, and require `-y` / `--yes` in automated scripts.
 - **Familiar aliases kept:** Top-level aliases like `print-labels`, `create-label`, `purge-labels`, `check-service-account`, and `revoke` still work.
 
-For the quick 1.x → 2.0 cheat sheet, see [Migrating from GYB 1.x](migrating.md). For every command and flag, see the [Command Reference](commands.md).
+For the quick 1.x → 2 cheat sheet, see [Migrating from GYB 1.x](migrating.md). For every command and flag, see the [Command Reference](commands.md).
 
 ---
 
 ## 4. Keyless Service Accounts & Safer Authentication Choices
 
-GYB 2.0 removes the need to keep static `oauth2service.json` private key files on disk for Google Workspace backups:
+GYB 2 removes the need to keep static `oauth2service.json` private key files on disk for Google Workspace backups:
 
 - **Flexible Google Cloud authentication:** Use keyless `gcloud` service-account impersonation on workstations, OIDC Workload Identity Federation in CI/CD, automatic VM/Cloud Run metadata on Google Cloud — or point `GOOGLE_APPLICATION_CREDENTIALS` at an existing key file while migrating.
 - **Dedicated read-only service accounts (`--readonly-scope`):** Lock backup-only automation to `gmail.readonly`, block all write commands locally, and verify with `gyb check-service-account --readonly` (which actively warns you if the full read/write `mail.google.com` scope is still granted to that service account).
@@ -69,7 +69,7 @@ See [Installation & Setup](installation.md#4-first-time-setup-google-workspace-a
 
 ## 5. Smarter Restores, Deduplication & Fixed Takeout / Vault Imports
 
-Restoring messy real-world archives is dramatically smoother in GYB 2.0:
+Restoring messy real-world archives is dramatically smoother in GYB 2:
 
 - **Target mailbox deduplication (`--dedupe`):** Checks the destination mailbox by `Message-ID` before uploading so re-runs without a local resume database don't create duplicates.
 - **Expanded header repair (`--cleanup`):** Automatically fixes missing `Date`/`From`/`Message-ID`, embedded NUL bytes, and oversized `>32 KB` headers (like massive `Bcc:` lists) on the fly — without modifying your local `.eml` files.
@@ -105,7 +105,7 @@ Upgrading from GYB 1.9x requires zero re-downloading:
 - **Existing `.eml` files stay untouched.**
 - **Backup databases upgrade automatically** — GYB creates and verifies a `msg-db.sqlite.v1.bak` safety snapshot first (or run `gyb upgrade-db --dry-run` to preview).
 - **Saved `<email>.cfg` OAuth tokens import automatically** into your new config directory without deleting the original `.cfg` file.
-- **Portable binary folders still work** if you drop GYB 2.0 into an existing 1.x folder.
+- **Portable binary folders still work** if you drop GYB 2 into an existing 1.x folder.
 
 See the step-by-step checklist in [Migrating from GYB 1.x](migrating.md).
 

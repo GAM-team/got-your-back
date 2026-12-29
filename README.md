@@ -4,13 +4,13 @@
 
 GYB works with both personal `@gmail.com` accounts and Google Workspace domains, saving your messages locally as standard `.eml` files alongside a fast local index so you always own a portable copy of your mail.
 
-> **Upgrading from GYB 1.x?** GYB 2.0 preserves your existing `.eml` files and automatically upgrades 1.x backup databases and login tokens. See the [Migration Guide](docs/migrating.md) for the updated command syntax and service account steps.
+> **Upgrading from GYB 1.x?** GYB 2 preserves your existing `.eml` files and automatically upgrades 1.x backup databases and login tokens. See the [Migration Guide](docs/migrating.md) for the updated command syntax and service account steps.
 
 ---
 
-## Why GYB 2.0?
+## Why GYB 2?
 
-*(For the full tour, see **[What's New in GYB 2.0](docs/whats-new-in-v2.md)**.)*
+*(For the full tour, see **[What's New in GYB 2](docs/whats-new-in-v2.md)**.)*
 
 - **Faster, more reliable backups and restores:** Uses parallel HTTP/2 connections and smart automatic rate-limit recovery to finish large mailboxes faster — and handles unreliable Wi-Fi or temporary Google errors without silently dropping messages.
 - **Clear HTML run reports:** Every backup, restore, and export creates an easy-to-read HTML summary report showing totals, timing, and the exact location and likely cause of any message that could not be processed ([sample backup report](https://htmlpreview.github.io/?https://github.com/GAM-team/got-your-back/blob/main/docs/samples/sample-backup-report.html), [sample restore report](https://htmlpreview.github.io/?https://github.com/GAM-team/got-your-back/blob/main/docs/samples/sample-restore-report.html)).
@@ -76,11 +76,11 @@ gyb backup -e user@yourdomain.com -s
 
 | Guide | What You'll Find |
 | :--- | :--- |
-| **[What's New in GYB 2.0](docs/whats-new-in-v2.md)** | Top new features, performance & reliability wins, HTML reports, network storage, and security upgrades |
+| **[What's New in GYB 2](docs/whats-new-in-v2.md)** | Top new features, performance & reliability wins, HTML reports, network storage, and security upgrades |
 | **[Installation & Setup Guide](docs/installation.md)** | Windows, macOS, Linux, and Python installs; upgrading; first-time personal Gmail and Google Workspace Admin setup |
 | **[User Guide & Workflows](docs/usage.md)** | Backups, restores, Gmail search filters, Google Takeout & Vault MBOX restores, Workspace Groups, HTML reports, and NAS/network drives |
 | **[Command & Options Reference](docs/commands.md)** | Complete source of truth for every subcommand, CLI flag, environment variable, config file, and exit code |
-| **[Migrating from GYB 1.x](docs/migrating.md)** | Side-by-side 1.9x → 2.0 command table, automatic database & token upgrades, and service account migration |
+| **[Migrating from GYB 1.x](docs/migrating.md)** | Side-by-side 1.9x → 2 command table, automatic database & token upgrades, and service account migration |
 | **[Troubleshooting](docs/troubleshooting.md)** | Fixing common authentication, proxy/firewall, storage, and restore errors |
 | **[Verifying Official Builds](docs/verifying-builds.md)** | Confirming your GYB download is official using GitHub attestations, Apple notarization, and Windows code signatures |
 | **[Contributing](docs/contributing.md)** | Developer setup, coding standards, and running the test suite |

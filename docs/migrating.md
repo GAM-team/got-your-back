@@ -1,4 +1,4 @@
-# Migrating from GYB 1.x to GYB 2.0
+# Migrating from GYB 1.x to GYB 2
 
 ## What You Need to Do
 
@@ -12,7 +12,7 @@
 
 Put the action first as a subcommand. Put global flags (`-e`, `-s`, `--config-dir`) anywhere, and command-specific flags (`-f`, `-q`, `--cleanup`) **after** the subcommand.
 
-| GYB 1.x | GYB 2.0 |
+| GYB 1.x | GYB 2 |
 | :--- | :--- |
 | `gyb --email u@d` | `gyb backup -e u@d` |
 | `gyb --email u@d --action backup` | `gyb backup -e u@d` |
@@ -47,7 +47,7 @@ For every command, option, environment variable, and exit code, see the [Command
 
 You do **not** need to re-download anything.
 
-- **Normal backup or restore:** Just point GYB 2.0 at your existing folder. It automatically saves a safety copy (`msg-db.sqlite.v1.bak`) and upgrades the index in place.
+- **Normal backup or restore:** Just point GYB 2 at your existing folder. It automatically saves a safety copy (`msg-db.sqlite.v1.bak`) and upgrades the index in place.
 - **Upgrade ahead of time (optional):**
   ```bash
   gyb upgrade-db -f ./GYB-GMail-Backup-you@gmail.com --dry-run
@@ -60,7 +60,7 @@ You do **not** need to re-download anything.
 
 ## 3. Workspace Service Accounts (`oauth2service.json`)
 
-For security, GYB 2.0 no longer auto-loads `oauth2service.json` from its folder. Choose one option:
+For security, GYB 2 no longer auto-loads `oauth2service.json` from its folder. Choose one option:
 
 ### Option A: Switch to Keyless Sign-In (Recommended)
 

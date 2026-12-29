@@ -1,6 +1,6 @@
 # Command & Options Reference
 
-This document is the **authoritative reference** for every GYB 2.0 command, flag, alias, environment variable, configuration file, and exit code.
+This document is the **authoritative reference** for every GYB 2 command, flag, alias, environment variable, configuration file, and exit code.
 
 ### Argument Order Rules
 
@@ -200,7 +200,7 @@ Reconcile `.eml` files on disk with `msg-db.sqlite`, backfill missing metadata, 
 | `--prune-missing` | Flag | `false` | Remove database rows whose `.eml` file no longer exists on disk |
 
 ### `gyb upgrade-db`
-Inspect or explicitly upgrade a GYB 1.x `msg-db.sqlite` database to v2.0 format.
+Inspect or explicitly upgrade a GYB 1.x `msg-db.sqlite` database to GYB 2 format.
 
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
