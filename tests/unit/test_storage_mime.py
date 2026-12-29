@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email
+import email.header
 import email.policy
 import email.utils
 from pathlib import Path
@@ -12,6 +13,8 @@ import pytest
 from gyb.storage.mbox import MboxReader
 from gyb.storage.mime import (
     DEFAULT_CLEANUP_FROM,
+    GMAIL_MAX_SINGLE_HEADER_BYTES,
+    add_subject_prefix,
     clean_message_headers,
     sanitize_from_header,
 )
@@ -127,3 +130,54 @@ def test_clean_message_headers_replaces_corrupt_headers_and_preserves_originals(
 )
 def test_sanitize_from_header(old_from: str | None, expected: str) -> None:
     assert sanitize_from_header(old_from) == expected
+
+
+def test_add_subject_prefix_preserves_raw_body_and_handles_rfc2047_and_missing() -> None:
+    # 1. Plain ASCII subject + raw 8-bit body bytes stay completely untouched (#581)
+    raw = b"From: a@example.com\r\nSubject: Quarterly Plan\r\n\r\nRaw body caf\xe9 \xff\xfe\r\n"
+    prefixed = add_subject_prefix(raw, "[jdoe]")
+    assert b"Subject: [jdoe] Quarterly Plan\r\n" in prefixed
+    assert prefixed.endswith(b"\r\n\r\nRaw body caf\xe9 \xff\xfe\r\n")
+
+    # 2. RFC 2047 UTF-8 subject decoded & re-encoded cleanly
+    raw_utf8 = b"From: a@example.com\nSubject: =?utf-8?b?Q2Fmw6k=?=\n\nBody\n"
+    prefixed_utf8 = add_subject_prefix(raw_utf8, "[archive]")
+    parsed = email.message_from_bytes(prefixed_utf8, policy=email.policy.compat32)
+    decoded = str(email.header.make_header(email.header.decode_header(parsed["Subject"])))
+    assert decoded == "[archive] Café"
+
+    # 3. Missing Subject header inserts one cleanly
+    raw_no_subj = b"From: a@example.com\r\n\r\nBody\r\n"
+    prefixed_no_subj = add_subject_prefix(raw_no_subj, "[former]")
+    assert b"Subject: [former]\r\n" in prefixed_no_subj
+    assert prefixed_no_subj.endswith(b"\r\n\r\nBody\r\n")
+
+
+def test_clean_message_headers_strips_nul_bytes_and_repairs_oversized_headers() -> None:
+    # Regression (#581): bare NUL bytes stripped, oversized Bcc removed, oversized X-* truncated
+    huge_bcc = ", ".join(f"user{i}@example.com" for i in range(2500))
+    assert len(huge_bcc.encode()) > GMAIL_MAX_SINGLE_HEADER_BYTES
+    huge_custom = "Z" * (GMAIL_MAX_SINGLE_HEADER_BYTES + 2000)
+
+    raw = (
+        f"From: alice@example.com\n"
+        f"Date: Tue, 16 Apr 2019 17:48:21 +0000\n"
+        f"Message-ID: <big-hdr@example.com>\n"
+        f"Bcc: {huge_bcc}\n"
+        f"X-Giant: {huge_custom}\n"
+        f"Subject: Big\n"
+        f"\n"
+        f"Hello\x00World\n"
+    ).encode()
+
+    cleaned = clean_message_headers(raw)
+    assert b"\x00" not in cleaned
+    parsed = email.message_from_bytes(cleaned, policy=email.policy.compat32)
+    assert parsed["Bcc"] is None
+    assert len(str(parsed["X-Giant"]).encode()) <= GMAIL_MAX_SINGLE_HEADER_BYTES
+    unfolded_giant = " ".join(str(parsed["X-Giant"]).split())
+    assert unfolded_giant.endswith("... [truncated by GYB]")
+    changes = str(parsed["X-GYB-Changes"])
+    assert "stripped nul bytes" in changes
+    assert "removed oversized bcc" in changes
+    assert "truncated oversized x-giant" in changes

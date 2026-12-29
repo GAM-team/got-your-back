@@ -14,6 +14,7 @@ import pytest
 
 from gyb.api.rate_limit import (
     AdaptiveRateLimiter,
+    diagnose_network_error,
     execute_with_retry,
     extract_http_error_info,
     is_throttle_error,
@@ -402,3 +403,57 @@ def test_execute_with_retry_throttle_status_codes_triggers_aimd_cut() -> None:
         == "ok"
     )
     assert lim_grp.rate < 6.0
+
+
+def test_network_error_diagnosis_and_recovery_notices(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import socket
+
+    # 1. Plain-English diagnoses cover DNS, TLS, connection reset, timeout, refused (#583)
+    assert "DNS resolution failed" in diagnose_network_error(
+        modern_httplib2.ServerNotFoundError("Unable to find the server")
+    )
+    assert "DNS resolution failed" in diagnose_network_error(
+        socket.gaierror("nodename nor servname provided")
+    )
+    assert "TLS certificate verification failed" in diagnose_network_error(
+        ssl.SSLCertVerificationError("certificate verify failed")
+    )
+    assert "TLS/SSL connection dropped" in diagnose_network_error(ssl.SSLEOFError("EOF"))
+    assert "unexpectedly closed" in diagnose_network_error(
+        ConnectionResetError("An existing connection was forcibly closed by the remote host")
+    )
+    assert "timed out" in diagnose_network_error(TimeoutError("The read operation timed out"))
+    assert "offline or blocked" in diagnose_network_error(ConnectionRefusedError("refused"))
+
+    # 2. Recovery emits interruption notice (rate-limited) + single recovery notice
+    clock = FakeClock()
+    limiter = AdaptiveRateLimiter(
+        clock=clock.monotonic,
+        sleeper=clock.sleep,
+        rng=random.Random(9),
+    )
+    attempts = 0
+
+    def _flaky_wifi() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 2:
+            raise ConnectionResetError("WiFi dropped")
+        return "recovered"
+
+    assert execute_with_retry(_flaky_wifi, limiter=limiter, max_retries=5) == "recovered"
+    err = capsys.readouterr().err
+    assert "Network interruption (ConnectionResetError: WiFi dropped)" in err
+    assert "Network connection recovered; resuming." in err
+
+    # 3. Exhausted outage raises TransportError with actionable diagnosis and resume guidance
+    def _always_dns_fail() -> str:
+        raise modern_httplib2.ServerNotFoundError("Unable to find gmail.googleapis.com")
+
+    with pytest.raises(TransportError) as exc_info:
+        execute_with_retry(_always_dns_fail, limiter=limiter, max_retries=1)
+    msg = str(exc_info.value)
+    assert "DNS resolution failed" in msg
+    assert "re-run GYB to resume" in msg

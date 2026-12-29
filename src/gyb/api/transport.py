@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import http.client
+import logging
 import os
 import re
 import socket
@@ -30,6 +33,16 @@ from gyb import __version__
 from gyb.config.constants import TlsVersion
 from gyb.config.paths import resolve_ca_bundle
 from gyb.exceptions import ApiError, TransportError
+
+logger = logging.getLogger("gyb.api.transport")
+
+_EVICT_ON_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = (
+    OSError,
+    http.client.HTTPException,
+    ssl.SSLError,
+    TimeoutError,
+    modern_httplib2.HttpLib2Error,
+)
 
 # Ensure modern-httplib2 stays transparently registered as httplib2
 _ = _modern_httplib2_auto
@@ -116,7 +129,7 @@ def rewrite_url_for_mtls(url: str, *, api_name: str | None = None) -> str:
 
 
 class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
-    """``modern_httplib2.Http`` subclass injecting a consistent GYB ``User-Agent`` header."""
+    """``modern_httplib2.Http`` subclass with User-Agent injection and stale-socket eviction."""
 
     def __init__(
         self,
@@ -124,6 +137,7 @@ class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
         user_agent: str | None = None,
         **kwargs: Any,
     ) -> None:
+        self._evict_lock = threading.Lock()
         cast(Any, super()).__init__(*args, **kwargs)
         self.user_agent: str = user_agent if user_agent is not None else build_user_agent()
         # Google resumable media uploads (>4 MiB chunks) return HTTP 308 Resume Incomplete
@@ -132,6 +146,32 @@ class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
         self_any: Any = self
         if hasattr(self_any, "redirect_codes"):
             self_any.redirect_codes = self_any.redirect_codes - {308}
+
+    def evict_connections(self) -> int:
+        """Close and drop pooled sockets without clearing mTLS certificates or credentials.
+
+        Evicting stale half-open sockets on transport errors (WiFi drops, hotspot
+        roaming, sleep/wake, HTTP/2 resets) ensures retries immediately establish
+        a clean connection instead of hitting a dead pooled socket.
+        """
+        self_any: Any = self
+        with self._evict_lock:
+            conns = getattr(self_any, "connections", None)
+            if not isinstance(conns, dict) or not conns:
+                return 0
+            existing: dict[object, object] = dict(cast(dict[object, object], conns))
+            self_any.connections = {}
+
+        closed_count = 0
+        for conn in existing.values():
+            closer = getattr(conn, "close_all", None) or getattr(conn, "close", None)
+            if callable(closer):
+                with contextlib.suppress(Exception):
+                    closer()
+                closed_count += 1
+        if closed_count:
+            logger.debug("Evicted %d pooled HTTP connection(s) after transport error", closed_count)
+        return closed_count
 
     def request(
         self,
@@ -145,17 +185,28 @@ class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
         merged_headers: dict[str, str] = dict(headers) if headers is not None else {}
         if not any(key.lower() == "user-agent" for key in merged_headers):
             merged_headers["User-Agent"] = self.user_agent
-        return cast(
-            tuple[Any, bytes],
-            cast(Any, super()).request(
+        try:
+            return cast(
+                tuple[Any, bytes],
+                cast(Any, super()).request(
+                    uri,
+                    method=method,
+                    body=body,
+                    headers=merged_headers,
+                    redirections=redirections,
+                    connection_type=connection_type,
+                ),
+            )
+        except _EVICT_ON_TRANSPORT_ERRORS as exc:
+            self.evict_connections()
+            logger.debug(
+                "Transport error on %s %s (%s): %s",
+                method,
                 uri,
-                method=method,
-                body=body,
-                headers=merged_headers,
-                redirections=redirections,
-                connection_type=connection_type,
-            ),
-        )
+                type(exc).__name__,
+                exc,
+            )
+            raise
 
 
 class ThreadSafeAuthorizedHttp(google_auth_httplib2.AuthorizedHttp):  # type: ignore[misc]

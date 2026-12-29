@@ -408,6 +408,16 @@ def restore_mbox_command(
     help="Fallback From header value for --cleanup.",
 )
 @click.option(
+    "--subject-prefix",
+    "subject_prefix",
+    type=str,
+    default=None,
+    help=(
+        "Prepend PREFIX to each uploaded message's Subject header in memory "
+        "(e.g. '[jdoe]') without modifying local .eml files."
+    ),
+)
+@click.option(
     "--read-only",
     "read_only",
     is_flag=True,
@@ -424,6 +434,7 @@ def restore_group_command(
     cleanup: bool,
     cleanup_date: str | None,
     cleanup_from: str,
+    subject_prefix: str | None,
     read_only: bool,
     report_file: Path | None,
     report_location: Path | None,
@@ -446,6 +457,7 @@ def restore_group_command(
             cleanup=cleanup,
             cleanup_date=cleanup_date,
             cleanup_from=cleanup_from,
+            subject_prefix=subject_prefix,
             read_only=read_only,
             report=rep_opts,
         ),

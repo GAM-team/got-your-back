@@ -1120,6 +1120,29 @@ class TestMaintenanceUnit:
         assert len(fake_dedupe.imported) == 1
         assert b"Fresh" in fake_dedupe.imported[0]["raw_bytes"]
 
+    def test_restore_group_subject_prefix_in_memory_only(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        # Regression (#581): --subject-prefix transforms uploaded Subject without altering .eml
+        mbox_dir = tmp_path / "grp-prefix"
+        mbox_dir.mkdir()
+        orig_eml = _make_eml("Status Report", msgid="<sr@example.com>")
+        eml_file = mbox_dir / "post.eml"
+        eml_file.write_bytes(orig_eml)
+
+        fake_groups = FakeGroupsClient()
+        rep = run_restore_group(
+            _opts(isolated_env, email="archive@example.com"),
+            RestoreGroupOptions(folder=mbox_dir, subject_prefix="[jdoe]"),
+            groups_client=cast(GroupsMigrationClient, fake_groups),
+        )
+        assert rep.restored == 1
+        assert b"Subject: [jdoe] Status Report" in fake_groups.inserted[0][1]
+        # On-disk .eml remains byte-for-byte unchanged
+        assert eml_file.read_bytes() == orig_eml
+
     def test_restore_compression_and_import_mode_cli_flag_validation(
         self,
         cli_runner: CliRunner,

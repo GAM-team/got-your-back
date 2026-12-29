@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import logging
 import random
+import socket
 import ssl
+import sys
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, TypeVar, cast, overload
+from typing import Any, Literal, TextIO, TypeVar, cast, overload
 
 import googleapiclient.errors
 import modern_httplib2
@@ -47,6 +50,71 @@ _RETRYABLE_NETWORK_ERRORS: tuple[type[BaseException], ...] = (
     modern_httplib2.ServerNotFoundError,
     modern_httplib2.HttpLib2Error,
 )
+
+
+def diagnose_network_error(exc: BaseException) -> str:
+    """Return a concise, actionable plain-English diagnosis for a transport failure."""
+    msg_lower = str(exc).lower()
+    if isinstance(exc, (modern_httplib2.ServerNotFoundError, socket.gaierror)) or (
+        "name or service not known" in msg_lower
+        or "nodename nor servname" in msg_lower
+        or "getaddrinfo" in msg_lower
+        or "temporary failure in name resolution" in msg_lower
+    ):
+        return (
+            "DNS resolution failed — check your internet connection, WiFi/hotspot, "
+            "VPN, or DNS server settings."
+        )
+
+    if isinstance(exc, ssl.SSLCertVerificationError) or "certificate verify failed" in msg_lower:
+        return (
+            "TLS certificate verification failed — check your system clock, corporate proxy, "
+            "or antivirus HTTPS inspection (pass --ca-file for custom enterprise CA bundles)."
+        )
+
+    if isinstance(exc, (ssl.SSLEOFError, ssl.SSLError)):
+        return (
+            "TLS/SSL connection dropped mid-stream — common on unstable WiFi/hotspots, VPNs, "
+            "or firewalls inspecting HTTPS traffic. Try re-running (or pass --no-http2)."
+        )
+
+    if isinstance(exc, (TimeoutError, socket.timeout)) or "timed out" in msg_lower:
+        return (
+            "Network connection timed out — your link appears stalled or heavily congested. "
+            "Check connectivity and re-run GYB to resume automatically."
+        )
+
+    if isinstance(
+        exc,
+        (ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected),
+    ) or (
+        "forcibly closed" in msg_lower
+        or "connection reset" in msg_lower
+        or "goaway" in msg_lower
+        or "broken pipe" in msg_lower
+    ):
+        return (
+            "Connection was unexpectedly closed by the remote host or local network — "
+            "common with unstable WiFi, hotspots, VPNs, or sleep/wake. "
+            "Try re-running (or pass --no-http2 if HTTP/2 streams keep resetting)."
+        )
+
+    err_no = getattr(exc, "errno", None)
+    if isinstance(exc, ConnectionRefusedError) or err_no in {
+        errno.ENETUNREACH,
+        errno.EHOSTUNREACH,
+        errno.ENETDOWN,
+        errno.ECONNREFUSED,
+    }:
+        return (
+            "Could not reach Google API servers — network appears offline or blocked by a "
+            "firewall or proxy."
+        )
+
+    return (
+        "Transient network error interrupted the connection — check WiFi/internet stability "
+        "and re-run GYB to resume automatically."
+    )
 
 
 class AdaptiveRateLimiter:
@@ -93,6 +161,9 @@ class AdaptiveRateLimiter:
         self._next_slot_at: float = self._clock()
         self._cooldown_until: float = 0.0
         self._throttle_generation: int = 0
+        self._network_degraded: bool = False
+        self._last_network_notice_at: float = -1e9
+        self._network_notice_interval: float = 10.0
 
     @property
     def rate(self) -> float:
@@ -178,6 +249,41 @@ class AdaptiveRateLimiter:
             target_until = max(self._cooldown_until, now + wait_s)
             self._cooldown_until = target_until
             return max(0.0, target_until - now)
+
+    def notify_network_interruption(
+        self,
+        exc: BaseException,
+        *,
+        attempt: int,
+        max_retries: int,
+        wait_seconds: float,
+        stream: TextIO | None = None,
+    ) -> None:
+        """Emit a rate-limited user-visible notice when GYB is waiting for network recovery."""
+        with self._lock:
+            now = self._clock()
+            self._network_degraded = True
+            should_emit = (now - self._last_network_notice_at) >= self._network_notice_interval
+            if should_emit:
+                self._last_network_notice_at = now
+        if should_emit:
+            target = sys.stderr if stream is None else stream
+            target.write(
+                f"Network interruption ({type(exc).__name__}: {exc}); "
+                f"waiting {wait_seconds:.1f}s for recovery (retry {attempt + 1}/{max_retries})...\n"
+            )
+            target.flush()
+
+    def notify_network_recovered(self, *, stream: TextIO | None = None) -> None:
+        """Emit a single recovery notice when connectivity returns after an outage."""
+        with self._lock:
+            if not self._network_degraded:
+                return
+            self._network_degraded = False
+            self._last_network_notice_at = -1e9
+        target = sys.stderr if stream is None else stream
+        target.write("Network connection recovered; resuming.\n")
+        target.flush()
 
     def sleep(self, seconds: float) -> None:
         """Sleep via the configured sleeper when ``seconds > 0``."""
@@ -445,12 +551,24 @@ def execute_with_retry(
                     exc,
                     wait_s,
                 )
+                limiter.notify_network_interruption(
+                    exc,
+                    attempt=attempt,
+                    max_retries=max_retries,
+                    wait_seconds=wait_s,
+                )
                 limiter.sleep(wait_s)
                 continue
             if soft_errors:
                 return None
-            raise TransportError(f"Request failed after {max_retries + 1} attempts: {exc}") from exc
+            diagnosis = diagnose_network_error(exc)
+            raise TransportError(
+                f"Network request failed after {max_retries + 1} attempts "
+                f"({type(exc).__name__}: {exc}). {diagnosis} "
+                "Any progress already saved is preserved; re-run GYB to resume."
+            ) from exc
 
+        limiter.notify_network_recovered()
         limiter.record_success()
         return result
 
@@ -464,6 +582,7 @@ __all__ = [
     "AdaptiveRateLimiter",
     "HttpErrorInfo",
     "PayloadTooLargeError",
+    "diagnose_network_error",
     "execute_with_retry",
     "extract_http_error_info",
     "is_throttle_error",

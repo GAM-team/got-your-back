@@ -1,0 +1,145 @@
+"""Integration tests simulating unstable WiFi / dropped TCP sockets (#583)."""
+
+from __future__ import annotations
+
+import json
+import random
+import socket
+import struct
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from gyb.api.rate_limit import AdaptiveRateLimiter, execute_with_retry
+from gyb.api.transport import GybHttp
+from gyb.exceptions import TransportError
+
+
+class _FlakyTcpServer:
+    """Local TCP/HTTP server that abruptly resets the first ``drop_count`` connections."""
+
+    def __init__(self, *, drop_count: int) -> None:
+        self.drop_count = drop_count
+        self.accepted = 0
+        self._stop = threading.Event()
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(16)
+        self._sock.settimeout(0.2)
+        self.port = int(self._sock.getsockname()[1])
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=3.0)
+        self._sock.close()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _addr = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            self.accepted += 1
+            try:
+                conn.settimeout(1.0)
+                _ = conn.recv(4096)
+                if self.accepted <= self.drop_count:
+                    # Force TCP RST / abrupt close simulating mid-stream WiFi/router drop
+                    conn.setsockopt(
+                        socket.SOL_SOCKET,
+                        socket.SO_LINGER,
+                        struct.pack("ii", 1, 0),
+                    )
+                    conn.close()
+                    continue
+
+                body = json.dumps({"ok": True, "attempt": self.accepted}).encode()
+                response = (
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: application/json\r\n"
+                    + f"Content-Length: {len(body)}\r\n".encode()
+                    + b"Connection: close\r\n\r\n"
+                    + body
+                )
+                conn.sendall(response)
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+
+def test_gyb_http_and_retry_recover_from_midstream_tcp_resets(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    server = _FlakyTcpServer(drop_count=2)
+    server.start()
+    try:
+        http = GybHttp(timeout=5.0, enable_http2=False)
+        sleeps: list[float] = []
+        now = [0.0]
+
+        def _clock() -> float:
+            return now[0]
+
+        def _sleep(sec: float) -> None:
+            sleeps.append(sec)
+            now[0] += sec
+
+        limiter = AdaptiveRateLimiter(
+            clock=_clock,
+            sleeper=_sleep,
+            rng=random.Random(1),
+        )
+
+        def _fetch() -> dict[str, Any]:
+            resp, content = http.request(f"http://127.0.0.1:{server.port}/test", method="GET")
+            assert int(resp.status) == 200
+            parsed: dict[str, Any] = json.loads(content.decode())
+            return parsed
+
+        result = execute_with_retry(_fetch, limiter=limiter, max_retries=5)
+        assert result["ok"] is True
+        assert result["attempt"] == 3
+        assert len(sleeps) >= 1
+
+        stderr_text = capsys.readouterr().err
+        assert "Network interruption" in stderr_text
+        assert "Network connection recovered; resuming." in stderr_text
+    finally:
+        server.stop()
+
+
+def test_persistent_tcp_resets_fail_transparently_with_actionable_diagnosis(
+    tmp_path: Path,
+) -> None:
+    _ = tmp_path
+    server = _FlakyTcpServer(drop_count=99)
+    server.start()
+    try:
+        http = GybHttp(timeout=5.0, enable_http2=False)
+        limiter = AdaptiveRateLimiter(
+            clock=lambda: 0.0,
+            sleeper=lambda _s: None,
+            rng=random.Random(2),
+        )
+
+        def _fetch() -> bytes:
+            _, content = http.request(f"http://127.0.0.1:{server.port}/always-drop", method="GET")
+            return content
+
+        with pytest.raises(TransportError) as exc_info:
+            execute_with_retry(_fetch, limiter=limiter, max_retries=2)
+        msg = str(exc_info.value)
+        assert "3 attempts" in msg
+        assert "re-run GYB to resume" in msg
+    finally:
+        server.stop()

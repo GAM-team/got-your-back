@@ -40,7 +40,7 @@ from gyb.reporting import (
     write_html_report,
 )
 from gyb.storage.mbox import MboxReader, iter_mbox_or_eml_files
-from gyb.storage.mime import clean_message_headers
+from gyb.storage.mime import add_subject_prefix, clean_message_headers
 from gyb.storage.resume import RestoreResumeStore, resolve_resume_db_path
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 
@@ -54,6 +54,7 @@ class RestoreGroupOptions:
     cleanup: bool = False
     cleanup_date: str | None = None
     cleanup_from: str = DEFAULT_RESTORE_CLEANUP_FROM
+    subject_prefix: str | None = None
     read_only: bool = False
     report: ReportOptions | None = None
 
@@ -311,6 +312,7 @@ def _write_group_html_report(
                     ("Read-Only Source", "Yes" if group_opts.read_only else "No"),
                     ("Resume Enabled", "No (--no-resume)" if group_opts.no_resume else "Yes"),
                     ("Header Cleanup", "Yes (--cleanup)" if group_opts.cleanup else "No"),
+                    ("Subject Prefix", group_opts.subject_prefix or "None"),
                 ),
                 failures=tuple(failures),
                 notes=tuple(notes),
@@ -440,6 +442,8 @@ def run_restore_group(
                         cleanup_from=group_opts.cleanup_from,
                         cleanup_date=effective_cleanup_date,
                     )
+                if group_opts.subject_prefix:
+                    raw_bytes = add_subject_prefix(raw_bytes, group_opts.subject_prefix)
 
                 outcome, failure = _upload_single_group_message(
                     client,
@@ -555,6 +559,8 @@ def run_restore_group(
                             cleanup_from=group_opts.cleanup_from,
                             cleanup_date=effective_cleanup_date,
                         )
+                    if group_opts.subject_prefix:
+                        raw_bytes = add_subject_prefix(raw_bytes, group_opts.subject_prefix)
 
                     loc = (
                         str(mbox_file)

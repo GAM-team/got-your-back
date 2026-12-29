@@ -6,8 +6,9 @@ from pathlib import Path
 
 import click
 
-from gyb.cli.common import ExpandedPath, common_options, get_global_options
+from gyb.cli.common import ExpandedPath, common_options, get_global_options, report_options
 from gyb.exceptions import PartialFailureError
+from gyb.reporting import resolve_report_options
 
 
 @click.command(
@@ -112,7 +113,114 @@ def upgrade_db_command(
     )
 
 
+@click.command(
+    "export-mbox",
+    help=(
+        "Offline read-only export from a GYB SQLite + .eml backup to .mbox format. "
+        "NOTE: Not recommended unless MBOX format is strictly required (monolithic MBOX "
+        "files may cause memory/storage issues in mail clients)."
+    ),
+)
+@click.option(
+    "-f",
+    "--folder",
+    "--local-folder",
+    "folder",
+    type=ExpandedPath(file_okay=False),
+    default=None,
+    help="Source GYB backup directory (opened strictly read-only).",
+)
+@click.option(
+    "-o",
+    "--output",
+    "output",
+    type=ExpandedPath(dir_okay=False),
+    required=True,
+    help="Destination .mbox file path (or base path when --max-size-mb splits files).",
+)
+@click.option(
+    "--label",
+    "labels",
+    type=str,
+    multiple=True,
+    help="Export only messages carrying this label (repeatable; matches any listed label).",
+)
+@click.option(
+    "--after",
+    "after",
+    type=str,
+    default=None,
+    help="Export only messages dated on or after YYYY-MM-DD (UTC).",
+)
+@click.option(
+    "--before",
+    "before",
+    type=str,
+    default=None,
+    help="Export only messages dated on or before YYYY-MM-DD (UTC).",
+)
+@click.option(
+    "--max-size-mb",
+    "max_size_mb",
+    type=click.IntRange(min=0),
+    default=0,
+    show_default=True,
+    help="Split output into numbered parts capped at this size in MiB (0 = single file).",
+)
+@click.option(
+    "--overwrite",
+    "--force",
+    "overwrite",
+    is_flag=True,
+    default=False,
+    help="Overwrite existing output .mbox file(s).",
+)
+@report_options
+@common_options
+@click.pass_context
+def export_mbox_command(
+    ctx: click.Context,
+    folder: Path | None,
+    output: Path,
+    labels: tuple[str, ...],
+    after: str | None,
+    before: str | None,
+    max_size_mb: int,
+    overwrite: bool,
+    report_file: Path | None,
+    report_location: Path | None,
+    no_report: bool,
+) -> None:
+    """Export a local GYB backup read-only to Takeout-compatible MBOX format."""
+    from gyb.actions.export_mbox import ExportMboxOptions, run_export_mbox
+
+    opts = get_global_options(ctx)
+    rep_opts = resolve_report_options(
+        report_file=report_file,
+        report_location=report_location,
+        no_report=no_report,
+    )
+    report = run_export_mbox(
+        opts,
+        ExportMboxOptions(
+            folder=folder,
+            output=output,
+            labels=labels,
+            after=after,
+            before=before,
+            max_size_mb=max_size_mb,
+            overwrite=overwrite,
+            report=rep_opts,
+        ),
+    )
+    if report.skipped_missing_files:
+        raise PartialFailureError(
+            f"MBOX export completed with {report.skipped_missing_files} missing/unreadable file(s)."
+        )
+
+
 __all__ = [
+    "export_mbox_command",
     "reindex_command",
     "upgrade_db_command",
 ]

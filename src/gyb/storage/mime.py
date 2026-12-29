@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import email
 import email.generator
+import email.header
 import email.policy
 import email.utils
 import io
@@ -11,7 +12,10 @@ import re
 
 DEFAULT_CLEANUP_FROM = "gyb-restore@gyb-restore.local"
 DEFAULT_CLEANUP_DATE = "Thu, 01 Jan 1970 00:00:00 +0000"
+GMAIL_MAX_SINGLE_HEADER_BYTES = 32_768
+_TRUNCATED_HEADER_SAFE_BYTES = 32_000
 _TZ_COMMENT_RE = re.compile(r"(\s\(\w{1,6}\))$")
+_SUBJECT_HEADER_RE = re.compile(rb"^subject\s*:", re.IGNORECASE)
 
 
 def _extract_fallback_addr(fallback_from: str) -> str:
@@ -54,24 +58,117 @@ def sanitize_from_header(
     return cleanup_from
 
 
+def _format_subject_header_value(subject_text: str) -> bytes:
+    """Encode a Subject header value cleanly as ASCII or RFC 2047 UTF-8."""
+    try:
+        return subject_text.encode("ascii")
+    except UnicodeEncodeError:
+        encoded = email.header.Header(subject_text, charset="utf-8", maxlinelen=76).encode()
+        return encoded.encode("ascii")
+
+
+def add_subject_prefix(raw_bytes: bytes, prefix: str) -> bytes:
+    """Prepend ``prefix`` to the RFC 5322 ``Subject`` header without parsing the MIME body.
+
+    Operates strictly on the header block (before the first blank line) so body
+    bytes, 8-bit encodings, and attachments remain completely untouched.
+    """
+    if not prefix:
+        return raw_bytes
+
+    crlf_idx = raw_bytes.find(b"\r\n\r\n")
+    lf_idx = raw_bytes.find(b"\n\n")
+    if crlf_idx != -1 and (lf_idx == -1 or crlf_idx < lf_idx):
+        header_block = raw_bytes[:crlf_idx]
+        rest = raw_bytes[crlf_idx:]
+        eol = b"\r\n"
+    elif lf_idx != -1:
+        header_block = raw_bytes[:lf_idx]
+        rest = raw_bytes[lf_idx:]
+        eol = b"\n"
+    else:
+        header_block = raw_bytes
+        rest = b""
+        eol = b"\r\n" if b"\r\n" in raw_bytes else b"\n"
+
+    raw_lines = header_block.split(b"\n")
+    # Reconstruct logical lines (preserving original order), locating first Subject:
+    logical_headers: list[list[bytes]] = []
+    for raw_line in raw_lines:
+        clean_line = raw_line[:-1] if raw_line.endswith(b"\r") else raw_line
+        if logical_headers and clean_line.startswith((b" ", b"\t")):
+            logical_headers[-1].append(clean_line)
+        else:
+            logical_headers.append([clean_line])
+
+    sep_prefix = prefix if prefix.endswith((" ", "\t")) else f"{prefix} "
+    found_subject = False
+    rebuilt_lines: list[bytes] = []
+
+    for group in logical_headers:
+        first = group[0]
+        if not found_subject and _SUBJECT_HEADER_RE.match(first):
+            found_subject = True
+            colon_idx = first.index(b":")
+            val_parts = [first[colon_idx + 1 :].strip()] + [cont.strip() for cont in group[1:]]
+            raw_val_bytes = b" ".join(p for p in val_parts if p)
+            try:
+                raw_val_str = raw_val_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                raw_val_str = raw_val_bytes.decode("latin-1")
+            decoded_parts = email.header.decode_header(raw_val_str)
+            decoded_chunks: list[str] = []
+            for chunk, charset in decoded_parts:
+                if isinstance(chunk, str):
+                    decoded_chunks.append(chunk)
+                else:
+                    enc = charset or "utf-8"
+                    try:
+                        decoded_chunks.append(chunk.decode(enc, errors="replace"))
+                    except LookupError:
+                        decoded_chunks.append(chunk.decode("latin-1", errors="replace"))
+            orig_subject = "".join(decoded_chunks).strip()
+            new_subject = f"{sep_prefix}{orig_subject}" if orig_subject else prefix.strip()
+            encoded_val = _format_subject_header_value(new_subject)
+            rebuilt_lines.append(b"Subject: " + encoded_val.replace(b"\n", eol))
+        else:
+            rebuilt_lines.extend(group)
+
+    if not found_subject:
+        encoded_val = _format_subject_header_value(prefix.strip())
+        subject_line = b"Subject: " + encoded_val.replace(b"\n", eol)
+        if rebuilt_lines == [b""]:
+            rebuilt_lines = [subject_line]
+        else:
+            rebuilt_lines.append(subject_line)
+
+    return eol.join(rebuilt_lines) + rest
+
+
 def clean_message_headers(
     raw_bytes: bytes,
     *,
     cleanup_from: str = DEFAULT_CLEANUP_FROM,
     cleanup_date: str | None = None,
 ) -> bytes:
-    """Ensure ``Message-ID``, ``Date``, and ``From`` headers are valid RFC 5322 headers.
+    """Ensure ``Message-ID``, ``Date``, ``From``, NUL bytes, and oversized headers are Gmail-safe.
 
-    Uses ``email.policy.compat32`` throughout parsing and ``BytesGenerator``
-    serialization so raw 8-bit / ISO-8859-1 bodies and headers never raise
-    ``UnicodeEncodeError``.
+    Opt-in only (``--cleanup``) so normal restores never pay MIME-parsing overhead
+    or modify original message bytes. Uses ``email.policy.compat32`` throughout
+    parsing and ``BytesGenerator`` serialization so raw 8-bit / ISO-8859-1 bodies
+    and headers never raise ``UnicodeEncodeError``.
     """
+    changes: list[str] = []
+
+    # 0. Strip bare NUL bytes that Gmail rejects with 400
+    if b"\x00" in raw_bytes:
+        raw_bytes = raw_bytes.replace(b"\x00", b"")
+        changes.append("stripped nul bytes")
+
     omsg = email.message_from_bytes(raw_bytes, policy=email.policy.compat32)
     orig_id = omsg["message-id"]
     orig_date = omsg["date"]
     orig_from = omsg["from"]
-
-    changes: list[str] = []
 
     # 1. Message-ID
     _, orig_id_addr = email.utils.parseaddr(orig_id or "")
@@ -133,7 +230,33 @@ def clean_message_headers(
             omsg.add_header("From", new_from)
             changes.append("added from")
 
-    # 4. Audit trail headers
+    # 4. Repair oversized individual headers (>32,768 bytes — Google's single-header limit)
+    raw_headers = list(omsg.items())
+    oversized_found = False
+    rebuilt_headers: list[tuple[str, str]] = []
+    for hdr_name, hdr_val in raw_headers:
+        val_bytes = str(hdr_val).encode("utf-8", errors="surrogateescape")
+        if len(val_bytes) > GMAIL_MAX_SINGLE_HEADER_BYTES:
+            oversized_found = True
+            lower_name = hdr_name.lower()
+            if lower_name == "bcc":
+                changes.append("removed oversized bcc")
+                continue
+            suffix = "... [truncated by GYB]"
+            cut = _TRUNCATED_HEADER_SAFE_BYTES - len(suffix)
+            truncated_str = val_bytes[:cut].decode("utf-8", errors="ignore") + suffix
+            rebuilt_headers.append((hdr_name, truncated_str))
+            changes.append(f"truncated oversized {lower_name}")
+        else:
+            rebuilt_headers.append((hdr_name, str(hdr_val)))
+
+    if oversized_found:
+        for hdr_name in list(omsg.keys()):
+            del omsg[hdr_name]
+        for hdr_name, hdr_val in rebuilt_headers:
+            omsg[hdr_name] = hdr_val
+
+    # 5. Audit trail headers
     if changes:
         omsg.add_header("X-GYB-Changes", ", ".join(changes))
         omsg.add_header("X-GYB-Changes-Made", email.utils.formatdate(localtime=True))
@@ -151,6 +274,8 @@ def clean_message_headers(
 __all__ = [
     "DEFAULT_CLEANUP_DATE",
     "DEFAULT_CLEANUP_FROM",
+    "GMAIL_MAX_SINGLE_HEADER_BYTES",
+    "add_subject_prefix",
     "clean_message_headers",
     "sanitize_from_header",
 ]

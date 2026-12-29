@@ -441,3 +441,36 @@ def test_thread_safe_authorized_http_coalesces_concurrent_401_refreshes() -> Non
     assert all(status == 200 and data == b"stream-payload" for status, data in outcomes)
     # All 8 streams hit 401 simultaneously, yet credentials.refresh() ran EXACTLY ONCE!
     assert refresh_calls == 1
+
+
+def test_gyb_http_evicts_pooled_connections_on_transport_error_preserving_certs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression (#583): WiFi/socket drops evict dead pooled connections without wiping mTLS certs
+    http = GybHttp()
+    http_any: Any = http
+
+    closed: list[str] = []
+
+    class _DummyConn:
+        def __init__(self, label: str) -> None:
+            self._label = label
+
+        def close(self) -> None:
+            closed.append(self._label)
+
+    http_any.connections = {"https:gmail.googleapis.com": _DummyConn("c1")}
+    http_any.add_certificate("client.key", "client.pem", "")
+
+    def _boom(*_a: Any, **_kw: Any) -> Any:
+        raise ConnectionResetError("Connection reset by peer")
+
+    monkeypatch.setattr(modern_httplib2.Http, "request", _boom)
+
+    with pytest.raises(ConnectionResetError):
+        http.request("https://gmail.googleapis.com/gmail/v1/users/me/messages")
+
+    assert closed == ["c1"]
+    assert http_any.connections == {}
+    # mTLS certificate registry stays intact for subsequent retry on fresh socket
+    assert len(http_any.certificates.credentials) == 1

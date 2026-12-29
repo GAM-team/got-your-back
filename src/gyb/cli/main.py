@@ -51,7 +51,7 @@ from gyb.cli.restore_cmd import (
     restore_group_command,
     restore_mbox_command,
 )
-from gyb.cli.storage_cmd import reindex_command, upgrade_db_command
+from gyb.cli.storage_cmd import export_mbox_command, reindex_command, upgrade_db_command
 from gyb.config.paths import resolve_config_dir
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import GybError, TransportError
@@ -222,6 +222,7 @@ def _register_builtin_commands() -> None:
     cli.add_command(restore_group_command, name="restore-group")
     cli.add_command(reindex_command, name="reindex")
     cli.add_command(upgrade_db_command, name="upgrade-db")
+    cli.add_command(export_mbox_command, name="export-mbox")
     cli.add_command(count_command, name="count")
     cli.add_command(estimate_command, name="estimate")
     cli.add_command(quota_command, name="quota")

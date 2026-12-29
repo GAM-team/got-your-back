@@ -128,7 +128,7 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | `gyb backup` | Incrementally back up Gmail messages and refresh labels | `-f/--folder` (`--local-folder`), `-q/--search` *(default: `-is:chat`)*, `--spam-trash`, `--fast-incremental`, `--max-streams` (`--batch-size`) `1..1000` *(default: `16`)*, `--memory-limit MB`, `--report-file`, `--report-location`, `--no-report` |
 | `gyb restore` | Restore a GYB SQLite + `.eml` backup into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--dedupe`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--extra-reserved-labels`, `--extra-system-labels`, `--max-streams` (`--batch-size`) `1..1000` *(default: `8`)*, `--memory-limit MB`, `--import-mode auto\|json\|multipart\|resumable` *(default: `auto`)*, `--upload-compression auto\|on\|off` (`-z/--compress-uploads`, `--no-compress-uploads`), `--read-only`, `--report-file`, `--report-location`, `--no-report` |
 | `gyb restore-mbox` | Restore `.mbox`, `.mbx`, or `.eml` files (Google Takeout with 73-language `X-Gmail-Labels`, Google Vault XML/CSV metadata + `^DELETED`/`^OPENED`, or standard mbox) | Same options as `gyb restore` |
-| `gyb restore-group` | Restore a GYB SQLite backup or mbox/eml folder into a Google Workspace Group archive | `-e GROUP_EMAIL`, `--use-admin ADMIN_EMAIL`, `-f/--folder`, `--no-resume`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--read-only`, `--report-file`, `--report-location`, `--no-report` |
+| `gyb restore-group` | Restore a GYB SQLite backup or mbox/eml folder into a Google Workspace Group archive | `-e GROUP_EMAIL`, `--use-admin ADMIN_EMAIL`, `-f/--folder`, `--no-resume`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--subject-prefix PREFIX`, `--read-only`, `--report-file`, `--report-location`, `--no-report` |
 
 ### Mailbox Inspection & Purge
 
@@ -153,6 +153,7 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | :--- | :--- | :--- |
 | `gyb reindex` | Reconcile `.eml` files on disk with `msg-db.sqlite`, backfill missing metadata (`rfc822_msgid`, `size_bytes`, `sha256`, `gmail_id`), and index untracked `.eml` files | `-f/--folder`, `--verify-hashes`, `--prune-missing` |
 | `gyb upgrade-db` | Explicitly inspect or upgrade a GYB 1.9x `msg-db.sqlite` (v3–v6) to v200 | `-f/--folder`, `--dry-run`, `--keep-backup / --no-keep-backup` *(default: `--keep-backup`)* |
+| `gyb export-mbox` | Offline read-only export from a GYB backup to Takeout-compatible `.mbox` *(not recommended unless MBOX format is strictly required)* | `-f/--folder`, `-o/--output PATH`, `--label LABEL` *(repeatable)*, `--after YYYY-MM-DD`, `--before YYYY-MM-DD`, `--max-size-mb N`, `--overwrite` |
 
 ### Authentication & GCP Project Setup
 
