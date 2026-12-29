@@ -616,15 +616,23 @@ def run_refresh(
             for attempt in range(max(1, max_imap_polls)):
                 if propagation_delay > 0:
                     sleeper(propagation_delay)
-                token = str(creds_any.token or "")
-                try:
-                    entries = imap_fetcher(email, token)
-                except imaplib.IMAP4.error as exc:
-                    if "AUTHENTICATIONFAILED" in str(exc).upper():
-                        creds_any.refresh(auth_req)
-                        token = str(creds_any.token or "")
+                for net_try in range(3):
+                    token = str(creds_any.token or "")
+                    try:
                         entries = imap_fetcher(email, token)
-                    else:
+                        break
+                    except imaplib.IMAP4.error as exc:
+                        if "AUTHENTICATIONFAILED" in str(exc).upper() and net_try < 2:
+                            creds_any.refresh(auth_req)
+                            continue
+                        if net_try < 2:
+                            sleeper(2.0 * (2**net_try))
+                            continue
+                        raise
+                    except (TimeoutError, OSError):
+                        if net_try < 2:
+                            sleeper(2.0 * (2**net_try))
+                            continue
                         raise
                 snapshot = frozenset(e.mailbox_name for e in entries)
                 if snapshot != prev_snapshot or attempt == max_imap_polls - 1:
