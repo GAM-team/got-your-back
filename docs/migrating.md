@@ -4,7 +4,7 @@
 
 1. **Your existing backups & Gmail logins:** **Nothing.** Your `.eml` files stay untouched, backup databases upgrade automatically (after saving a `.v1.bak` safety copy), and saved `<email>.cfg` logins import automatically.
 2. **Your commands & scripts:** Switch `--action <name>` to a subcommand (`gyb backup -e you@gmail.com`). Add `-y` to scripted `purge` commands.
-3. **Workspace service accounts (`oauth2service.json`):** Either point `GOOGLE_APPLICATION_CREDENTIALS` at your existing key file, or switch to keyless `gcloud` sign-in (recommended).
+3. **Workspace service accounts (`oauth2service.json`):** Switch to keyless `gcloud` sign-in (recommended), or point `GOOGLE_APPLICATION_CREDENTIALS` at your existing key file.
 
 ---
 
@@ -60,23 +60,7 @@ You do **not** need to re-download anything.
 
 For security, GYB 2.0 no longer auto-loads `oauth2service.json` from its folder. Choose one option:
 
-### Option A: Quickest Drop-In (Keep Existing Key File)
-
-Set `GOOGLE_APPLICATION_CREDENTIALS` to your existing `oauth2service.json`:
-
-```bash
-# macOS / Linux
-export GOOGLE_APPLICATION_CREDENTIALS="/path/to/oauth2service.json"
-gyb check-service-account -e user@yourdomain.com -s
-```
-
-```powershell
-# Windows PowerShell
-$env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\oauth2service.json"
-gyb check-service-account -e user@yourdomain.com -s
-```
-
-### Option B: Switch to Keyless Sign-In (Recommended)
+### Option A: Switch to Keyless Sign-In (Recommended)
 
 Eliminate the static JSON key file completely using the [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk/docs/install):
 
@@ -98,6 +82,22 @@ Eliminate the static JSON key file completely using the [Google Cloud CLI (`gclo
    ```bash
    gyb check-service-account -e user@yourdomain.com -s
    ```
+
+### Option B: Temporary Drop-In (Keep Existing Key File)
+
+If you need to keep using your existing `oauth2service.json` while transitioning to keyless sign-in, set `GOOGLE_APPLICATION_CREDENTIALS`:
+
+```bash
+# macOS / Linux
+export GOOGLE_APPLICATION_CREDENTIALS="/path/to/oauth2service.json"
+gyb check-service-account -e user@yourdomain.com -s
+```
+
+```powershell
+# Windows PowerShell
+$env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\oauth2service.json"
+gyb check-service-account -e user@yourdomain.com -s
+```
 
 For CI/CD or Google Cloud VM setups, see the [Installation & Setup Guide](installation.md#4-first-time-setup-google-workspace-admins).
 
