@@ -58,7 +58,8 @@ def test_ci_workflow_covers_lint_types_python_matrix_and_wif_live_tests() -> Non
         "uv run pyright",
         "mypy --strict src tests",
         "ubuntu-latest",
-        "macos-15",
+        "macos-26",
+        "xcode-27",
         "windows-latest",
         '"3.11"',
         '"3.12"',
@@ -79,9 +80,10 @@ def test_ci_workflow_covers_lint_types_python_matrix_and_wif_live_tests() -> Non
 
     assert "--action" not in content
     assert "gyb.py" not in content
-    # L-shaped matrix: only 1 macos-15 and 1 windows-latest unit-test shard (latest Python)
+    # L-shaped matrix: macOS and Windows run only latest Python
     assert content.count("os: ubuntu-latest") == 4
-    assert content.count("os: macos-15") == 1
+    assert content.count("os: macos-26") == 1
+    assert content.count("os: xcode-27") == 1
     assert content.count("os: windows-latest") == 1
 
 
