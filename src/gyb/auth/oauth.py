@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import secrets
-import sys
 import time
 import urllib.parse
 import webbrowser
@@ -78,9 +77,22 @@ def load_client_secrets(config_dir: Path) -> ClientSecrets:
     """Load OAuth 2.0 client metadata from ``<config_dir>/client_secrets.json``."""
     secrets_path = config_dir / CLIENT_SECRETS_FILENAME
     if not secrets_path.is_file():
+        cwd_candidate = Path.cwd() / CLIENT_SECRETS_FILENAME
+        cwd_hint = ""
+        if cwd_candidate.is_file():
+            try:
+                if cwd_candidate.parent.resolve() != config_dir.resolve():
+                    cwd_hint = (
+                        f"\nFound {CLIENT_SECRETS_FILENAME} in the current directory "
+                        f"({cwd_candidate.parent}); pass '--config-dir .' or move your "
+                        f"1.9x config files into {config_dir}."
+                    )
+            except OSError:
+                pass
         raise MissingClientSecretsError(
             f"OAuth client secrets file not found: {secrets_path}\n"
             "Run 'gyb project create' or download a Desktop OAuth client JSON to this path."
+            f"{cwd_hint}"
         )
 
     try:
@@ -181,11 +193,7 @@ def is_headless_environment(
         or os.environ.get("SSH_CONNECTION")
         or os.environ.get("SSH_CLIENT")
     ):
-        has_gui = bool(
-            os.environ.get("DISPLAY")
-            or os.environ.get("WAYLAND_DISPLAY")
-            or sys.platform == "darwin"
-        )
+        has_gui = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
         if not has_gui:
             return True
     return False

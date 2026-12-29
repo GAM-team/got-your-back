@@ -62,6 +62,44 @@ class TestRootVersionAndHelp:
         assert bare_result.exit_code == 0
         assert "Usage:" in bare_result.output
 
+    def test_legacy_198_invocations_fail_with_syntax_guidance(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+    ) -> None:
+        # 1. Implicit backup (gyb --email u@d [-s]) must NOT silently exit 0
+        res_implicit = cli_runner.invoke(cli, ["--email", "alice@example.com", "-s"])
+        assert res_implicit.exit_code == 3
+        assert "Missing subcommand" in res_implicit.output
+        assert "gyb backup -e alice@example.com -s" in res_implicit.output
+        assert "MIGRATING.md" in res_implicit.output
+
+        # 2. Legacy --action flag
+        res_action = cli_runner.invoke(cli, ["--email", "alice@example.com", "--action", "restore"])
+        assert res_action.exit_code == 3
+        assert "replaced '--action <command>' with positional subcommands" in res_action.output
+        assert "gyb restore -e <email>" in res_action.output
+        assert "MIGRATING.md" in res_action.output
+
+        # 3. Subcommand-only flag placed before subcommand
+        res_order = cli_runner.invoke(
+            cli, ["--email", "alice@example.com", "--local-folder", "./bak", "backup"]
+        )
+        assert res_order.exit_code == 3
+        assert "Option '--local-folder' must be placed after a subcommand" in res_order.output
+        assert "MIGRATING.md" in res_order.output
+
+        # 4. Retired 1.9x commands (direct & via --action)
+        for args, expected in (
+            (["backup-chat", "-e", "alice@example.com"], "Chats_restored"),
+            (["--action", "split-mbox"], "export-mbox --max-size-mb"),
+            (["split-mbox", "-f", "./bak"], "restore-mbox"),
+        ):
+            res_ret = cli_runner.invoke(cli, args)
+            assert res_ret.exit_code == 3
+            assert expected in res_ret.output
+            assert "MIGRATING.md" in res_ret.output
+
 
 class TestSharedOptionsMerging:
     """Verify global flags work before, after, or split across root and subcommand."""

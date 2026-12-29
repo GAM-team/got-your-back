@@ -37,14 +37,12 @@ class ReportOptions:
     """User-configurable HTML report output controls."""
 
     enabled: bool = True
-    report_file: Path | None = None
-    report_location: Path | None = None
+    report_path: Path | None = None
+    report_is_dir: bool = False
 
     def __post_init__(self) -> None:
-        if not self.enabled and (self.report_file is not None or self.report_location is not None):
-            raise ConfigError("Cannot combine --no-report with --report-file or --report-location.")
-        if self.report_file is not None and self.report_location is not None:
-            raise ConfigError("Cannot combine --report-file with --report-location.")
+        if not self.enabled and self.report_path is not None:
+            raise ConfigError("Cannot combine --no-report with --report.")
 
 
 @dataclass(slots=True, frozen=True)
@@ -147,26 +145,42 @@ def is_env_report_disabled() -> bool:
 
 def resolve_report_options(
     *,
-    report_file: Path | None = None,
-    report_location: Path | None = None,
+    report: str | Path | None = None,
     no_report: bool = False,
+    quiet: bool = False,
 ) -> ReportOptions:
-    """Build validated ``ReportOptions`` respecting CLI flags and ``GYB_NO_REPORT``."""
+    """Build validated ``ReportOptions`` respecting ``--report``, ``--no-report``, ``--quiet``,
+    and ``GYB_NO_REPORT``.
+
+    - ``--quiet`` and ``GYB_NO_REPORT=1`` suppress automatic HTML report generation unless
+      ``--report PATH`` is explicitly supplied.
+    - ``--report PATH`` accepts an absolute or relative file path, or a directory path
+      (existing directory or trailing ``/`` / ``\\``).
+    """
+    explicit_path: Path | None = None
+    is_dir_hint = False
+    if report is not None:
+        raw_str = str(report)
+        if not raw_str.strip():
+            raise ConfigError("--report path cannot be empty.")
+        is_dir_hint = raw_str.endswith(("/", "\\"))
+        explicit_path = Path(raw_str).expanduser()
+
     if no_report:
         return ReportOptions(
             enabled=False,
-            report_file=report_file.expanduser() if report_file is not None else None,
-            report_location=report_location.expanduser() if report_location is not None else None,
+            report_path=explicit_path,
+            report_is_dir=is_dir_hint,
         )
-    explicit_file = report_file.expanduser() if report_file is not None else None
-    explicit_dir = report_location.expanduser() if report_location is not None else None
-    if explicit_file is None and explicit_dir is None and is_env_report_disabled():
+    if explicit_path is not None:
+        return ReportOptions(
+            enabled=True,
+            report_path=explicit_path,
+            report_is_dir=is_dir_hint,
+        )
+    if quiet or is_env_report_disabled():
         return ReportOptions(enabled=False)
-    return ReportOptions(
-        enabled=True,
-        report_file=explicit_file,
-        report_location=explicit_dir,
-    )
+    return ReportOptions(enabled=True)
 
 
 def _truncate(text: str, limit: int = _MAX_HEADER_PREVIEW) -> str:
@@ -744,35 +758,47 @@ def render_html_report(data: RunReportData) -> str:
 
 
 def write_html_report(data: RunReportData, report_opts: ReportOptions) -> Path | None:
-    """Write an HTML report atomically according to ``report_opts`` and return its path."""
+    """Write an HTML report atomically according to ``report_opts`` and return its full path."""
     if not report_opts.enabled:
         return None
 
-    if report_opts.report_file is not None:
-        target = report_opts.report_file
+    if report_opts.report_path is not None:
+        if report_opts.report_is_dir or report_opts.report_path.is_dir():
+            target = build_default_report_path(
+                action=data.action,
+                target_email=data.target_email,
+                timestamp=data.finished_at,
+                report_location=report_opts.report_path,
+            )
+        else:
+            target = report_opts.report_path
     else:
         target = build_default_report_path(
             action=data.action,
             target_email=data.target_email,
             timestamp=data.finished_at,
-            report_location=report_opts.report_location,
         )
 
-    target.parent.mkdir(parents=True, exist_ok=True)
+    resolved_target = target.resolve()
+    resolved_target.parent.mkdir(parents=True, exist_ok=True)
     rendered = render_html_report(data)
 
-    fd, tmp_name = tempfile.mkstemp(prefix=".gyb-report-", suffix=".html.tmp", dir=target.parent)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".gyb-report-",
+        suffix=".html.tmp",
+        dir=resolved_target.parent,
+    )
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(rendered)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_path, target)
+        os.replace(tmp_path, resolved_target)
     except OSError:
         tmp_path.unlink(missing_ok=True)
         raise
-    return target
+    return resolved_target
 
 
 def format_failure_cli_detail(failure: MessageFailure) -> str:

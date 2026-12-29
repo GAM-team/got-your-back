@@ -238,6 +238,12 @@ if [ "$upgrade_only" = true ]; then
     exit 1
   fi
 
+  if [ -f "$target_dir/gyb/oauth2service.json" ] || compgen -G "$target_dir/gyb/*.cfg" > /dev/null 2>&1; then
+    echo_yellow "NOTE (Upgrading from GYB 1.9x -> 2.0): GYB 2.0 uses subcommands (e.g. 'gyb backup -e user@domain.com')"
+    echo_yellow "instead of '--action', and keyless Google ADC instead of auto-loading oauth2service.json."
+    echo_yellow "See MIGRATING.md: https://github.com/GAM-team/got-your-back/blob/main/MIGRATING.md"
+  fi
+
   echo_green "GYB upgrade complete!"
   exit 0
 fi
@@ -336,8 +342,11 @@ while $project_created; do
         read -p "Please enter the email address of a regular Google Workspace user: " regularuser
       fi
       echo_yellow "Note: GYB 2.0 uses keyless Google Application Default Credentials (ADC) for service accounts."
-      echo_yellow "Ensure ADC is configured (e.g. 'gcloud auth application-default login') before checking scopes."
-      echo_yellow "Checking service account scopes. This will fail the first time. Follow the steps to authorize and retry. It can take a few minutes for scopes to PASS after they've been authorized in the admin console."
+      echo_yellow "Before checking scopes, ensure Google Cloud CLI (gcloud) ADC is configured in another terminal, e.g.:"
+      echo_yellow "  gcloud auth application-default login --impersonate-service-account=gyb-sa@<project-id>.iam.gserviceaccount.com"
+      echo_yellow "(or export GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json). Running check-service-account will also"
+      echo_yellow "print a pre-populated Google Workspace Admin Console Domain-Wide Delegation URL if needed."
+      read -p "Press Enter when ready to run 'gyb auth check-service-account -e $regularuser -s'... " _ready
       "$target_dir/gyb/gyb" auth check-service-account -e "$regularuser" -s
       rc=$?
       if (( $rc == 0 )); then

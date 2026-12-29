@@ -187,8 +187,7 @@ def export_mbox_command(
     before: str | None,
     max_size_mb: int,
     overwrite: bool,
-    report_file: Path | None,
-    report_location: Path | None,
+    report: str | None,
     no_report: bool,
 ) -> None:
     """Export a local GYB backup read-only to Takeout-compatible MBOX format."""
@@ -196,11 +195,11 @@ def export_mbox_command(
 
     opts = get_global_options(ctx)
     rep_opts = resolve_report_options(
-        report_file=report_file,
-        report_location=report_location,
+        report=report,
         no_report=no_report,
+        quiet=opts.quiet,
     )
-    report = run_export_mbox(
+    export_report = run_export_mbox(
         opts,
         ExportMboxOptions(
             folder=folder,
@@ -213,9 +212,10 @@ def export_mbox_command(
             report=rep_opts,
         ),
     )
-    if report.skipped_missing_files:
+    if export_report.skipped_missing_files:
         raise PartialFailureError(
-            f"MBOX export completed with {report.skipped_missing_files} missing/unreadable file(s)."
+            f"MBOX export completed with {export_report.skipped_missing_files} "
+            "missing/unreadable file(s)."
         )
 
 

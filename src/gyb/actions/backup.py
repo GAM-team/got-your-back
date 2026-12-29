@@ -149,7 +149,11 @@ def run_backup(
         if backup_opts.folder is not None
         else default_backup_folder(email)
     )
-    report_opts = backup_opts.report if backup_opts.report is not None else resolve_report_options()
+    report_opts = (
+        backup_opts.report
+        if backup_opts.report is not None
+        else resolve_report_options(quiet=opts.quiet)
+    )
     failures: list[MessageFailure] = []
     bytes_backed_up = 0
     client = (

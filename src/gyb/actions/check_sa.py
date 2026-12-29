@@ -328,6 +328,10 @@ def run_check_service_account(
     auth_request = google_auth_httplib2.Request(http_obj)
     rate_limiter = limiter if limiter is not None else AdaptiveRateLimiter()
 
+    use_readonly = readonly or is_readonly_scope_enabled(opts)
+    scope_map = DWD_READONLY_CHECK_SCOPES if use_readonly else DWD_CHECK_SCOPES
+    all_scopes = tuple(sorted(set(scope_map.values())))
+
     try:
         source_creds = load_adc_source_credentials(
             ADC_IAM_SCOPES,
@@ -340,11 +344,24 @@ def run_check_service_account(
             raise LegacyServiceAccountFileError(
                 format_legacy_migration_message(legacy_path, client_email)
             ) from exc
-        raise AuthError(
-            "No Application Default Credentials (ADC) found. Configure ADC via "
-            "'gcloud auth application-default login --impersonate-service-account=<sa@...>', "
-            "Workload Identity Federation, GOOGLE_APPLICATION_CREDENTIALS, or 'gyb project create'."
-        ) from exc
+        project_cfg = load_project_config(opts.config_dir)
+        sa_hint = opts.service_account_email or project_cfg.service_account_email or "<sa@...>"
+        msg_lines = [
+            "No Application Default Credentials (ADC) found. Configure ADC via:",
+            f"  gcloud auth application-default login --impersonate-service-account={sa_hint}",
+            "(or Workload Identity Federation, GOOGLE_APPLICATION_CREDENTIALS, or "
+            "'gyb project create').",
+        ]
+        if project_cfg.service_account_client_id:
+            dwd_url = build_dwd_admin_url(project_cfg.service_account_client_id, all_scopes)
+            msg_lines.extend(
+                [
+                    "",
+                    "You can also authorize Domain-Wide Delegation in Google Workspace Admin now:",
+                    f"  {dwd_url}",
+                ]
+            )
+        raise AuthError("\n".join(msg_lines)) from exc
 
     sa_email = resolve_service_account_email(
         source_creds,
@@ -353,6 +370,12 @@ def run_check_service_account(
         auth_request=auth_request,
     )
     if not isinstance(source_creds, service_account.Credentials) and sa_email is None:
+        legacy = detect_legacy_service_account_file(opts.config_dir, cwd=cwd, exe_dir=exe_dir)
+        if legacy is not None:
+            legacy_path, client_email = legacy
+            raise LegacyServiceAccountFileError(
+                format_legacy_migration_message(legacy_path, client_email)
+            )
         raise AuthError(
             "Application Default Credentials do not include a service account email. "
             "Specify --service-account-email <sa@project.iam.gserviceaccount.com> "
@@ -374,9 +397,6 @@ def run_check_service_account(
         else build_google_service("oauth2", "v2", http=http_obj, config_dir=opts.config_dir)
     )
 
-    use_readonly = readonly or is_readonly_scope_enabled(opts)
-    scope_map = DWD_READONLY_CHECK_SCOPES if use_readonly else DWD_CHECK_SCOPES
-    all_scopes = tuple(sorted(set(scope_map.values())))
     mode_note = " (read-only scopes)" if use_readonly else ""
     output_fn(f"Checking service account DwD for {target_email}{mode_note}...")
 

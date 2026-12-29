@@ -27,7 +27,11 @@ from gyb.cli.auth_cmd import (
     auth_revoke_command,
 )
 from gyb.cli.backup_cmd import backup_command
-from gyb.cli.common import common_options, get_global_options
+from gyb.cli.common import (
+    common_options,
+    get_global_options,
+    has_commandline_global_options,
+)
 from gyb.cli.labels_cmd import (
     labels_create_command,
     labels_group,
@@ -52,9 +56,74 @@ from gyb.cli.restore_cmd import (
     restore_mbox_command,
 )
 from gyb.cli.storage_cmd import export_mbox_command, reindex_command, upgrade_db_command
+from gyb.config.constants import AuthMode
 from gyb.config.paths import resolve_config_dir
 from gyb.config.settings import GlobalOptions
-from gyb.exceptions import GybError, TransportError
+from gyb.exceptions import ConfigError, GybError, TransportError
+
+MIGRATION_GUIDE_URL = "https://github.com/GAM-team/got-your-back/blob/main/MIGRATING.md"
+
+_ROOT_VALUE_OPTIONS: frozenset[str] = frozenset(
+    {
+        "-e",
+        "--email",
+        "--auth-mode",
+        "--service-account-email",
+        "--use-admin",
+        "--config-dir",
+        "--config-folder",
+        "--tls-min-version",
+        "--tls-max-version",
+        "--ca-file",
+        "--log-file",
+    }
+)
+
+_SUBCOMMAND_ONLY_FLAGS: frozenset[str] = frozenset(
+    {
+        "-f",
+        "--folder",
+        "--local-folder",
+        "-q",
+        "--search",
+        "--fast-incremental",
+        "--memory-limit",
+        "--batch-size",
+        "--max-streams",
+        "--spam-trash",
+        "--noresume",
+        "--no-resume",
+        "--label-restored",
+        "--label-prefix",
+        "--strip-labels",
+        "--vault",
+        "--cleanup",
+        "--cleanup-date",
+        "--cleanup-from",
+        "--extra-reserved-labels",
+        "--extra-system-labels",
+        "--read-only",
+        "--dedupe",
+        "--subject-prefix",
+        "--report",
+        "--no-report",
+    }
+)
+
+_RETIRED_COMMAND_MESSAGES: dict[str, str] = {
+    "backup-chat": (
+        "'backup-chat' was removed in GYB 2.0 because legacy Gmail/Hangouts chat backup is "
+        "deprecated ('gyb backup' skips CHAT messages by default via '-q \"-is:chat\"'; "
+        "existing backups containing CHAT labels still restore to 'Chats_restored').\n"
+        f"See MIGRATING.md ({MIGRATION_GUIDE_URL})."
+    ),
+    "split-mbox": (
+        "'split-mbox' was removed in GYB 2.0. 'gyb restore-mbox' streams arbitrarily large MBOX "
+        "files natively without splitting, and 'gyb export-mbox --max-size-mb N' can split "
+        "exports from a GYB backup.\n"
+        f"See MIGRATING.md ({MIGRATION_GUIDE_URL})."
+    ),
+}
 
 
 def _safe_pkg_version(name: str) -> str:
@@ -109,7 +178,54 @@ def format_tls_probe_line(opts: GlobalOptions, *, timeout: float = 3.0) -> str:
 
 
 class GybGroup(click.Group):
-    """Root Click group with deterministic ``GybError`` and ``KeyboardInterrupt`` handling."""
+    """Root Click group with deterministic ``GybError``, 1.9x migration hints, and Ctrl-C."""
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        idx = 0
+        while idx < len(args):
+            token = args[idx]
+            if token == "--":
+                break
+            if token in self.commands:
+                break
+            if token in _RETIRED_COMMAND_MESSAGES:
+                raise ConfigError(_RETIRED_COMMAND_MESSAGES[token])
+            if token == "--action" or token.startswith("--action="):
+                if token.startswith("--action="):
+                    action_val = token.split("=", 1)[1].strip()
+                elif idx + 1 < len(args) and not args[idx + 1].startswith("-"):
+                    action_val = args[idx + 1].strip()
+                else:
+                    action_val = ""
+                if action_val in _RETIRED_COMMAND_MESSAGES:
+                    raise ConfigError(_RETIRED_COMMAND_MESSAGES[action_val])
+                subcmd = action_val or "backup"
+                raise ConfigError(
+                    "GYB 2.0 replaced '--action <command>' with positional subcommands.\n"
+                    f"Use:  gyb {subcmd} -e <email> [OPTIONS]\n"
+                    f"See MIGRATING.md ({MIGRATION_GUIDE_URL}) or run 'gyb --help'."
+                )
+            flag_name = token.split("=", 1)[0]
+            if flag_name in _SUBCOMMAND_ONLY_FLAGS:
+                raise ConfigError(
+                    f"Option '{flag_name}' must be placed after a subcommand in GYB 2.0.\n"
+                    f"Example:  gyb backup -e <email> {flag_name} ...\n"
+                    f"See MIGRATING.md ({MIGRATION_GUIDE_URL}) or run 'gyb --help'."
+                )
+            if token in _ROOT_VALUE_OPTIONS:
+                idx += 2
+                continue
+            idx += 1
+        return super().parse_args(ctx, args)
+
+    def resolve_command(
+        self,
+        ctx: click.Context,
+        args: list[str],
+    ) -> tuple[str | None, click.Command | None, list[str]]:
+        if args and args[0] in _RETIRED_COMMAND_MESSAGES:
+            raise ConfigError(_RETIRED_COMMAND_MESSAGES[args[0]])
+        return super().resolve_command(ctx, args)
 
     def main(
         self,
@@ -200,6 +316,16 @@ def cli(
             click.echo(format_tls_probe_line(opts))
         ctx.exit(0)
     if ctx.invoked_subcommand is None:
+        if has_commandline_global_options(ctx):
+            opts = get_global_options(ctx)
+            email_hint = opts.email if opts.email else "<email>"
+            sa_hint = " -s" if opts.auth_mode == AuthMode.ADC else ""
+            raise ConfigError(
+                "Missing subcommand. GYB 2.0 changed from '--action' / implicit backup to "
+                "explicit subcommands.\n"
+                f"Correct syntax example:  gyb backup -e {email_hint}{sa_hint}\n"
+                f"See MIGRATING.md ({MIGRATION_GUIDE_URL}) or run 'gyb --help'."
+            )
         click.echo(ctx.get_help())
 
 

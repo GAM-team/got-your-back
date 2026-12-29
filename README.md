@@ -25,8 +25,16 @@
 Download the latest archive or installer for your platform from the [GitHub Releases](https://github.com/GAM-team/got-your-back/releases) page:
 
 - **Linux:** `gyb-<version>-linux-{x86_64,aarch64}-glibc*.tar.xz` (or `-legacy.tar.xz` staticx build for older glibc systems)
-- **macOS (Apple Silicon):** `gyb-<version>-macos-aarch64.tar.xz` (signed & Apple notarized)
+- **macOS (Apple Silicon, macOS 15 Sequoia or newer):** `gyb-<version>-macos-aarch64.tar.xz` (signed & Apple notarized; use Python source on older macOS releases)
 - **Windows:** `gyb-<version>-windows-{x86_64,arm64}.exe` (signed Inno Setup installer) or `.zip`
+
+Or run the Linux / macOS installer script:
+
+```bash
+bash <(curl -s -S -L https://raw.githubusercontent.com/GAM-team/got-your-back/main/install-gyb.sh)
+# Upgrade an existing binary installation without re-running setup:
+bash <(curl -s -S -L https://raw.githubusercontent.com/GAM-team/got-your-back/main/install-gyb.sh) -l
+```
 
 Verify your installation and TLS stack:
 
@@ -82,7 +90,7 @@ gyb --version
 
 ### Option 2: Google Workspace Admin (Keyless ADC / Service Account Impersonation / WIF)
 
-GYB 2.0 supports Domain-Wide Delegation without downloading static service account JSON private keys.
+GYB 2.0 supports Domain-Wide Delegation without downloading static service account JSON private keys. For local workstation impersonation, install the [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk/docs/install).
 
 1. **Bootstrap a GCP project with a keyless service account:**
    ```bash
@@ -125,10 +133,10 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 
 | Command | Description | Key Options |
 | :--- | :--- | :--- |
-| `gyb backup` | Incrementally back up Gmail messages and refresh labels | `-f/--folder` (`--local-folder`), `-q/--search` *(default: `-is:chat`)*, `--spam-trash`, `--fast-incremental`, `--max-streams` (`--batch-size`) `1..1000` *(default: `16`)*, `--memory-limit MB`, `--report-file`, `--report-location`, `--no-report` |
-| `gyb restore` | Restore a GYB SQLite + `.eml` backup into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--dedupe`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--extra-reserved-labels`, `--extra-system-labels`, `--max-streams` (`--batch-size`) `1..1000` *(default: `8`)*, `--memory-limit MB`, `--import-mode auto\|json\|multipart\|resumable` *(default: `auto`)*, `--upload-compression auto\|on\|off` (`-z/--compress-uploads`, `--no-compress-uploads`), `--read-only`, `--report-file`, `--report-location`, `--no-report` |
-| `gyb restore-mbox` | Restore `.mbox`, `.mbx`, or `.eml` files (Google Takeout with 73-language `X-Gmail-Labels`, Google Vault XML/CSV metadata + `^DELETED`/`^OPENED`, or standard mbox) | Same options as `gyb restore` |
-| `gyb restore-group` | Restore a GYB SQLite backup or mbox/eml folder into a Google Workspace Group archive | `-e GROUP_EMAIL`, `--use-admin ADMIN_EMAIL`, `-f/--folder`, `--no-resume`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--subject-prefix PREFIX`, `--read-only`, `--report-file`, `--report-location`, `--no-report` |
+| `gyb backup` | Incrementally back up Gmail messages and refresh labels | `-f/--folder` (`--local-folder`), `-q/--search` *(default: `-is:chat`)*, `--spam-trash`, `--fast-incremental`, `--max-streams` (`--batch-size`) `1..1000` *(default: `16`)*, `--memory-limit MB`, `--report PATH`, `--no-report` |
+| `gyb restore` | Restore a GYB SQLite + `.eml` backup into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--dedupe`, `--cleanup` *(repairs Date/From/Message-ID, NUL bytes, and `>32 KB` headers)*, `--cleanup-date`, `--cleanup-from`, `--extra-reserved-labels` *(repeatable)*, `--extra-system-labels` *(repeatable)*, `--max-streams` (`--batch-size`) `1..1000` *(default: `8`)*, `--memory-limit MB`, `--import-mode auto\|json\|multipart\|resumable` *(default: `auto`)*, `--upload-compression auto\|on\|off` (`-z/--compress-uploads`, `--no-compress-uploads`), `--read-only`, `--report PATH`, `--no-report` |
+| `gyb restore-mbox` | Restore `.mbox`, `.mbx`, or `.eml` files (Google Takeout with 79-language `X-Gmail-Labels`, Google Vault XML/CSV metadata + `^DELETED`/`^OPENED`, or standard mbox) | Same options as `gyb restore` |
+| `gyb restore-group` | Restore a GYB SQLite backup or mbox/eml folder into a Google Workspace Group archive | `-e GROUP_EMAIL`, `--use-admin ADMIN_EMAIL`, `-f/--folder`, `--no-resume`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--subject-prefix PREFIX`, `--read-only`, `--report PATH`, `--no-report` |
 
 ### Mailbox Inspection & Purge
 
@@ -153,7 +161,7 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | :--- | :--- | :--- |
 | `gyb reindex` | Reconcile `.eml` files on disk with `msg-db.sqlite`, backfill missing metadata (`rfc822_msgid`, `size_bytes`, `sha256`, `gmail_id`), and index untracked `.eml` files | `-f/--folder`, `--verify-hashes`, `--prune-missing` |
 | `gyb upgrade-db` | Explicitly inspect or upgrade a GYB 1.9x `msg-db.sqlite` (v3–v6) to v200 | `-f/--folder`, `--dry-run`, `--keep-backup / --no-keep-backup` *(default: `--keep-backup`)* |
-| `gyb export-mbox` | Offline read-only export from a GYB backup to Takeout-compatible `.mbox` *(not recommended unless MBOX format is strictly required)* | `-f/--folder`, `-o/--output PATH`, `--label LABEL` *(repeatable)*, `--after YYYY-MM-DD`, `--before YYYY-MM-DD`, `--max-size-mb N`, `--overwrite` |
+| `gyb export-mbox` | Offline read-only export from a GYB backup to Takeout-compatible `.mbox` *(not recommended unless MBOX format is strictly required)* | `-f/--folder`, `-o/--output PATH`, `--label LABEL` *(repeatable)*, `--after YYYY-MM-DD`, `--before YYYY-MM-DD`, `--max-size-mb N`, `--overwrite` (`--force`), `--report PATH`, `--no-report` |
 
 ### Authentication & GCP Project Setup
 
@@ -186,26 +194,27 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | `--no-http2` | `MODERN_HTTPLIB2_ENABLE_HTTP2=0` | HTTP/2 enabled | Disable HTTP/2 multistreaming and fall back to sequential single-connection HTTP/1.1 |
 | `--no-update-check` | `GYB_NO_UPDATE_CHECK=1` | Enabled | Skip the non-blocking 2-second release check |
 | `--headless` | — | `false` | Disable browser launch during OAuth, print the full URL, and prompt for redirect URL or code |
-| `--readonly-scope` | `[auth].adc_readonly` | `false` | Restrict ADC/service account Gmail scope to `gmail.readonly` (refuses write/destructive commands) |
+| `--readonly-scope` | — | `false` | Restrict ADC/service account Gmail scope to `gmail.readonly` (also configurable via `[auth].adc_readonly = true` in `config.toml`; refuses write/destructive commands) |
 | `--network-storage` | — | `false` | Use NAS/SMB/NFS/cloud-safe SQLite journaling (`DELETE`, 30s timeout) and retryable `.eml` I/O |
 | `--log-file` | — | — | Write structured diagnostic logs (with tokens/secrets redacted) to a file |
 | `--debug` | — | `false` | Enable verbose debug output and API pretty-printing |
-| `--quiet` | — | `false` | Suppress progress output and update check notices |
+| `--quiet` | — | `false` | Suppress progress output, update check notices, and automatic HTML report files (unless `--report PATH` is explicitly passed) |
 | `--version` | — | — | Print GYB, Python, `modern-httplib2`, TLS backend, and live Gmail TLS probe (add `--no-probe` to skip network probe) |
-| `--short-version` | — | — | Print the bare version string (e.g., `2.0.0`) |
+| `--short-version` | — | — | Print the bare version string (e.g., `2.2026.1229.1930`) |
 
 ### Config Directory & Hidden Control Files
 
 Default config directory resolution order:
 1. `--config-dir` / `--config-folder`
 2. `GYB_CONFIG_DIR`
-3. **Portable frozen binary fallback:** If running a compiled binary and the executable directory contains `client_secrets.json`, `config.toml`, `noupdatecheck.txt`, or `*.cfg`, GYB uses that directory.
+3. **Portable frozen binary fallback:** If running a compiled binary and the executable directory contains `client_secrets.json`, `config.toml`, `noupdatecheck.txt`, `oauth2service.json`, `nobrowser.txt`, `extra-args.txt`, or `*.cfg`, GYB uses that directory.
 4. **OS-native default:**
    - Linux / macOS: `$XDG_CONFIG_HOME/gyb` or `~/.config/gyb`
    - Windows: `%APPDATA%\gyb`
 
 Supported files and environment controls:
-- **`config.toml`:** Persists `[project]` defaults (`project_id`, `service_account_email`, `service_account_client_id`).
+- **`config.toml`:** Persists `[project]` defaults (`project_id`, `service_account_email`, `service_account_client_id`) and `[auth]` defaults (`adc_readonly = true`).
+- **HTML Run Reports (`--report PATH`, `--no-report`, `GYB_NO_REPORT=1`):** `backup`, `restore`, `restore-mbox`, `restore-group`, and `export-mbox` write a self-contained HTML5 summary report by default and print its full resolved path. Pass `--report PATH` (an absolute or relative file path, or a directory path) to choose where it is saved, or disable reports with `--no-report`, `GYB_NO_REPORT=1`, or `--quiet` (when `--report` is omitted).
 - **`extra-args.txt`:** Optional INI file with an `[extra-args]` section whose case-sensitive key/value pairs are appended to Google API requests.
 - **`<api>-<version>.json`:** Offline Google API discovery document fallback (e.g., `gmail-v1.json`) in the config directory.
 - **`nobrowser.txt`:** Sentinel file in the config directory (or beside a frozen binary) that forces headless OAuth URL paste-back mode.
@@ -223,7 +232,8 @@ Supported files and environment controls:
 | :---: | :--- |
 | `0` | Success |
 | `1` | General / Google API error |
-| `3` | Configuration error, invalid CLI arguments, missing folder, or failed `check-service-account` DwD check |
+| `2` | CLI syntax / argument parsing error (unknown flag, missing required option) |
+| `3` | Configuration error, legacy 1.9x CLI syntax, missing folder, or failed `check-service-account` DwD check |
 | `4` | Network/TLS transport error, unsupported/corrupt DB schema, or `Ctrl-C` interruption |
 | `5` | Account mismatch (backup belongs to another email), existing `client_secrets.json` guard, or invalid revoke mode |
 | `6` | Legacy `oauth2service.json` detected without ADC configured (prints migration commands) |

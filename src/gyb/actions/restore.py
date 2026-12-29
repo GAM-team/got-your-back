@@ -639,7 +639,9 @@ def run_restore(
     )
     _validate_restore_options(restore_opts, folder=folder, require_sqlite_db=True)
     report_opts = (
-        restore_opts.report if restore_opts.report is not None else resolve_report_options()
+        restore_opts.report
+        if restore_opts.report is not None
+        else resolve_report_options(quiet=opts.quiet)
     )
 
     client = (
@@ -868,7 +870,9 @@ def run_restore_mbox(
     )
     _validate_restore_options(restore_opts, folder=folder, require_sqlite_db=False)
     report_opts = (
-        restore_opts.report if restore_opts.report is not None else resolve_report_options()
+        restore_opts.report
+        if restore_opts.report is not None
+        else resolve_report_options(quiet=opts.quiet)
     )
 
     client = (

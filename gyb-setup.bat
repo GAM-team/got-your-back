@@ -60,8 +60,11 @@ if /I not "%yn%"=="y" (
 echo(
 set /p regularuser="Please enter the email address of a regular Google Workspace user: "
 echo Note: GYB 2.0 uses keyless Google Application Default Credentials (ADC) for service accounts.
-echo Ensure ADC is configured (e.g. 'gcloud auth application-default login') before checking scopes.
-echo Checking service account scopes. This will fail the first time. Follow the steps to authorize and retry. It can take a few minutes for scopes to PASS after they have been authorized in the admin console.
+echo Before checking scopes, configure ADC in another terminal using Google Cloud CLI (gcloud):
+echo   gcloud auth application-default login --impersonate-service-account=gyb-sa@^<project-id^>.iam.gserviceaccount.com
+echo (or set GOOGLE_APPLICATION_CREDENTIALS). Running check-service-account will also print a
+echo pre-populated Google Workspace Admin Console Domain-Wide Delegation link if needed.
+pause
 gyb auth check-service-account -e "%regularuser%" -s
 if not ERRORLEVEL 1 goto sadone
 echo(

@@ -13,7 +13,7 @@ def _suppress_default_html_reports(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevent unrelated tests from writing gyb-report-*.html files into the repo CWD.
 
     Tests that exercise default HTML report generation explicitly unset ``GYB_NO_REPORT``
-    (and ``chdir`` to ``tmp_path``) or pass ``--report-file`` / ``--report-location``.
+    (and ``chdir`` to ``tmp_path``) or pass ``--report``.
     """
     monkeypatch.setenv("GYB_NO_REPORT", "1")
 

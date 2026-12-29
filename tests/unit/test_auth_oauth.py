@@ -61,9 +61,28 @@ def _write_client_secrets(
     return path
 
 
-def test_load_client_secrets_installed_web_public_and_errors(isolated_env: Path) -> None:
+def test_load_client_secrets_installed_web_public_and_errors(
+    isolated_env: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     with pytest.raises(MissingClientSecretsError):
         load_client_secrets(isolated_env)
+
+    # CWD hint when client_secrets.json exists in current directory but not in config_dir
+    cwd_dir = tmp_path / "legacy-cwd"
+    cwd_dir.mkdir()
+    _write_client_secrets(cwd_dir, section="installed", client_secret="sec")
+    monkeypatch.chdir(cwd_dir)
+    with pytest.raises(MissingClientSecretsError, match="--config-dir \\."):
+        load_client_secrets(isolated_env)
+
+    # SSH without DISPLAY/WAYLAND_DISPLAY must always detect headless (including on macOS)
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 55555 10.0.0.2 22")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    assert is_headless_environment(isolated_env) is True
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
 
     # Installed with client_secret
     _write_client_secrets(isolated_env, section="installed", client_secret="sec")

@@ -712,14 +712,14 @@ class TestE2EProblemMboxHtmlReport:
                 "--label-restored",
                 "gyb-report-test",
                 "--no-resume",
-                "--report-file",
+                "--report",
                 str(report_file),
                 "--no-update-check",
             ],
         )
         assert res.exit_code == 7, res.output
         assert f"Restored {EXPECTED_GOOD_COUNT} message(s) to {TARGET_EMAIL}" in res.output
-        assert f"HTML report written to: {report_file}" in res.output
+        assert f"HTML report written to: {report_file.resolve()}" in res.output
         assert len(mock_google_server.messages) == EXPECTED_GOOD_COUNT
 
         assert_problem_mbox_html_report_valid(
@@ -776,7 +776,7 @@ class TestE2EProblemMboxHtmlReport:
                 "-z",
                 "--memory-limit",
                 "16",
-                "--report-file",
+                "--report",
                 str(report_file),
                 "--no-update-check",
             ],

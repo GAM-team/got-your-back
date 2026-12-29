@@ -311,6 +311,13 @@ def get_adc_credentials(
             auth_request=auth_request,
         )
     )
+    if not isinstance(source_creds, service_account.Credentials) and sa_email is None:
+        legacy = detect_legacy_service_account_file(config_dir, cwd=cwd, exe_dir=exe_dir)
+        if legacy is not None:
+            legacy_path, client_email = legacy
+            raise LegacyServiceAccountFileError(
+                format_legacy_migration_message(legacy_path, client_email)
+            )
     return create_delegated_credentials(
         source_creds,
         sa_email=sa_email,

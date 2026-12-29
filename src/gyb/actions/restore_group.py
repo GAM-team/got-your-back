@@ -339,7 +339,11 @@ def run_restore_group(
     )
     if not folder.exists():
         raise ConfigError(f"Local folder does not exist: {folder}")
-    report_opts = group_opts.report if group_opts.report is not None else resolve_report_options()
+    report_opts = (
+        group_opts.report
+        if group_opts.report is not None
+        else resolve_report_options(quiet=opts.quiet)
+    )
 
     client = (
         groups_client

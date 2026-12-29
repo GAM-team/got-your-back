@@ -328,7 +328,11 @@ def run_export_mbox(
         sys.stderr.flush()
 
     label_filter = {lbl.strip().lower() for lbl in export_opts.labels if lbl.strip()}
-    report_opts = export_opts.report if export_opts.report is not None else resolve_report_options()
+    report_opts = (
+        export_opts.report
+        if export_opts.report is not None
+        else resolve_report_options(quiet=opts.quiet)
+    )
     prog = (
         progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
     )

@@ -218,6 +218,22 @@ def test_adc_case_b_user_adc_without_sa_email_raises_actionable_error(
     assert "--service-account-email" in msg
     assert "GYB_SERVICE_ACCOUNT_EMAIL" in msg
 
+    # If an unmigrated legacy oauth2service.json is present alongside personal user ADC,
+    # surface LegacyServiceAccountFileError (exit 6) instead of generic AuthError.
+    (isolated_env / "oauth2service.json").write_text(
+        json.dumps({"client_email": "legacy-sa@old.iam.gserviceaccount.com"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        LegacyServiceAccountFileError, match=r"legacy-sa@old\.iam\.gserviceaccount\.com"
+    ):
+        get_adc_credentials(
+            "u@example.com",
+            [SCOPE_GMAIL_READONLY],
+            config_dir=isolated_env,
+            http=MagicMock(),
+        )
+
 
 def test_adc_case_c_detects_legacy_oauth2service_json_and_guides_migration(
     isolated_env: Path,

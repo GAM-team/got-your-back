@@ -679,8 +679,8 @@ def run_project_create(
         f"  OAuth client saved to: {written_secrets_path}\n"
         f"  Keyless Service Account: {sa_info.email}\n\n"
         "For keyless Workspace Domain-Wide Delegation, run:\n"
-        "  gcloud auth application-default login\n"
-        f"  gyb auth check-service-account -e {admin_email}"
+        f"  gcloud auth application-default login --impersonate-service-account={sa_info.email}\n"
+        f"  gyb auth check-service-account -e {admin_email} -s"
     )
 
     return ProjectCreateReport(

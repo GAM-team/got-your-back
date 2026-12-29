@@ -74,18 +74,17 @@ def backup_command(
     fast_incremental: bool,
     max_streams: int,
     memory_limit_mb: int,
-    report_file: Path | None,
-    report_location: Path | None,
+    report: str | None,
     no_report: bool,
 ) -> None:
     """Incrementally back up a Gmail mailbox to a local SQLite + .eml folder."""
     opts = get_global_options(ctx)
     rep_opts = resolve_report_options(
-        report_file=report_file,
-        report_location=report_location,
+        report=report,
         no_report=no_report,
+        quiet=opts.quiet,
     )
-    report = run_backup(
+    backup_report = run_backup(
         opts,
         BackupOptions(
             folder=folder,
@@ -97,10 +96,10 @@ def backup_command(
             report=rep_opts,
         ),
     )
-    if report.failed_backup or report.failed_refresh:
+    if backup_report.failed_backup or backup_report.failed_refresh:
         raise PartialFailureError(
-            f"Backup completed with errors ({report.failed_backup} backup failure(s), "
-            f"{report.failed_refresh} label refresh failure(s))."
+            f"Backup completed with errors ({backup_report.failed_backup} backup failure(s), "
+            f"{backup_report.failed_refresh} label refresh failure(s))."
         )
 
 

@@ -20,47 +20,50 @@ GYB 2.0 is a clean, modular Python 3.11+ rewrite of Got Your Back. It preserves 
 
 ## 1. Side-by-Side CLI Command & Flag Mapping
 
-Global flags (`-e/--email`, `-s/--service-account`, `--config-dir`, `--tls-min-version`, `--ca-file`, `--no-http2`, `--debug`, `--quiet`, etc.) can appear **before or after** the subcommand.
+Global flags (`-e/--email`, `-s/--service-account`, `--config-dir`, `--tls-min-version`, `--ca-file`, `--no-http2`, `--headless`, `--readonly-scope`, `--network-storage`, `--log-file`, `--debug`, `--quiet`, etc.) can appear **before or after** the subcommand. Subcommand-specific flags (`-f/--folder`/`--local-folder`, `-q/--search`, `--fast-incremental`, `--memory-limit`, `--batch-size`/`--max-streams`, `--no-resume`, `--cleanup`, `--report`, etc.) **must appear after the subcommand**.
 
 ### Action → Subcommand Mapping
 
-| GYB 1.97 Command | GYB 2.0 Command | Notes & Aliases |
+| GYB 1.97 / 1.98 Command | GYB 2.0 Command | Notes & Aliases |
 | :--- | :--- | :--- |
-| `gyb --email u@d` *(implicit backup)* | `gyb backup -e u@d` | Explicit `backup` subcommand required; bare `gyb` prints help |
-| `gyb --email u@d --action backup` | `gyb backup -e u@d` | `--local-folder` still works as an alias for `-f/--folder` |
-| `gyb --email u@d --action restore` | `gyb restore -e u@d` | `--noresume` still works as an alias for `--no-resume` |
-| `gyb --email u@d --action restore-mbox --local-folder PATH` | `gyb restore-mbox -e u@d -f PATH` | Fixes 1.97 Vault CSV `Message-ID` truncation & list mutation bugs |
-| `gyb --email grp@d --action restore-group --use-admin a@d --local-folder PATH` | `gyb restore-group -e grp@d --use-admin a@d -f PATH` | Auto-detects GYB SQLite backup vs mbox/eml source |
+| `gyb --email u@d` *(implicit backup)* | `gyb backup -e u@d` | Explicit `backup` subcommand required; passing flags without a subcommand exits `3` with migration guidance (bare `gyb` prints help) |
+| `gyb --email u@d --action backup` | `gyb backup -e u@d` | `--local-folder` still works as an alias for `-f/--folder` (after `backup`) |
+| `gyb --email u@d --action restore` | `gyb restore -e u@d` | `--noresume` works as an alias for `--no-resume`; new `--dedupe` checks target mailbox by `Message-ID` |
+| `gyb --email u@d --action restore-mbox --local-folder PATH` | `gyb restore-mbox -e u@d -f PATH` | Fixes 1.9x Vault CSV `Message-ID` truncation & list mutation bugs; 79-language Takeout labels |
+| `gyb --email grp@d --action restore-group --use-admin a@d --local-folder PATH` | `gyb restore-group -e grp@d --use-admin a@d -f PATH` | Auto-detects GYB SQLite backup vs mbox/eml source; new `--subject-prefix` |
 | `gyb --email u@d --action count` | `gyb count -e u@d` | Output format `<email>,<count>` unchanged |
 | `gyb --email u@d --action estimate` | `gyb estimate -e u@d` | Strictly read-only — never creates or modifies `--folder` or `msg-db.sqlite` |
-| `gyb --email u@d --action quota` | `gyb quota -e u@d` | Uses `drive.appdata` scope |
-| `gyb --email u@d --action purge` | `gyb purge -e u@d --yes` | Prompts for confirmation on interactive TTY unless `-y/--yes` is passed |
+| `gyb --email u@d --action quota` | `gyb quota -e u@d` | Uses `drive.appdata` scope; updated human-readable `Total Quota:` / `Aggregate Used:` output |
+| `gyb --email u@d --action purge` | `gyb purge -e u@d --yes` | Prompts on interactive TTY; requires `-y/--yes` in non-TTY scripts; supports `--dry-run` |
 | `gyb --email u@d --action print-labels` | `gyb labels list -e u@d` | Top-level alias `gyb print-labels`; supports new `--json` flag |
 | `gyb --email u@d --action create-label --label-restored Foo/Bar` | `gyb labels create -e u@d Foo/Bar` | Top-level alias `gyb create-label`; accepts positional args or `--label` / `--label-restored` |
 | `gyb --email u@d --action purge-labels --search "^tmp"` | `gyb labels purge -e u@d --pattern "^tmp" --yes` | Top-level alias `gyb purge-labels`; `-q/--search` accepted as alias for `--pattern`; supports `--dry-run` |
-| `gyb --email u@d --action reindex --local-folder PATH` | `gyb reindex -f PATH` | Fixes 1.97 `no such column: rfc822_msgid` crash; adds `--verify-hashes` and `--prune-missing` |
+| `gyb --email u@d --action reindex --local-folder PATH` | `gyb reindex -f PATH` | Fixes 1.9x `no such column: rfc822_msgid` crash; adds `--verify-hashes` and `--prune-missing` |
 | *(implicit DB upgrade)* | `gyb upgrade-db -f PATH` | New explicit DB inspector/upgrader (`--dry-run`, `--keep-backup/--no-keep-backup`) |
+| *(new)* | `gyb export-mbox -f PATH -o out.mbox` | Offline read-only MBOX export (`--label`, `--after`, `--before`, `--max-size-mb`, `--overwrite`) |
 | *(implicit 3LO OAuth prompt)* | `gyb auth login -e u@d` | New explicit login helper (`--headless`, `--scopes`, `--groups`, `--quota`, `--force`) |
 | `gyb --email u@d --action revoke` | `gyb auth revoke -e u@d` | Top-level alias `gyb revoke`; immediate revocation with zero `sleep` delay |
-| `gyb --email u@d --action check-service-account` | `gyb auth check-service-account -e u@d -s` | Top-level alias `gyb check-service-account`; verifies ADC DwD and prints Admin Console link on failure |
-| *(new)* | `gyb auth status [-e u@d]` | Inspect active config dir, 3LO token, ADC source, and legacy file status |
-| `gyb --email a@d --action create-project` | `gyb project create -e a@d` | Top-level alias `gyb create-project`; creates a **keyless** service account (no JSON key file) |
-| `gyb --email a@d --action delete-projects` | `gyb project delete -e a@d --filter gyb` | Top-level alias `gyb delete-projects`; `--filter` supports `current`, `gyb`, `all`, or a project ID |
+| `gyb --email u@d --action check-service-account` | `gyb auth check-service-account -e u@d -s` | Top-level alias `gyb check-service-account`; supports `--readonly` for read-only DwD setups |
+| *(new)* | `gyb auth status [-e u@d]` | Inspect active config dir, GCP Project ID, 3LO token, ADC source, and legacy file status |
+| `gyb --email a@d --action create-project` | `gyb project create -e a@d` | Top-level alias `gyb create-project`; creates a **keyless** SA; supports `--project-id` reuse |
+| `gyb --email a@d --action delete-projects` | `gyb project delete -e a@d --filter gyb --yes` | Top-level alias `gyb delete-projects`; `--filter` supports `current`, `gyb`, `all`, or a project ID |
 | `gyb --action backup-chat` | *(Removed)* | See [Retired Commands](#retired-commands) |
 | `gyb --action split-mbox` | *(Removed)* | See [Retired Commands](#retired-commands) |
 
 ### Common Flag Changes
 
-| GYB 1.97 Flag | GYB 2.0 Flag | Backward-Compatible Alias? |
-| :--- | :--- | :---: |
-| `--local-folder PATH` | `-f` / `--folder PATH` | **Yes** (`--local-folder` kept) |
+| GYB 1.97 / 1.98 Flag | GYB 2.0 Flag | Backward-Compatible Alias / Notes |
+| :--- | :--- | :--- |
+| `--local-folder PATH` | `-f` / `--folder PATH` | **Yes** (`--local-folder` kept; must follow subcommand) |
 | `--config-folder PATH` | `--config-dir PATH` | **Yes** (`--config-folder` kept) |
-| `--noresume` | `--no-resume` | **Yes** (`--noresume` kept) |
+| `--noresume` | `--no-resume` | **Yes** (`--noresume` kept; must follow subcommand) |
 | `--service-account` | `-s` / `--service-account` (or `--auth-mode adc`) | **Yes** |
-| `--search QUERY` | `-q` / `--search QUERY` | **Yes** |
+| `--search QUERY` | `-q` / `--search QUERY` | **Yes** (must follow subcommand) |
+| `--batch-size N` | `--max-streams N` | **Yes (semantics changed!)** — controls concurrent HTTP/2 streams (default `16` backup / `8` restore); avoid blindly passing `100` |
 | `--label-restored X` | `--label-restored X` *(now repeatable)* | **Yes** |
+| `--extra-reserved-labels A B` | `--extra-reserved-labels A --extra-reserved-labels B` | **Changed** — repeatable option instead of space-separated `nargs='+'` (same for `--extra-system-labels`) |
 | `--purge` / destructive actions | Add `-y` / `--yes` in scripts (`--dry-run` to preview) | Prompts on TTY; **requires `-y`/`--yes` in non-TTY scripts** |
-| `--action ...` | Positional subcommand | **No** — replace `--action X` with `gyb X` |
+| `--action ...` | Positional subcommand | **No** — replace `--action X` with `gyb X` (GYB 2.0 prints migration guidance on `--action`) |
 
 ---
 
@@ -190,7 +193,7 @@ GYB 1.9x stored `client_secrets.json` and `<email>.cfg` directly beside `gyb.py`
 - **Linux / macOS:** `$XDG_CONFIG_HOME/gyb` (defaults to `~/.config/gyb`)
 - **Windows:** `%APPDATA%\gyb`
 
-**Portable Frozen Binary Compatibility:** If you drop a compiled GYB 2.0 binary into your existing GYB 1.9x folder that already contains `client_secrets.json`, `config.toml`, `noupdatecheck.txt`, or `*.cfg`, GYB 2.0 automatically uses that folder as its config directory. You can also point explicitly at any directory with `--config-dir PATH` (or `GYB_CONFIG_DIR=PATH`).
+**Portable Frozen Binary Compatibility:** If you drop a compiled GYB 2.0 binary into your existing GYB 1.9x folder that already contains `client_secrets.json`, `config.toml`, `noupdatecheck.txt`, `oauth2service.json`, `nobrowser.txt`, `extra-args.txt`, or `*.cfg`, GYB 2.0 automatically uses that folder as its config directory. You can also point explicitly at any directory with `--config-dir PATH` (or `GYB_CONFIG_DIR=PATH`).
 
 ### Non-Destructive `<email>.cfg` Auto-Import
 
@@ -209,16 +212,20 @@ New interactive logins (`gyb auth login -e user@example.com`) always use S256 PK
 
 ## 5. Retired Commands
 
-Two legacy 1.97 actions were intentionally retired in GYB 2.0:
+Two legacy 1.9x actions were intentionally retired in GYB 2.0:
 
 - **`backup-chat`:** Legacy Hangouts/Google Talk `CHAT` records are deprecated in Gmail. GYB 2.0 `backup` skips `CHAT`/`CHATS` messages by default (`-q "-is:chat"`). **Existing backups containing historic `CHAT`/`CHATS` labels still restore cleanly** — `gyb restore` and `gyb restore-mbox` continue mapping `CHAT`/`CHATS` to `Chats_restored`.
-- **`split-mbox`:** Removed from GYB 2.0. Standard streaming tools or a short Python script using the standard-library `mailbox.mbox` module can split oversized mbox files when needed, and `gyb restore-mbox` natively streams arbitrarily large `.mbox` files without loading them into memory.
+- **`split-mbox`:** Removed from GYB 2.0. `gyb restore-mbox` natively streams arbitrarily large `.mbox` files without loading them into memory, and `gyb export-mbox --max-size-mb N` supports size-split offline exports directly from a GYB backup folder.
 
 ---
 
-## 6. Other Behavioral Improvements to Know
+## 6. Other Behavioral Improvements & Operational Notes
 
-- **Interactive Confirmation on Destructive Commands:** `gyb purge`, `gyb labels purge`, and `gyb project delete` prompt for confirmation when attached to an interactive terminal. Add `-y` / `--yes` in automated scripts or cron jobs.
+- **HTML Run Reports & Cron Jobs (`--report PATH`, `--no-report`, `GYB_NO_REPORT=1`):** `backup`, `restore`, `restore-mbox`, `restore-group`, and `export-mbox` write an offline HTML5 run report by default (printing its full path). Unattended scripts using `--quiet` automatically skip HTML report creation unless `--report PATH` is explicitly passed; you can also disable reports globally with `GYB_NO_REPORT=1` or `--no-report`.
+- **Non-Zero Exit Code `7` on Partial Failures (`PartialFailureError`):** Unlike GYB 1.9x (which printed per-message errors and exited `0`), GYB 2.0 exits `7` whenever any message fails or is skipped permanently (or when `reindex --verify-hashes` finds corruption), so wrapper scripts and monitoring can catch partial failures reliably.
+- **NAS / SMB / NFS / Cloud-Synced Folders (`--network-storage`):** Because GYB 2.0 defaults to SQLite WAL mode on local disks, pass `--network-storage` when your backup folder resides on SMB/NFS shares, OneDrive, Google Drive, or Dropbox (switches SQLite to `DELETE` journaling with a 30s lock timeout and retryable `.eml` I/O).
+- **Read-Only Service Account Mode (`--readonly-scope` / `[auth].adc_readonly = true`):** Workspace admins performing backup-only workflows can now restrict ADC/DwD scopes to `gmail.readonly` and verify with `gyb auth check-service-account --readonly`.
+- **Interactive Confirmation on Destructive Commands:** `gyb purge`, `gyb labels purge`, and `gyb project delete` prompt for confirmation on an interactive terminal and require `-y` / `--yes` in non-TTY scripts (`--dry-run` previews deletions).
 - **Zero-Delay Update Checks:** Startup update checks use a short 2-second timeout, never call `time.sleep()`, never fail a command on offline/SSL errors, and respect `noupdatecheck.txt`, `--no-update-check`, `GYB_NO_UPDATE_CHECK=1`, and `--quiet`.
-- **No Silent Message Drops on `429`/`5xx`:** GYB 1.97 printed an error and dropped individual messages that failed inside a multipart `200 OK` Gmail batch response. GYB 2.0 replaces Google Multipart Batch API with HTTP/2 multistreaming (`--max-streams`, with `--batch-size` kept as an alias) and automatically retries throttled or transient per-message failures with adaptive AIMD pacing.
-- **Vault & Takeout `restore-mbox` Fixes:** Fixes 1.97 bugs where Vault CSV `Message-ID` matching truncated the last character (`[1:-2]`) and where mutating label lists in place skipped adjacent labels.
+- **No Silent Message Drops on `429`/`5xx`:** GYB 1.9x printed an error and dropped individual messages that failed inside a multipart `200 OK` Gmail batch response. GYB 2.0 replaces Google Multipart Batch API with HTTP/2 multistreaming (`--max-streams`, with `--batch-size` kept as an alias) and automatically retries throttled or transient per-message failures with adaptive AIMD pacing and dead-socket eviction on WiFi/network drops.
+- **Vault & Takeout `restore-mbox` Fixes:** Fixes 1.9x bugs where Vault CSV `Message-ID` matching truncated the last character (`[1:-2]`) and where mutating label lists in place skipped adjacent labels, and adds `--dedupe` (`rfc822msgid:`), `--subject-prefix` on `restore-group`, and `--log-file` with secret redaction.

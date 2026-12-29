@@ -48,31 +48,34 @@ class TestReportingCore:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        with pytest.raises(ConfigError, match="Cannot combine --no-report"):
-            ReportOptions(enabled=False, report_file=tmp_path / "r.html")
+        with pytest.raises(ConfigError, match="Cannot combine --no-report with --report"):
+            ReportOptions(enabled=False, report_path=tmp_path / "r.html")
 
-        with pytest.raises(ConfigError, match="Cannot combine --no-report"):
-            ReportOptions(enabled=False, report_location=tmp_path)
-
-        with pytest.raises(ConfigError, match="Cannot combine --report-file"):
-            ReportOptions(
-                enabled=True,
-                report_file=tmp_path / "r.html",
-                report_location=tmp_path,
-            )
+        with pytest.raises(ConfigError, match="cannot be empty"):
+            resolve_report_options(report="   ")
 
         monkeypatch.setenv("GYB_NO_REPORT", "1")
         assert resolve_report_options().enabled is False
-        # Explicit CLI flags override GYB_NO_REPORT
-        explicit = resolve_report_options(report_location=tmp_path)
+        # Explicit --report overrides GYB_NO_REPORT
+        explicit = resolve_report_options(report=tmp_path)
         assert explicit.enabled is True
-        assert explicit.report_location == tmp_path
+        assert explicit.report_path == tmp_path
 
-        monkeypatch.delenv("GYB_NO_REPORT")
+        # --quiet disables default reports unless --report is explicitly provided
+        monkeypatch.delenv("GYB_NO_REPORT", raising=False)
+        assert resolve_report_options(quiet=True).enabled is False
+        quiet_explicit = resolve_report_options(report="sub/my-report.html", quiet=True)
+        assert quiet_explicit.enabled is True
+        assert quiet_explicit.report_path == Path("sub/my-report.html")
+
+        # Trailing slash marks non-existent path as a directory target
+        dir_hint = resolve_report_options(report=f"{tmp_path / 'future-dir'}/")
+        assert dir_hint.enabled is True
+        assert dir_hint.report_is_dir is True
+
         default_opts = resolve_report_options()
         assert default_opts.enabled is True
-        assert default_opts.report_file is None
-        assert default_opts.report_location is None
+        assert default_opts.report_path is None
 
     def test_default_report_path_uses_cwd_and_avoids_collisions(
         self,
@@ -286,8 +289,8 @@ class TestReportingCore:
         assert "Python / TLS" in env_map
 
         out_file = tmp_path / "custom" / "report.html"
-        written = write_html_report(data, ReportOptions(enabled=True, report_file=out_file))
-        assert written == out_file
+        written = write_html_report(data, ReportOptions(enabled=True, report_path=out_file))
+        assert written == out_file.resolve()
         assert out_file.is_file()
         assert "GYB Restore Report" in out_file.read_text(encoding="utf-8")
 
@@ -326,9 +329,10 @@ class TestReportingActionIntegration:
             output_fn=lines.append,
         )
         assert rep.report_path is not None
-        assert rep.report_path.parent == work_cwd
+        assert rep.report_path.is_absolute()
+        assert rep.report_path.parent == work_cwd.resolve()
         assert rep.report_path.is_file()
-        assert any("HTML report written to:" in line for line in lines)
+        assert any(f"HTML report written to: {rep.report_path}" in line for line in lines)
         assert len(rep.failures) == 1
         assert rep.failures[0].location == "Gmail message ID: 2222222222222222"
 
@@ -336,6 +340,30 @@ class TestReportingActionIntegration:
         assert "GYB Backup Report — alice@example.com" in html_text
         assert "Gmail message ID: 2222222222222222" in html_text
         assert "deleted or auto-purged" in html_text
+
+        # --quiet disables default HTML report when no --report path is given
+        quiet_opts = GlobalOptions(email="alice@example.com", config_dir=isolated_env, quiet=True)
+        rep_quiet = run_backup(
+            quiet_opts,
+            BackupOptions(folder=tmp_path / "bkp"),
+            gmail=fake,  # type: ignore[arg-type]
+            output_fn=lambda _: None,
+        )
+        assert rep_quiet.report_path is None
+
+        # --quiet with explicit relative --report PATH writes report and returns full resolved path
+        rep_quiet_explicit = run_backup(
+            quiet_opts,
+            BackupOptions(
+                folder=tmp_path / "bkp",
+                report=resolve_report_options(report="rel-reports/quiet-out.html", quiet=True),
+            ),
+            gmail=fake,  # type: ignore[arg-type]
+            output_fn=lambda _: None,
+        )
+        assert rep_quiet_explicit.report_path is not None
+        assert rep_quiet_explicit.report_path == (work_cwd / "rel-reports/quiet-out.html").resolve()
+        assert rep_quiet_explicit.report_path.is_file()
 
         # --no-report suppresses file creation
         rep_disabled = run_backup(
@@ -403,11 +431,11 @@ class TestReportingActionIntegration:
             GlobalOptions(email="dest@example.com", config_dir=isolated_env),
             RestoreOptions(
                 folder=bkp_dir,
-                report=ReportOptions(enabled=True, report_file=report_file),
+                report=ReportOptions(enabled=True, report_path=report_file),
             ),
             gmail=fake_gmail,  # type: ignore[arg-type]
         )
-        assert rep.report_path == report_file
+        assert rep.report_path == report_file.resolve()
         assert report_file.is_file()
         assert len(rep.failures) == 2
 
@@ -453,18 +481,18 @@ class TestReportingActionIntegration:
             GlobalOptions(email="dest@example.com", config_dir=isolated_env),
             RestoreOptions(
                 folder=mbox_dir,
-                report=ReportOptions(enabled=True, report_location=rep_dir),
+                report=ReportOptions(enabled=True, report_path=rep_dir, report_is_dir=True),
             ),
             gmail=fake_gmail2,  # type: ignore[arg-type]
         )
         assert rep_mbox.report_path is not None
-        assert rep_mbox.report_path.parent == rep_dir
+        assert rep_mbox.report_path.parent == rep_dir.resolve()
         mbox_html = rep_mbox.report_path.read_text(encoding="utf-8")
         assert f"{mbox_path} (message #2)" in mbox_html
         assert "Huge Bcc Header" in mbox_html
         assert "32,768 bytes per individual header" in mbox_html
 
-    def test_restore_group_report_location_and_cli_options(
+    def test_restore_group_report_option_and_cli_relative_path(
         self,
         isolated_env: Path,
         cli_runner: CliRunner,
@@ -482,44 +510,44 @@ class TestReportingActionIntegration:
 
         fake_groups = FakeGroupsClient(max_bytes=1024)
         rep_dir = tmp_path / "grp-reports"
+        rep_dir.mkdir()
         rep = run_restore_group(
             GlobalOptions(email="team@example.com", config_dir=isolated_env),
             RestoreGroupOptions(
                 folder=src,
-                report=ReportOptions(enabled=True, report_location=rep_dir),
+                report=ReportOptions(enabled=True, report_path=rep_dir),
             ),
             groups_client=fake_groups,  # type: ignore[arg-type]
         )
         assert rep.report_path is not None
-        assert rep.report_path.parent == rep_dir
+        assert rep.report_path.parent == rep_dir.resolve()
         grp_html = rep.report_path.read_text(encoding="utf-8")
         assert "Giant Video" in grp_html
         assert str(big_eml) in grp_html
         assert "25 MB" in grp_html
 
-        # CLI validation rejects mutually exclusive --report-file + --report-location (exit 3)
+        # CLI validation rejects mutually exclusive --report + --no-report (exit 3)
         res_bad = cli_runner.invoke(
             cli,
             [
                 "backup",
                 "-e",
                 "user@example.com",
-                "--report-file",
+                "--report",
                 str(tmp_path / "a.html"),
-                "--report-location",
-                str(tmp_path),
+                "--no-report",
                 "--no-update-check",
             ],
         )
         assert res_bad.exit_code == 3
-        assert "Cannot combine --report-file with --report-location" in res_bad.output
+        assert "Cannot combine --no-report with --report" in res_bad.output
 
-        # CLI --report-location works even when GYB_NO_REPORT=1 is set in env
+        # CLI relative --report PATH works even when GYB_NO_REPORT=1 and prints full resolved path
         def _fake_groups_builder(*_a: Any, **_kw: Any) -> FakeGroupsClient:
             return FakeGroupsClient(max_bytes=1024)
 
         monkeypatch.setattr("gyb.actions.restore_group.build_groups_client", _fake_groups_builder)
-        cli_rep_dir = tmp_path / "cli-reports"
+        monkeypatch.chdir(tmp_path)
         res_cli = cli_runner.invoke(
             cli,
             [
@@ -528,13 +556,14 @@ class TestReportingActionIntegration:
                 "team@example.com",
                 "-f",
                 str(src),
-                "--report-location",
-                str(cli_rep_dir),
+                "--report",
+                "cli-reports/",
                 "--no-update-check",
             ],
         )
         assert res_cli.exit_code == 7, res_cli.output
-        assert "HTML report written to:" in res_cli.output
+        cli_rep_dir = (tmp_path / "cli-reports").resolve()
         generated = list(cli_rep_dir.glob("gyb-report-restore-group-team@example.com-*.html"))
         assert len(generated) == 1
+        assert f"HTML report written to: {generated[0]}" in res_cli.output
         assert "Giant Video" in generated[0].read_text(encoding="utf-8")

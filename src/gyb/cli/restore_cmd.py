@@ -239,8 +239,7 @@ def restore_command(
     compress_uploads: bool,
     no_compress_uploads: bool,
     read_only: bool,
-    report_file: Path | None,
-    report_location: Path | None,
+    report: str | None,
     no_report: bool,
 ) -> None:
     """Restore messages from a GYB SQLite backup folder into a Gmail mailbox."""
@@ -253,11 +252,11 @@ def restore_command(
         no_compress_uploads=no_compress_uploads,
     )
     rep_opts = resolve_report_options(
-        report_file=report_file,
-        report_location=report_location,
+        report=report,
         no_report=no_report,
+        quiet=opts.quiet,
     )
-    report = run_restore(
+    restore_report = run_restore(
         opts,
         RestoreOptions(
             folder=folder,
@@ -280,10 +279,10 @@ def restore_command(
             report=rep_opts,
         ),
     )
-    if report.skipped_errors or report.skipped_missing_files:
+    if restore_report.skipped_errors or restore_report.skipped_missing_files:
         raise PartialFailureError(
-            f"Restore completed with errors ({report.skipped_errors} failed/skipped, "
-            f"{report.skipped_missing_files} missing file(s))."
+            f"Restore completed with errors ({restore_report.skipped_errors} failed/skipped, "
+            f"{restore_report.skipped_missing_files} missing file(s))."
         )
 
 
@@ -316,8 +315,7 @@ def restore_mbox_command(
     compress_uploads: bool,
     no_compress_uploads: bool,
     read_only: bool,
-    report_file: Path | None,
-    report_location: Path | None,
+    report: str | None,
     no_report: bool,
 ) -> None:
     """Restore messages from mbox, Google Takeout, or Google Vault exports into Gmail."""
@@ -330,11 +328,11 @@ def restore_mbox_command(
         no_compress_uploads=no_compress_uploads,
     )
     rep_opts = resolve_report_options(
-        report_file=report_file,
-        report_location=report_location,
+        report=report,
         no_report=no_report,
+        quiet=opts.quiet,
     )
-    report = run_restore_mbox(
+    restore_report = run_restore_mbox(
         opts,
         RestoreOptions(
             folder=folder,
@@ -357,10 +355,10 @@ def restore_mbox_command(
             report=rep_opts,
         ),
     )
-    if report.skipped_errors or report.skipped_missing_files:
+    if restore_report.skipped_errors or restore_report.skipped_missing_files:
         raise PartialFailureError(
-            f"MBOX restore completed with errors ({report.skipped_errors} failed/skipped, "
-            f"{report.skipped_missing_files} missing file(s))."
+            f"MBOX restore completed with errors ({restore_report.skipped_errors} failed/skipped, "
+            f"{restore_report.skipped_missing_files} missing file(s))."
         )
 
 
@@ -436,8 +434,7 @@ def restore_group_command(
     cleanup_from: str,
     subject_prefix: str | None,
     read_only: bool,
-    report_file: Path | None,
-    report_location: Path | None,
+    report: str | None,
     no_report: bool,
 ) -> None:
     """Restore messages into a Workspace Group archive via the Groups Migration API."""
@@ -445,11 +442,11 @@ def restore_group_command(
 
     opts = get_global_options(ctx)
     rep_opts = resolve_report_options(
-        report_file=report_file,
-        report_location=report_location,
+        report=report,
         no_report=no_report,
+        quiet=opts.quiet,
     )
-    report = run_restore_group(
+    group_report = run_restore_group(
         opts,
         RestoreGroupOptions(
             folder=folder,
@@ -462,11 +459,15 @@ def restore_group_command(
             report=rep_opts,
         ),
     )
-    if report.skipped_errors or report.skipped_missing_files or report.skipped_oversized:
+    if (
+        group_report.skipped_errors
+        or group_report.skipped_missing_files
+        or group_report.skipped_oversized
+    ):
         raise PartialFailureError(
             f"Group restore completed with skipped/failed messages "
-            f"({report.skipped_errors} failed, {report.skipped_oversized} oversized, "
-            f"{report.skipped_missing_files} missing file(s))."
+            f"({group_report.skipped_errors} failed, {group_report.skipped_oversized} oversized, "
+            f"{group_report.skipped_missing_files} missing file(s))."
         )
 
 

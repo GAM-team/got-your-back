@@ -166,6 +166,12 @@ def get_global_options(ctx: click.Context) -> GlobalOptions:
     return finalize_global_options(ctx)
 
 
+def has_commandline_global_options(ctx: click.Context) -> bool:
+    """Return True if any shared global option was explicitly supplied on the command line."""
+    store = _get_raw_store(ctx)
+    return any(entry.source == ParameterSource.COMMANDLINE for entry in store.values())
+
+
 _OptionDecorator = Callable[[Callable[..., Any]], Callable[..., Any]]
 
 _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
@@ -399,20 +405,14 @@ class ExpandedPath(click.Path):
 
 _REPORT_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
     click.option(
-        "--report-file",
-        "report_file",
-        type=ExpandedPath(dir_okay=False),
-        default=None,
-        help="Write the HTML run report to this exact file path.",
-    ),
-    click.option(
-        "--report-location",
-        "report_location",
-        type=ExpandedPath(file_okay=False),
+        "--report",
+        "report",
+        type=str,
+        metavar="PATH",
         default=None,
         help=(
-            "Directory where the timestamped HTML run report is saved "
-            "(default: current working directory)."
+            "Write the HTML run report to this absolute or relative file or directory path "
+            "(overrides --quiet and GYB_NO_REPORT)."
         ),
     ),
     click.option(
@@ -426,7 +426,7 @@ _REPORT_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
 
 
 def report_options(func: F) -> F:
-    """Attach ``--report-file``, ``--report-location``, and ``--no-report`` options."""
+    """Attach ``--report`` and ``--no-report`` options."""
     decorated: Callable[..., Any] = func
     for option_decorator in reversed(_REPORT_OPTION_DECORATORS):
         decorated = option_decorator(decorated)
@@ -439,5 +439,6 @@ __all__ = [
     "common_options",
     "finalize_global_options",
     "get_global_options",
+    "has_commandline_global_options",
     "report_options",
 ]

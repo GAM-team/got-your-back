@@ -341,7 +341,7 @@ class TestLiveTrackAKeylessWifAdc:
                 "--label-restored",
                 problem_label,
                 "--no-resume",
-                "--report-file",
+                "--report",
                 str(report_file),
                 *cfg_args,
             ],

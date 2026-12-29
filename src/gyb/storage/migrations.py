@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email.utils
+import errno
 import math
 import os
 import re
@@ -337,7 +338,21 @@ def create_v1_backup(db_path: Path) -> Path:
         tmp_path.unlink(missing_ok=True)
         if isinstance(exc, StorageError):
             raise
-        raise StorageError(f"Failed to create pre-migration backup for {db_path}: {exc}") from exc
+        ro_hint = ""
+        is_ro_err = (
+            isinstance(exc, PermissionError)
+            or (isinstance(exc, OSError) and exc.errno in {errno.EROFS, errno.EACCES})
+            or "readonly" in str(exc).lower()
+            or "read-only" in str(exc).lower()
+        )
+        if is_ro_err:
+            ro_hint = (
+                " Tip: pass '--read-only' to restore or estimate from a 1.9x backup on "
+                "read-only media without modifying it."
+            )
+        raise StorageError(
+            f"Failed to create pre-migration backup for {db_path}: {exc}{ro_hint}"
+        ) from exc
 
 
 def _restore_from_backup(db_path: Path, backup_path: Path) -> None:
