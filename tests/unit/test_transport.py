@@ -93,6 +93,7 @@ def test_create_http_configures_tls_http2_and_ca_bundle(
     assert http_any.tls_groups == "X25519:P-256"
     assert http_any.pool_maxsize == 32
     assert http_any.limit_kwargs.get("safe_limit") == DEFAULT_DECODE_LIMIT_SAFE_BYTES
+    assert 308 not in http_any.redirect_codes
     assert is_mtls_enabled() is False
 
 

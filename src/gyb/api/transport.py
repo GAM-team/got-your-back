@@ -126,6 +126,12 @@ class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
     ) -> None:
         cast(Any, super()).__init__(*args, **kwargs)
         self.user_agent: str = user_agent if user_agent is not None else build_user_agent()
+        # Google resumable media uploads (>4 MiB chunks) return HTTP 308 Resume Incomplete
+        # without a Location header. Exclude 308 from redirect_codes (matching
+        # googleapiclient.http.build_http) so modern_httplib2 returns 308 to MediaIoBaseUpload.
+        self_any: Any = self
+        if hasattr(self_any, "redirect_codes"):
+            self_any.redirect_codes = self_any.redirect_codes - {308}
 
     def request(
         self,
