@@ -17,7 +17,7 @@ import google_auth_httplib2
 from google.oauth2 import service_account
 from google.oauth2.credentials import Credentials
 
-from gyb.actions import create_action_http, require_email
+from gyb.actions import create_action_http, is_readonly_scope_enabled, require_email
 from gyb.api.rate_limit import AdaptiveRateLimiter, execute_with_retry
 from gyb.api.transport import GybHttp, build_google_service, is_mtls_enabled
 from gyb.auth.adc import (
@@ -35,6 +35,7 @@ from gyb.auth.oauth import (
 )
 from gyb.auth.scopes import (
     DWD_CHECK_SCOPES,
+    DWD_READONLY_CHECK_SCOPES,
     SCOPE_EMAIL,
     normalize_scope,
     scopes_for_preset,
@@ -408,6 +409,7 @@ def _create_delegated_credentials(
 def run_check_service_account(
     opts: GlobalOptions,
     *,
+    readonly: bool = False,
     http: GybHttp | None = None,
     oauth2_service: Any | None = None,
     iam_service: Any | None = None,
@@ -416,7 +418,7 @@ def run_check_service_account(
     exe_dir: Path | None = None,
     output_fn: Callable[[str], None] = click.echo,
 ) -> CheckServiceAccountReport:
-    """Verify Workspace Domain-Wide Delegation for ``--email`` across all 4 required scopes."""
+    """Verify Workspace Domain-Wide Delegation for ``--email`` across required scopes."""
     target_email = require_email(opts, command_name="check-service-account")
     http_obj = http if http is not None else create_action_http(opts)
     auth_request = google_auth_httplib2.Request(http_obj)
@@ -468,8 +470,11 @@ def run_check_service_account(
         else build_google_service("oauth2", "v2", http=http_obj, config_dir=opts.config_dir)
     )
 
-    all_scopes = tuple(sorted(set(DWD_CHECK_SCOPES.values())))
-    output_fn(f"Checking service account DwD for {target_email}...")
+    use_readonly = readonly or is_readonly_scope_enabled(opts)
+    scope_map = DWD_READONLY_CHECK_SCOPES if use_readonly else DWD_CHECK_SCOPES
+    all_scopes = tuple(sorted(set(scope_map.values())))
+    mode_note = " (read-only scopes)" if use_readonly else ""
+    output_fn(f"Checking service account DwD for {target_email}{mode_note}...")
 
     results: list[ScopeCheckResult] = []
     all_passed = True

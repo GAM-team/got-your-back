@@ -846,6 +846,101 @@ class TestProjectCreateAndDelete:
         assert "Active GCP Project ID: proj-from-toml" in text
         assert "differs from client_secrets.json project (proj-from-secrets)" in text
 
+    def test_project_delete_non_tty_requires_yes(self, isolated_env: Path) -> None:
+        # Regression (#577): destructive project delete in non-TTY without --yes raises ConfigError
+        write_client_secrets_file(
+            isolated_env,
+            project_id="gyb-project-aaa-bbb-ccc",
+            client_id="cid",
+            client_secret="sec",
+        )
+        client = MagicMock(spec=CloudSetupClient)
+        opts = GlobalOptions(email="admin@example.com", config_dir=isolated_env)
+        with pytest.raises(ConfigError, match="non-interactive mode without --yes"):
+            run_project_delete(
+                opts,
+                ProjectDeleteOptions(project_filter="current", yes=False),
+                cloud_client=client,
+                is_tty=False,
+                output_fn=lambda _s: None,
+            )
+        client.delete_project.assert_not_called()
+
+    def test_readonly_scope_adc_dwd_config_and_write_guard(
+        self,
+        isolated_env: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from gyb.actions import _should_use_adc, build_gmail_client  # pyright: ignore[reportPrivateUsage]
+        from gyb.auth.scopes import (
+            DWD_READONLY_CHECK_SCOPES,
+            SCOPE_GMAIL_INSERT,
+            SCOPE_GMAIL_READONLY,
+            canonicalize_adc_scopes,
+        )
+
+        # 1. canonicalize_adc_scopes preserves gmail.readonly when readonly=True
+        assert canonicalize_adc_scopes([SCOPE_GMAIL_READONLY], readonly=True) == (
+            SCOPE_GMAIL_READONLY,
+        )
+        with pytest.raises(ConfigError, match="requires write access"):
+            canonicalize_adc_scopes([SCOPE_GMAIL_INSERT], readonly=True)
+
+        # 2. [auth].adc_readonly persists in config.toml and blocks write commands (#576)
+        save_project_config(
+            isolated_env,
+            ProjectConfig(
+                project_id="ro-proj",
+                service_account_email="gyb-sa@ro-proj.iam.gserviceaccount.com",
+                adc_readonly=True,
+            ),
+        )
+        loaded = load_project_config(isolated_env)
+        assert loaded.adc_readonly is True
+
+        opts = GlobalOptions(email="user@example.com", config_dir=isolated_env)
+        # AuthMode.AUTO detects keyless ADC when config.toml has service_account_email
+        assert _should_use_adc(opts, "user@example.com") is True
+
+        with pytest.raises(ConfigError, match="--readonly-scope"):
+            build_gmail_client(opts, command_name="restore", target_email="user@example.com")
+
+        # 3. check-service-account --readonly checks ONLY DWD_READONLY_CHECK_SCOPES
+        fake_sa = MagicMock()
+        fake_sa.service_account_email = "gyb-sa@ro-proj.iam.gserviceaccount.com"
+        fake_sa.client_id = "999888777"
+
+        def _fake_load_adc(*_a: Any, **_kw: Any) -> Any:
+            return fake_sa
+
+        def _fake_delegated(_src: Any, **kw: Any) -> Any:
+            m = MagicMock()
+            m.token = "tok:" + ",".join(kw["scopes"])
+            return m
+
+        oa2 = MagicMock()
+
+        def _tokeninfo(access_token: str) -> Any:
+            scopes_part = access_token.split(":", 1)[1].replace(",", " ")
+            req = MagicMock()
+            req.execute.return_value = {"email": "user@example.com", "scope": scopes_part}
+            return req
+
+        oa2.tokeninfo.side_effect = _tokeninfo
+        monkeypatch.setattr("gyb.actions.check_sa.load_adc_source_credentials", _fake_load_adc)
+        monkeypatch.setattr("gyb.actions.check_sa._create_delegated_credentials", _fake_delegated)
+
+        lines: list[str] = []
+        rep = run_check_service_account(
+            GlobalOptions(email="user@example.com", config_dir=isolated_env, readonly_scope=True),
+            readonly=True,
+            oauth2_service=oa2,
+            output_fn=lines.append,
+        )
+        assert rep.all_passed is True
+        assert {r.scope for r in rep.results} == set(DWD_READONLY_CHECK_SCOPES.values())
+        assert any("read-only scopes" in line for line in lines)
+
 
 class TestVersionTlsDiagnostics:
     """Unit tests for full --version output, BoringSSL/OpenSSL lines, and TLS probe."""

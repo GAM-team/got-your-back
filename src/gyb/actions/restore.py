@@ -76,6 +76,7 @@ class RestoreOptions:
     strip_labels: bool = False
     vault: bool = False
     no_resume: bool = False
+    dedupe: bool = False
     cleanup: bool = False
     cleanup_date: str | None = None
     cleanup_from: str = DEFAULT_RESTORE_CLEANUP_FROM
@@ -106,6 +107,7 @@ class RestoreReport:
     skipped_missing_files: int
     skipped_errors: int
     labels_created: int
+    skipped_duplicates: int = 0
     migrated_from_v1: bool = False
     backup_snapshot_path: Path | None = None
     bytes_restored: int = 0
@@ -129,6 +131,7 @@ def _format_restore_summary(
     *,
     restored: int,
     skipped_already_restored: int,
+    skipped_duplicates: int = 0,
     skipped_missing_files: int,
     skipped_errors: int,
 ) -> str:
@@ -140,6 +143,8 @@ def _format_restore_summary(
             )
         else:
             details.append(f"{skipped_already_restored} already restored")
+    if skipped_duplicates:
+        details.append(f"{skipped_duplicates} duplicate(s) skipped")
     if skipped_missing_files:
         details.append(f"{skipped_missing_files} missing file(s)")
     if skipped_errors:
@@ -300,6 +305,33 @@ class _TargetLabelCache:
         return tuple(resolved_ids), normalized.is_deleted
 
 
+class _TargetMessageIdDeduper:
+    """Checks whether an RFC 2822 ``Message-ID`` already exists in the target Gmail mailbox."""
+
+    def __init__(self, client: GmailClient) -> None:
+        self._client = client
+        self._cache: dict[str, str | None] = {}
+
+    def find_existing_id(self, raw_message_id: str | None) -> str | None:
+        if not raw_message_id:
+            return None
+        cleaned = clean_message_id_key(raw_message_id)
+        if not cleaned or cleaned.lower() == "dummymsgid":
+            return None
+        if cleaned in self._cache:
+            return self._cache[cleaned]
+
+        query = f"rfc822msgid:{cleaned}"
+        matches = self._client.list_message_ids(
+            query=query,
+            include_spam_trash=True,
+            max_results=1,
+        )
+        found_id = matches[0] if matches else None
+        self._cache[cleaned] = found_id
+        return found_id
+
+
 class _RestoreUploader:
     """Streams memory-/count-bounded ``messages.import`` windows over HTTP/2 with resume safety."""
 
@@ -311,6 +343,7 @@ class _RestoreUploader:
         max_streams: int,
         enable_http2: bool = True,
         quiet: bool,
+        network_storage: bool = False,
         max_inflight_bytes: int = DEFAULT_RESTORE_MAX_INFLIGHT_BYTES,
         import_mode: ImportMode = ImportMode.AUTO,
         upload_compression: UploadCompression = UploadCompression.AUTO,
@@ -322,6 +355,9 @@ class _RestoreUploader:
         self._window_cap = (
             1 if self._effective_streams <= 1 else min(200, self._effective_streams * 2)
         )
+        # Commit incrementally per completion on local WAL (loss <= 0-1 items on crash),
+        # or in small batches on network storage to avoid lock thrashing over SMB/NFS.
+        self._resume_commit_interval = 8 if network_storage else 1
         self._quiet = quiet
         self._max_inflight_bytes = max_inflight_bytes
         self._on_progress = on_progress
@@ -381,6 +417,9 @@ class _RestoreUploader:
         ) -> None:
             resp_id = str(resp.get("id")) if resp.get("id") else None
             completed_records.append((item.metadata.item_id, resp_id))
+            if len(completed_records) >= self._resume_commit_interval:
+                self._resume.mark_restored_batch(completed_records)
+                completed_records.clear()
             self.restored += 1
             self.bytes_restored += len(item.metadata.raw_bytes)
             if self._on_progress is not None:
@@ -526,6 +565,7 @@ def _write_restore_html_report(
     total_examined: int,
     restored: int,
     skipped_already_restored: int,
+    skipped_duplicates: int = 0,
     skipped_missing_files: int,
     skipped_errors: int,
     labels_created: int,
@@ -551,6 +591,8 @@ def _write_restore_html_report(
             tone="error" if total_failures else "ok",
         ),
     ]
+    if skipped_duplicates:
+        stats.insert(3, ReportStat("Duplicates Skipped (--dedupe)", f"{skipped_duplicates:,}"))
     if skipped_missing_files:
         stats.append(ReportStat("Missing .eml Files", f"{skipped_missing_files:,}", tone="error"))
 
@@ -558,6 +600,7 @@ def _write_restore_html_report(
         ("Max Message Size Limit", f"{format_bytes(max_bytes)} ({max_bytes:,} bytes)"),
         ("Import Mode", restore_opts.import_mode.value),
         ("Upload Compression", compression_meta),
+        ("Target Deduplication (--dedupe)", "Yes" if restore_opts.dedupe else "No"),
         ("Max Concurrent Streams", str(restore_opts.max_streams)),
         ("In-Flight Memory Cap", format_bytes(inflight_cap)),
         ("Read-Only Source", "Yes" if restore_opts.read_only else "No"),
@@ -652,8 +695,12 @@ def run_restore(
     )
 
     with (
-        SqliteBackupRepository(folder, read_only=restore_opts.read_only) as repo,
-        RestoreResumeStore(resume_path) as resume_store,
+        SqliteBackupRepository(
+            folder,
+            read_only=restore_opts.read_only,
+            network_storage=opts.network_storage,
+        ) as repo,
+        RestoreResumeStore(resume_path, network_storage=opts.network_storage) as resume_store,
     ):
         migrated = bool(repo.migration_report and repo.migration_report.migrated)
         snapshot_path = repo.migration_report.backup_path if repo.migration_report else None
@@ -670,6 +717,7 @@ def run_restore(
         completed = resume_store.completed_keys()
         total_db = repo.count_messages()
         label_cache = _TargetLabelCache(client)
+        deduper = _TargetMessageIdDeduper(client) if restore_opts.dedupe else None
         effective_h2 = bool(opts.enable_http2 and getattr(client, "enable_http2", True))
         inflight_bytes = _resolve_restore_inflight_bytes(restore_opts.memory_limit_mb)
         uploader = _RestoreUploader(
@@ -678,6 +726,7 @@ def run_restore(
             max_streams=restore_opts.max_streams,
             enable_http2=effective_h2,
             quiet=opts.quiet,
+            network_storage=opts.network_storage,
             max_inflight_bytes=inflight_bytes,
             import_mode=restore_opts.import_mode,
             upload_compression=restore_opts.upload_compression,
@@ -686,6 +735,7 @@ def run_restore(
 
         total_examined = 0
         skipped_already_restored = 0
+        skipped_duplicates = 0
         skipped_missing_files = 0
         vault_deleted_count = 0
         missing_failures: list[MessageFailure] = []
@@ -729,6 +779,17 @@ def run_restore(
                 continue
 
             raw_bytes = repo.read_raw_message(msg)
+            if deduper is not None:
+                candidate_msgid = msg.rfc822_msgid
+                if not candidate_msgid:
+                    candidate_msgid, _, _, _ = extract_message_summary_headers(raw_bytes)
+                existing_gid = deduper.find_existing_id(candidate_msgid)
+                if existing_gid is not None:
+                    skipped_duplicates += 1
+                    resume_store.mark_restored(item_key, existing_gid)
+                    completed.add(item_key)
+                    continue
+
             if restore_opts.cleanup:
                 raw_bytes = clean_message_headers(
                     raw_bytes,
@@ -763,6 +824,7 @@ def run_restore(
                 email_addr,
                 restored=uploader.restored,
                 skipped_already_restored=skipped_already_restored,
+                skipped_duplicates=skipped_duplicates,
                 skipped_missing_files=skipped_missing_files,
                 skipped_errors=uploader.skipped_errors,
             )
@@ -780,6 +842,7 @@ def run_restore(
         total_examined=total_examined,
         restored=uploader.restored,
         skipped_already_restored=skipped_already_restored,
+        skipped_duplicates=skipped_duplicates,
         skipped_missing_files=skipped_missing_files,
         skipped_errors=uploader.skipped_errors,
         labels_created=label_cache.created_count,
@@ -802,6 +865,7 @@ def run_restore(
         skipped_missing_files=skipped_missing_files,
         skipped_errors=uploader.skipped_errors,
         labels_created=label_cache.created_count,
+        skipped_duplicates=skipped_duplicates,
         migrated_from_v1=migrated,
         backup_snapshot_path=snapshot_path,
         bytes_restored=uploader.bytes_restored,
@@ -866,12 +930,13 @@ def run_restore_mbox(
         config_dir=opts.config_dir,
     )
 
-    with RestoreResumeStore(resume_path) as resume_store:
+    with RestoreResumeStore(resume_path, network_storage=opts.network_storage) as resume_store:
         if restore_opts.no_resume:
             resume_store.reset()
 
         completed = resume_store.completed_keys()
         label_cache = _TargetLabelCache(client)
+        deduper = _TargetMessageIdDeduper(client) if restore_opts.dedupe else None
         effective_h2 = bool(opts.enable_http2 and getattr(client, "enable_http2", True))
         inflight_bytes = _resolve_restore_inflight_bytes(restore_opts.memory_limit_mb)
         active_file_label = [""]
@@ -882,6 +947,7 @@ def run_restore_mbox(
             max_streams=restore_opts.max_streams,
             enable_http2=effective_h2,
             quiet=opts.quiet,
+            network_storage=opts.network_storage,
             max_inflight_bytes=inflight_bytes,
             import_mode=restore_opts.import_mode,
             upload_compression=restore_opts.upload_compression,
@@ -892,6 +958,7 @@ def run_restore_mbox(
 
         total_examined = 0
         skipped_already_restored = 0
+        skipped_duplicates = 0
         vault_deleted_count = 0
 
         if restore_opts.vault:
@@ -931,13 +998,24 @@ def run_restore_mbox(
                         break
 
                     total_examined += 1
+                    raw_bytes = mbox_msg.raw_bytes
+                    if deduper is not None:
+                        existing_gid = deduper.find_existing_id(
+                            mbox_msg.get_header("Message-ID", decode=False)
+                        )
+                        if existing_gid is not None:
+                            skipped_duplicates += 1
+                            resume_store.mark_restored(rel_key, existing_gid)
+                            completed.add(rel_key)
+                            idx += 1
+                            continue
+
                     raw_labels_str = _resolve_mbox_raw_labels(
                         mbox_msg,
                         xml_labels=xml_labels,
                         csv_labels=csv_labels,
                         strip_labels=restore_opts.strip_labels,
                     )
-                    raw_bytes = mbox_msg.raw_bytes
                     if restore_opts.cleanup:
                         raw_bytes = clean_message_headers(
                             raw_bytes,
@@ -978,6 +1056,7 @@ def run_restore_mbox(
                 email_addr,
                 restored=uploader.restored,
                 skipped_already_restored=skipped_already_restored,
+                skipped_duplicates=skipped_duplicates,
                 skipped_missing_files=0,
                 skipped_errors=uploader.skipped_errors,
             )
@@ -995,6 +1074,7 @@ def run_restore_mbox(
         total_examined=total_examined,
         restored=uploader.restored,
         skipped_already_restored=skipped_already_restored,
+        skipped_duplicates=skipped_duplicates,
         skipped_missing_files=0,
         skipped_errors=uploader.skipped_errors,
         labels_created=label_cache.created_count,
@@ -1015,6 +1095,7 @@ def run_restore_mbox(
         skipped_missing_files=0,
         skipped_errors=uploader.skipped_errors,
         labels_created=label_cache.created_count,
+        skipped_duplicates=skipped_duplicates,
         bytes_restored=uploader.bytes_restored,
         failures=all_failures,
         report_path=report_path,

@@ -28,11 +28,12 @@ class _CaseSensitiveConfigParser(configparser.ConfigParser):
 
 @dataclass(slots=True, frozen=True)
 class ProjectConfig:
-    """Persisted GCP project and keyless service account defaults from ``config.toml``."""
+    """Persisted GCP project, keyless SA, and auth defaults from ``config.toml``."""
 
     project_id: str | None = None
     service_account_email: str | None = None
     service_account_client_id: str | None = None
+    adc_readonly: bool = False
 
 
 def _extract_optional_str(mapping: dict[str, object], key: str, source: Path) -> str | None:
@@ -43,6 +44,15 @@ def _extract_optional_str(mapping: dict[str, object], key: str, source: Path) ->
         raise ConfigError(f"Expected string for '{key}' in {source}, got {type(value).__name__}")
     stripped = value.strip()
     return stripped or None
+
+
+def _extract_optional_bool(mapping: dict[str, object], key: str, source: Path) -> bool:
+    value = mapping.get(key)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise ConfigError(f"Expected boolean for '{key}' in {source}, got {type(value).__name__}")
+    return value
 
 
 def load_project_config(config_dir: Path) -> ProjectConfig:
@@ -64,6 +74,11 @@ def load_project_config(config_dir: Path) -> ProjectConfig:
     else:
         source_map = dict(data)
 
+    auth_table = data.get("auth")
+    auth_map: dict[str, object] = (
+        cast(dict[str, object], auth_table) if isinstance(auth_table, dict) else source_map
+    )
+
     return ProjectConfig(
         project_id=_extract_optional_str(source_map, "project_id", config_path),
         service_account_email=_extract_optional_str(
@@ -72,6 +87,7 @@ def load_project_config(config_dir: Path) -> ProjectConfig:
         service_account_client_id=_extract_optional_str(
             source_map, "service_account_client_id", config_path
         ),
+        adc_readonly=_extract_optional_bool(auth_map, "adc_readonly", config_path),
     )
 
 
@@ -87,6 +103,10 @@ def save_project_config(config_dir: Path, config: ProjectConfig) -> Path:
         lines.append(f"service_account_email = {json.dumps(config.service_account_email)}")
     if config.service_account_client_id is not None:
         lines.append(f"service_account_client_id = {json.dumps(config.service_account_client_id)}")
+    if config.adc_readonly:
+        lines.append("")
+        lines.append("[auth]")
+        lines.append("adc_readonly = true")
     content = "\n".join(lines) + "\n"
 
     fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".toml.tmp", dir=config_dir)
@@ -141,6 +161,9 @@ class GlobalOptions:
     enable_http2: bool = True
     no_update_check: bool = False
     headless: bool = False
+    readonly_scope: bool = False
+    network_storage: bool = False
+    log_file: Path | None = None
     debug: bool = False
     quiet: bool = False
 

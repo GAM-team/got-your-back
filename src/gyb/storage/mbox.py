@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import email.header
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,24 @@ from typing import BinaryIO, Self
 
 from gyb.config.constants import MBOX_EXTENSIONS
 from gyb.exceptions import StorageError
+
+# Matches RFC 4155 / Takeout / Vault / Thunderbird / ISO mbox envelope lines:
+#   From <sender> <Dow> <Mon> <DD> <HH:MM[:SS]> [<TZ>] <YYYY>
+#   From <sender> <YYYY-MM-DD>[T ]<HH:MM[:SS]>...
+# Rejects prose body lines like "From the desk of Alice" or "From now on...".
+_MBOX_FROM_RE = re.compile(
+    rb"^From \S+\s+"
+    rb"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?"
+    rb"|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2})",
+    re.IGNORECASE,
+)
+# Standard mboxrd/mboxo escaped body line: ">From ", ">>From ", etc.
+_ESCAPED_FROM_RE = re.compile(rb"^>(>*From )")
+
+
+def is_mbox_from_line(line: bytes) -> bool:
+    """Return True when ``line`` is a valid mbox ``From `` envelope separator."""
+    return line.startswith(b"From ") and _MBOX_FROM_RE.match(line) is not None
 
 
 def decode_rfc2047(value: str) -> str:
@@ -148,7 +167,7 @@ class MboxReader:
                 self._pending_from_line = None
                 self._position = self._file.tell()
                 return
-            if line.startswith(b"From "):
+            if is_mbox_from_line(line):
                 self._pending_from_line = line.rstrip(b"\r\n")
                 self._position = self._file.tell()
                 return
@@ -209,21 +228,24 @@ class MboxReader:
 
         envelope_from = self._pending_from_line[5:].decode("utf-8", errors="replace").strip()
         buf = bytearray()
+        in_body = False
         while True:
             line = self._file.readline()
             if not line:
                 self._pending_from_line = None
                 self._position = self._file.tell()
                 break
-            if line.startswith(b"From "):
+            if is_mbox_from_line(line):
                 self._pending_from_line = line.rstrip(b"\r\n")
                 self._position = self._file.tell()
                 break
-            if line.endswith(b"\r\n"):
-                buf.extend(line[:-2])
-                buf.append(10)  # b"\n"
-            else:
-                buf.extend(line)
+            norm_line = line[:-2] + b"\n" if line.endswith(b"\r\n") else line
+            if not in_body:
+                if norm_line == b"\n":
+                    in_body = True
+            elif _ESCAPED_FROM_RE.match(norm_line) is not None:
+                norm_line = norm_line[1:]
+            buf.extend(norm_line)
 
         return MboxMessage(envelope_from=envelope_from, raw_bytes=bytes(buf))
 
@@ -249,7 +271,7 @@ class MboxReader:
                 self._pending_from_line = None
                 self._position = self._file.tell()
                 return
-            if line.startswith(b"From "):
+            if is_mbox_from_line(line):
                 self._pending_from_line = line.rstrip(b"\r\n")
                 self._position = self._file.tell()
                 return
@@ -278,5 +300,6 @@ __all__ = [
     "MboxMessage",
     "MboxReader",
     "decode_rfc2047",
+    "is_mbox_from_line",
     "iter_mbox_or_eml_files",
 ]

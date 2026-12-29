@@ -137,3 +137,51 @@ def test_iter_mbox_or_eml_files_deterministic(tmp_path: Path) -> None:
 
     with pytest.raises(StorageError, match="does not exist"):
         list(iter_mbox_or_eml_files(tmp_path / "nope"))
+
+
+def test_mbox_reader_ignores_prose_from_lines_unescapes_mboxrd_and_handles_eml_fallback(
+    tmp_path: Path,
+) -> None:
+    # Regression (#578): prose lines starting with 'From ' must not split messages;
+    # '>From ' / '>>From ' in body unescape per mboxrd; headerless .mbox falls back to single .eml.
+    mbox_path = tmp_path / "tricky.mbox"
+    mbox_path.write_bytes(
+        b"From alice@example.com Tue Apr 16 12:00:00 +0000 2019\r\n"
+        b"From: alice@example.com\r\n"
+        b"Subject: Tricky Body\r\n"
+        b"\r\n"
+        b"From the desk of Alice:\r\n"
+        b"From now on we keep going.\r\n"
+        b">From quoted@example.com Tue Apr 16 12:05:00 2019\r\n"
+        b">>From double-escaped line\r\n"
+        b"\r\n"
+        b"From bob@example.com Wed Apr 17 08:30:15 2019\r\n"
+        b"From: bob@example.com\r\n"
+        b"Subject: Second Real Message\r\n"
+        b"\r\n"
+        b"Body two.\r\n"
+    )
+    with MboxReader(mbox_path) as reader:
+        msgs = list(reader)
+    assert len(msgs) == 2
+    assert msgs[0].get_header("Subject") == "Tricky Body"
+    assert b"From the desk of Alice:\n" in msgs[0].raw_bytes
+    assert b"From now on we keep going.\n" in msgs[0].raw_bytes
+    assert b"\nFrom quoted@example.com Tue Apr 16 12:05:00 2019\n" in msgs[0].raw_bytes
+    assert b"\n>From double-escaped line\n" in msgs[0].raw_bytes
+    assert msgs[1].get_header("Subject") == "Second Real Message"
+
+    # Skip matches exact message boundaries with prose 'From ' lines
+    with MboxReader(mbox_path) as skip_reader:
+        skip_reader.skip()
+        second = next(skip_reader)
+        assert second.get_header("Subject") == "Second Real Message"
+
+    # .mbox without any 'From ' envelope falls back cleanly to single-message .eml mode
+    no_env = tmp_path / "actually_an_eml.mbox"
+    no_env.write_bytes(b"From: solo@example.com\r\nSubject: No Envelope\r\n\r\nHello\r\n")
+    with MboxReader(no_env) as solo_reader:
+        solo_msgs = list(solo_reader)
+    assert len(solo_msgs) == 1
+    assert solo_msgs[0].envelope_from == ""
+    assert solo_msgs[0].get_header("Subject") == "No Envelope"

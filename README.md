@@ -126,7 +126,7 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | Command | Description | Key Options |
 | :--- | :--- | :--- |
 | `gyb backup` | Incrementally back up Gmail messages and refresh labels | `-f/--folder` (`--local-folder`), `-q/--search` *(default: `-is:chat`)*, `--spam-trash`, `--fast-incremental`, `--max-streams` (`--batch-size`) `1..1000` *(default: `16`)*, `--memory-limit MB`, `--report-file`, `--report-location`, `--no-report` |
-| `gyb restore` | Restore a GYB SQLite + `.eml` backup into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--extra-reserved-labels`, `--extra-system-labels`, `--max-streams` (`--batch-size`) `1..1000` *(default: `8`)*, `--memory-limit MB`, `--import-mode auto\|json\|multipart\|resumable` *(default: `auto`)*, `--upload-compression auto\|on\|off` (`-z/--compress-uploads`, `--no-compress-uploads`), `--read-only`, `--report-file`, `--report-location`, `--no-report` |
+| `gyb restore` | Restore a GYB SQLite + `.eml` backup into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--dedupe`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--extra-reserved-labels`, `--extra-system-labels`, `--max-streams` (`--batch-size`) `1..1000` *(default: `8`)*, `--memory-limit MB`, `--import-mode auto\|json\|multipart\|resumable` *(default: `auto`)*, `--upload-compression auto\|on\|off` (`-z/--compress-uploads`, `--no-compress-uploads`), `--read-only`, `--report-file`, `--report-location`, `--no-report` |
 | `gyb restore-mbox` | Restore `.mbox`, `.mbx`, or `.eml` files (Google Takeout with 73-language `X-Gmail-Labels`, Google Vault XML/CSV metadata + `^DELETED`/`^OPENED`, or standard mbox) | Same options as `gyb restore` |
 | `gyb restore-group` | Restore a GYB SQLite backup or mbox/eml folder into a Google Workspace Group archive | `-e GROUP_EMAIL`, `--use-admin ADMIN_EMAIL`, `-f/--folder`, `--no-resume`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--read-only`, `--report-file`, `--report-location`, `--no-report` |
 
@@ -137,7 +137,7 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | `gyb count` | Count matching messages and print `<email>,<count>` | `-q/--search` *(default: `-is:chat`)*, `--spam-trash` |
 | `gyb estimate` | Estimate byte size of matching messages not yet in `--folder` (strictly read-only; never creates or mutates `--folder`) | `-f/--folder`, `-q/--search`, `--spam-trash`, `--max-streams` (`--batch-size`) `1..1000` *(default: `20`)*, `--read-only` |
 | `gyb quota` | Show Google account storage quota and per-service breakdown | *(global options only)* |
-| `gyb purge` | Permanently delete matching messages via `messages.batchDelete` (always includes Spam & Trash) | `-q/--search` *(default: `-is:chat`)*, `--batch-size 1..1000` *(default: `1000`)*, `-y/--yes` |
+| `gyb purge` | Permanently delete matching messages via `messages.batchDelete` (always includes Spam & Trash) | `-q/--search` *(default: `-is:chat`)*, `--batch-size 1..1000` *(default: `1000`)*, `--dry-run`, `-y/--yes` *(required when non-interactive)* |
 
 ### Labels
 
@@ -160,7 +160,7 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | :--- | :--- | :--- | :--- |
 | `gyb auth login` | — | Run 3LO S256 PKCE OAuth login and save token JSON (`0600`) | `--headless`, `--scopes [backup\|restore\|modify\|full]` *(default: `modify`)*, `--groups / --no-groups`, `--quota / --no-quota`, `--force` |
 | `gyb auth revoke` | `gyb revoke` | Revoke stored 3LO OAuth token and remove local token & legacy `.cfg` files | *(global options only)* |
-| `gyb auth check-service-account` | `gyb check-service-account` | Verify Workspace Domain-Wide Delegation for `--email` across all required scopes | `--service-account-email` |
+| `gyb auth check-service-account` | `gyb check-service-account` | Verify Workspace Domain-Wide Delegation for `--email` across all required scopes | `--service-account-email`, `--readonly` |
 | `gyb auth status` | — | Display active config dir, 3LO token state, ADC mode, and legacy file migration diagnostics | `-e/--email` *(optional)* |
 | `gyb project create` | `gyb create-project` | Create (or reuse via `--project-id`) a GCP project, enable required APIs, configure a keyless service account, and save `config.toml` + `client_secrets.json` | `--project-id`, `--force`, `--headless` |
 | `gyb project delete` | `gyb delete-projects` | Delete matching GYB GCP projects via Cloud Resource Manager | `--filter` / `-q` / `--search` (`current`, `gyb`, `all`, or project ID), `-y/--yes`, `--headless` |
@@ -185,6 +185,9 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | `--no-http2` | `MODERN_HTTPLIB2_ENABLE_HTTP2=0` | HTTP/2 enabled | Disable HTTP/2 multistreaming and fall back to sequential single-connection HTTP/1.1 |
 | `--no-update-check` | `GYB_NO_UPDATE_CHECK=1` | Enabled | Skip the non-blocking 2-second release check |
 | `--headless` | — | `false` | Disable browser launch during OAuth, print the full URL, and prompt for redirect URL or code |
+| `--readonly-scope` | `[auth].adc_readonly` | `false` | Restrict ADC/service account Gmail scope to `gmail.readonly` (refuses write/destructive commands) |
+| `--network-storage` | — | `false` | Use NAS/SMB/NFS/cloud-safe SQLite journaling (`DELETE`, 30s timeout) and retryable `.eml` I/O |
+| `--log-file` | — | — | Write structured diagnostic logs (with tokens/secrets redacted) to a file |
 | `--debug` | — | `false` | Enable verbose debug output and API pretty-printing |
 | `--quiet` | — | `false` | Suppress progress output and update check notices |
 | `--version` | — | — | Print GYB, Python, `modern-httplib2`, TLS backend, and live Gmail TLS probe (add `--no-probe` to skip network probe) |

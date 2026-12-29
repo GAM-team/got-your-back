@@ -794,7 +794,12 @@ def run_project_delete(
     for pid in matched_ids:
         output_fn(f"  - {pid}")
 
-    if interactive and not effective_opts.yes:
+    if not effective_opts.yes:
+        if not interactive:
+            raise ConfigError(
+                f"Refusing destructive 'project delete' of {len(matched_ids)} GCP project(s) "
+                "in non-interactive mode without --yes (-y)."
+            )
         prompt = f"Delete {len(matched_ids)} GCP project(s)?"
         confirmed = (
             confirm_fn(prompt) if confirm_fn is not None else click.confirm(prompt, default=False)

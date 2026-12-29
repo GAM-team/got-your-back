@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import random
 import ssl
 import threading
@@ -16,6 +17,8 @@ import googleapiclient.errors
 import modern_httplib2
 
 from gyb.exceptions import ApiError, PayloadTooLargeError, TransportError
+
+logger = logging.getLogger("gyb.api.rate_limit")
 
 T = TypeVar("T")
 
@@ -380,9 +383,21 @@ def execute_with_retry(
 
             if is_throttle_error(info) or info.status_code in throttle_status_codes:
                 if attempt < max_retries:
+                    rate_before = limiter.rate
                     wait_s = limiter.record_throttle(
                         attempt,
                         seen_generation=seen_gen,
+                    )
+                    logger.debug(
+                        "HTTP %d throttle (reason=%s, attempt=%d/%d): "
+                        "AIMD rate %.2f -> %.2f req/s, sleeping %.2fs",
+                        info.status_code,
+                        info.reason or "none",
+                        attempt + 1,
+                        max_retries,
+                        rate_before,
+                        limiter.rate,
+                        wait_s,
                     )
                     limiter.sleep(wait_s)
                     continue
@@ -401,6 +416,14 @@ def execute_with_retry(
             )
             if is_retryable and attempt < max_retries:
                 wait_s = limiter.compute_backoff(attempt)
+                logger.debug(
+                    "HTTP %d transient error (reason=%s, attempt=%d/%d): retrying in %.2fs",
+                    info.status_code,
+                    info.reason or "none",
+                    attempt + 1,
+                    max_retries,
+                    wait_s,
+                )
                 limiter.sleep(wait_s)
                 continue
 
@@ -414,6 +437,14 @@ def execute_with_retry(
         except _RETRYABLE_NETWORK_ERRORS as exc:
             if attempt < max_retries:
                 wait_s = limiter.compute_backoff(attempt)
+                logger.debug(
+                    "Network error %s (attempt=%d/%d): %s — retrying in %.2fs",
+                    type(exc).__name__,
+                    attempt + 1,
+                    max_retries,
+                    exc,
+                    wait_s,
+                )
                 limiter.sleep(wait_s)
                 continue
             if soft_errors:

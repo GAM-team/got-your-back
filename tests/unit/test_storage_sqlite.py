@@ -363,3 +363,73 @@ def test_special_uri_chars_in_backup_folder_path(tmp_path: Path) -> None:
         assert rw_repo.count_messages() == 11
         assert rw_repo.migration_report is not None
         assert rw_repo.migration_report.migrated is True
+
+
+def test_network_storage_delete_journal_wal_fallback_retry_and_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import os
+
+    from gyb.storage.migrations import apply_rw_pragmas
+    from gyb.storage.resume import RestoreResumeStore
+    from gyb.storage.sqlite_repo import _atomic_write_bytes  # pyright: ignore[reportPrivateUsage]
+
+    # 1. --network-storage uses DELETE journal mode and 30s busy_timeout on repo + resume store
+    net_dir = tmp_path / "net-bkp"
+    with SqliteBackupRepository(
+        net_dir, account_email="u@example.com", network_storage=True
+    ) as repo:
+        assert repo.journal_mode == "delete"
+        assert not (net_dir / f"{DB_FILENAME}-wal").exists()
+        assert not (net_dir / f"{DB_FILENAME}-shm").exists()
+
+    with RestoreResumeStore(net_dir / "u@example.com-restored.sqlite", network_storage=True) as rs:
+        assert rs.journal_mode == "delete"
+        rs.mark_restored("k1", "g1")
+        assert rs.count() == 1
+
+    # 2. Automatic WAL -> DELETE fallback when filesystem rejects WAL (#579)
+    class _WalRejectingConn:
+        def __init__(self) -> None:
+            self.pragmas: list[str] = []
+
+        def execute(self, sql: str) -> None:
+            self.pragmas.append(sql)
+            if "journal_mode = WAL" in sql:
+                raise sqlite3.OperationalError("disk I/O error")
+
+    fake_conn = _WalRejectingConn()
+    mode = apply_rw_pragmas(fake_conn)  # type: ignore[arg-type]
+    assert mode == "delete"
+    assert "PRAGMA journal_mode = DELETE" in fake_conn.pragmas
+    assert "--network-storage" in capsys.readouterr().err
+
+    # 3. _atomic_write_bytes retries transient PermissionError under network_storage=True
+    orig_replace = os.replace
+    attempts = 0
+
+    def _flaky_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise PermissionError("OneDrive lock")
+        orig_replace(src, dst)
+
+    def _noop_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(os, "replace", _flaky_replace)
+    monkeypatch.setattr("gyb.storage.sqlite_repo.time.sleep", _noop_sleep)
+    target = tmp_path / "retry.eml"
+    _atomic_write_bytes(target, b"From: a@b.com\r\n\r\nhi", network_storage=True)
+    assert attempts == 3
+    assert target.read_bytes() == b"From: a@b.com\r\n\r\nhi"
+
+    # 4. Windows manifest declares longPathAware=true (#579)
+    manifest = (Path(__file__).resolve().parents[2] / "gyb.exe.manifest").read_text(
+        encoding="utf-8"
+    )
+    assert "longPathAware" in manifest
+    assert ">true<" in manifest

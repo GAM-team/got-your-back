@@ -91,12 +91,19 @@ def auth_revoke_command(ctx: click.Context) -> None:
     "check-service-account",
     help="Verify Google Workspace Domain-Wide Delegation for --email via ADC.",
 )
+@click.option(
+    "--readonly",
+    "readonly",
+    is_flag=True,
+    default=False,
+    help="Verify least-privilege read-only DwD scopes (gmail.readonly + email + drive.appdata).",
+)
 @common_options
 @click.pass_context
-def auth_check_sa_command(ctx: click.Context) -> None:
+def auth_check_sa_command(ctx: click.Context, readonly: bool) -> None:
     """Test ADC Domain-Wide Delegation across all required GYB scopes."""
     opts = get_global_options(ctx)
-    run_check_service_account(opts)
+    run_check_service_account(opts, readonly=readonly)
 
 
 @click.command(

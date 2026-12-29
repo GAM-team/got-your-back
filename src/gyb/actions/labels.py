@@ -222,7 +222,12 @@ def run_labels_purge(
         )
 
     interactive = _stdin_is_tty() if is_tty is None else is_tty
-    if interactive and not purge_opts.yes:
+    if not purge_opts.yes:
+        if not interactive:
+            raise ConfigError(
+                f"Refusing destructive 'labels purge' of {len(matched)} label(s) in "
+                "non-interactive mode without --yes (-y). Pass --dry-run to preview or --yes."
+            )
         prompt_text = f"Delete {len(matched)} user label(s) from {email}?"
         confirmed = (
             confirm_fn(prompt_text)

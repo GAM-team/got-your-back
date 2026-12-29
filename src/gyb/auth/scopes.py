@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Collection
 
+from gyb.exceptions import ConfigError
+
 SCOPE_EMAIL = "https://www.googleapis.com/auth/userinfo.email"
 SCOPE_GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
 SCOPE_GMAIL_INSERT = "https://www.googleapis.com/auth/gmail.insert"
@@ -21,6 +23,22 @@ DWD_CHECK_SCOPES: dict[str, str] = {
     "gmail": SCOPE_GMAIL_FULL,
     "groupsmigration": SCOPE_GROUPS_MIGRATION,
 }
+
+DWD_READONLY_CHECK_SCOPES: dict[str, str] = {
+    "email": SCOPE_EMAIL,
+    "drive": SCOPE_DRIVE_APPDATA,
+    "gmail": SCOPE_GMAIL_READONLY,
+}
+
+READONLY_GMAIL_COMMANDS: frozenset[str] = frozenset(
+    {
+        "backup",
+        "estimate",
+        "count",
+        "labels list",
+        "print-labels",
+    }
+)
 
 _SCOPE_ALIASES: dict[str, str] = {
     "email": SCOPE_EMAIL,
@@ -111,21 +129,40 @@ _GMAIL_SCOPES: frozenset[str] = frozenset(
 )
 
 
-def canonicalize_adc_scopes(scopes: Collection[str]) -> tuple[str, ...]:
+def canonicalize_adc_scopes(
+    scopes: Collection[str],
+    *,
+    readonly: bool = False,
+) -> tuple[str, ...]:
     """Canonicalize scopes for Google Workspace Service Account / ADC DwD.
 
-    Google Workspace Admin Console Domain-Wide Delegation checks exact scope
-    strings against the Admin Console allowlist (where ``gyb check-service-account``
-    authorizes ``https://mail.google.com/`` rather than granular ``gmail.readonly``
-    or ``gmail.insert`` scopes). Mapping all Gmail scopes to ``SCOPE_GMAIL_FULL``
-    matches GYB 1.97/1.98 behavior and prevents ``unauthorized_client`` errors.
+    By default, Google Workspace Admin Console Domain-Wide Delegation checks exact
+    scope strings against the Admin Console allowlist (where ``gyb check-service-account``
+    authorizes ``https://mail.google.com/``). Mapping all Gmail scopes to
+    ``SCOPE_GMAIL_FULL`` matches GYB 1.97/1.98 behavior and prevents
+    ``unauthorized_client`` errors.
+
+    When ``readonly=True`` (opt-in ``--readonly-scope`` / ``[auth].adc_readonly = true``),
+    ``SCOPE_GMAIL_READONLY`` is preserved as-is and any write/full Gmail scope raises
+    ``ConfigError``.
     """
     ordered: list[str] = []
     for raw in scopes:
         canonical = normalize_scope(raw)
         if not canonical:
             continue
-        mapped = SCOPE_GMAIL_FULL if canonical in _GMAIL_SCOPES else canonical
+        if canonical in _GMAIL_SCOPES:
+            if readonly:
+                if canonical != SCOPE_GMAIL_READONLY:
+                    raise ConfigError(
+                        f"Scope '{canonical}' requires write access and is disallowed "
+                        "under --readonly-scope / [auth].adc_readonly."
+                    )
+                mapped = SCOPE_GMAIL_READONLY
+            else:
+                mapped = SCOPE_GMAIL_FULL
+        else:
+            mapped = canonical
         if mapped not in ordered:
             ordered.append(mapped)
     return tuple(ordered)
@@ -170,6 +207,8 @@ def scopes_for_preset(
 __all__ = [
     "COMMAND_SCOPES",
     "DWD_CHECK_SCOPES",
+    "DWD_READONLY_CHECK_SCOPES",
+    "READONLY_GMAIL_COMMANDS",
     "SCOPE_CLOUD_PLATFORM",
     "SCOPE_DRIVE_APPDATA",
     "SCOPE_EMAIL",

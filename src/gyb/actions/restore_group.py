@@ -384,8 +384,12 @@ def run_restore_group(
 
     if is_sqlite_source:
         with (
-            SqliteBackupRepository(folder, read_only=group_opts.read_only) as repo,
-            RestoreResumeStore(resume_path) as resume_store,
+            SqliteBackupRepository(
+                folder,
+                read_only=group_opts.read_only,
+                network_storage=opts.network_storage,
+            ) as repo,
+            RestoreResumeStore(resume_path, network_storage=opts.network_storage) as resume_store,
         ):
             migrated = bool(repo.migration_report and repo.migration_report.migrated)
             snapshot_path = repo.migration_report.backup_path if repo.migration_report else None
@@ -514,7 +518,7 @@ def run_restore_group(
     mbox_files = list(iter_mbox_or_eml_files(folder))
     if not mbox_files:
         raise ConfigError(f"No .mbox, .mbx, or .eml files found in: {folder}")
-    with RestoreResumeStore(resume_path) as resume_store:
+    with RestoreResumeStore(resume_path, network_storage=opts.network_storage) as resume_store:
         if group_opts.no_resume:
             resume_store.reset()
         completed = resume_store.completed_keys()

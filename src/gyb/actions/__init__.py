@@ -13,10 +13,10 @@ from gyb.api.rate_limit import AdaptiveRateLimiter
 from gyb.api.transport import GybHttp, create_http
 from gyb.auth.adc import get_adc_credentials
 from gyb.auth.oauth import CLIENT_SECRETS_FILENAME, get_oauth_credentials
-from gyb.auth.scopes import canonicalize_adc_scopes, scopes_for_command
+from gyb.auth.scopes import READONLY_GMAIL_COMMANDS, canonicalize_adc_scopes, scopes_for_command
 from gyb.auth.store import legacy_cfg_path, token_file_path
 from gyb.config.constants import AuthMode
-from gyb.config.settings import GlobalOptions
+from gyb.config.settings import GlobalOptions, load_project_config
 from gyb.exceptions import ConfigError
 
 
@@ -60,6 +60,16 @@ def create_action_http(opts: GlobalOptions, *, max_streams: int = 16) -> GybHttp
     )
 
 
+def is_readonly_scope_enabled(opts: GlobalOptions) -> bool:
+    """Return True when ``--readonly-scope`` or ``[auth].adc_readonly`` is enabled."""
+    if opts.readonly_scope:
+        return True
+    try:
+        return load_project_config(opts.config_dir).adc_readonly
+    except ConfigError:
+        return False
+
+
 def _should_use_adc(opts: GlobalOptions, actor_email: str) -> bool:
     if opts.auth_mode == AuthMode.ADC:
         return True
@@ -74,7 +84,12 @@ def _should_use_adc(opts: GlobalOptions, actor_email: str) -> bool:
     )
     if has_oauth_token or (opts.config_dir / CLIENT_SECRETS_FILENAME).is_file():
         return False
-    return bool(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip())
+    if os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip():
+        return True
+    try:
+        return bool(load_project_config(opts.config_dir).service_account_email)
+    except ConfigError:
+        return False
 
 
 def resolve_credentials(
@@ -88,11 +103,12 @@ def resolve_credentials(
     """Resolve Google credentials (ADC DwD or 3LO PKCE OAuth) for an action."""
     http_obj = http if http is not None else create_action_http(opts)
     effective_actor = actor_email or target_email
+    readonly_mode = is_readonly_scope_enabled(opts)
 
     if _should_use_adc(opts, effective_actor):
         return get_adc_credentials(
             effective_actor,
-            canonicalize_adc_scopes(scopes),
+            canonicalize_adc_scopes(scopes, readonly=readonly_mode),
             config_dir=opts.config_dir,
             service_account_email=opts.service_account_email,
             http=http_obj,
@@ -117,6 +133,14 @@ def build_gmail_client(
 ) -> GmailClient:
     """Resolve least-privilege Gmail credentials and construct a ``GmailClient``."""
     reject_use_admin(opts, command_name=command_name)
+    if (
+        is_readonly_scope_enabled(opts)
+        and command_name.strip().lower() not in READONLY_GMAIL_COMMANDS
+    ):
+        raise ConfigError(
+            f"Command '{command_name}' requires write access and cannot run with "
+            "--readonly-scope / [auth].adc_readonly."
+        )
     http = create_action_http(opts, max_streams=max_streams)
     scopes = scopes_for_command(command_name)
     creds = resolve_credentials(opts, scopes, target_email=target_email, http=http)
@@ -155,6 +179,7 @@ __all__ = [
     "build_gmail_client",
     "create_action_http",
     "default_backup_folder",
+    "is_readonly_scope_enabled",
     "reject_use_admin",
     "require_email",
     "resolve_credentials",

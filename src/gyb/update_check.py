@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -25,31 +26,69 @@ HttpFetcher = Callable[[str, float], bytes]
 
 LAST_CHECK_FILENAME = "lastcheck.txt"
 NO_UPDATE_CHECK_FILENAME = "noupdatecheck.txt"
-_VERSION_RE = re.compile(r"^[vV]?(\d+(?:\.\d+)*)")
+_VERSION_RE = re.compile(r"^[vV]?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?")
 _TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
-def parse_version(version_str: str) -> tuple[int, ...] | None:
-    """Parse a semantic version string (e.g. ``v2.0.1`` or ``1.100``) into an int tuple."""
+def _parse_semver(version_str: str) -> tuple[tuple[int, ...], str | None] | None:
     match = _VERSION_RE.match(version_str.strip())
     if match is None:
         return None
     parts = [int(part) for part in match.group(1).split(".")]
     while len(parts) < 3:
         parts.append(0)
-    return tuple(parts)
+    prerelease = match.group(2)
+    return tuple(parts), (prerelease.lower() if prerelease else None)
+
+
+def _prerelease_sort_key(tag: str) -> tuple[tuple[int, int, str], ...]:
+    """SemVer 2.0 prerelease identifier comparison key (numeric < lexical)."""
+    key_parts: list[tuple[int, int, str]] = []
+    for ident in tag.split("."):
+        if ident.isdigit():
+            key_parts.append((0, int(ident), ""))
+        else:
+            key_parts.append((1, 0, ident))
+    return tuple(key_parts)
+
+
+def parse_version(version_str: str) -> tuple[int, ...] | None:
+    """Parse a semantic version string (e.g. ``v2.0.1`` or ``1.100``) into an int tuple."""
+    parsed = _parse_semver(version_str)
+    return None if parsed is None else parsed[0]
 
 
 def is_newer_version(latest: str, current: str) -> bool:
-    """Return True if ``latest`` represents a strictly newer version than ``current``."""
-    latest_tuple = parse_version(latest)
-    current_tuple = parse_version(current)
-    if latest_tuple is None or current_tuple is None:
+    """Return True if ``latest`` represents a strictly newer version than ``current``.
+
+    Stable releases never treat a prerelease tag (e.g. ``v2.0.1-rc1``) as a newer
+    update target, whereas a final release (``2.0.0``) is newer than its own
+    prerelease (``2.0.0-beta.1``).
+    """
+    latest_parsed = _parse_semver(latest)
+    current_parsed = _parse_semver(current)
+    if latest_parsed is None or current_parsed is None:
         return False
-    max_len = max(len(latest_tuple), len(current_tuple))
-    padded_latest = latest_tuple + (0,) * (max_len - len(latest_tuple))
-    padded_current = current_tuple + (0,) * (max_len - len(current_tuple))
-    return padded_latest > padded_current
+
+    latest_nums, latest_pre = latest_parsed
+    current_nums, current_pre = current_parsed
+
+    # Do not prompt stable users to upgrade to a prerelease tag
+    if latest_pre is not None and current_pre is None:
+        return False
+
+    max_len = max(len(latest_nums), len(current_nums))
+    padded_latest = latest_nums + (0,) * (max_len - len(latest_nums))
+    padded_current = current_nums + (0,) * (max_len - len(current_nums))
+    if padded_latest != padded_current:
+        return padded_latest > padded_current
+
+    # Same numeric core: final release > prerelease; prerelease compares per SemVer 2.0
+    if current_pre is None:
+        return False
+    if latest_pre is None:
+        return True
+    return _prerelease_sort_key(latest_pre) > _prerelease_sort_key(current_pre)
 
 
 def _is_env_disabled() -> bool:
@@ -68,11 +107,11 @@ def _read_last_check(config_dir: Path) -> float | None:
 
 
 def _write_last_check(config_dir: Path, timestamp: float) -> None:
-    try:
-        config_dir.mkdir(parents=True, exist_ok=True)
+    """Persist ``lastcheck.txt`` only when ``config_dir`` already exists (never mkdir)."""
+    if not config_dir.is_dir():
+        return
+    with contextlib.suppress(OSError):
         (config_dir / LAST_CHECK_FILENAME).write_text(f"{timestamp:.0f}\n", encoding="utf-8")
-    except OSError:
-        pass
 
 
 def should_skip_update_check(
@@ -103,7 +142,12 @@ def should_skip_update_check(
     return False
 
 
-def default_http_fetcher(url: str, timeout: float) -> bytes:
+def default_http_fetcher(
+    url: str,
+    timeout: float,
+    *,
+    ca_file: Path | None = None,
+) -> bytes:
     """Fetch ``url`` with a short timeout and GYB's resolved CA bundle."""
     request = urllib.request.Request(
         url,
@@ -112,7 +156,7 @@ def default_http_fetcher(url: str, timeout: float) -> bytes:
             "User-Agent": f"gyb/{__version__}",
         },
     )
-    ca_bundle = resolve_ca_bundle()
+    ca_bundle = resolve_ca_bundle(ca_file)
     ssl_context = (
         ssl.create_default_context(cafile=str(ca_bundle))
         if ca_bundle is not None
@@ -127,6 +171,7 @@ def check_for_update(
     *,
     current_version: str = __version__,
     config_dir: Path,
+    ca_file: Path | None = None,
     no_update_check: bool = False,
     quiet: bool = False,
     debug: bool = False,
@@ -149,7 +194,11 @@ def check_for_update(
         return None
 
     err_stream = sys.stderr if stderr is None else stderr
-    http_fetch = default_http_fetcher if fetcher is None else fetcher
+
+    def _default_fetch(url: str, timeout: float) -> bytes:
+        return default_http_fetcher(url, timeout, ca_file=ca_file)
+
+    http_fetch = _default_fetch if fetcher is None else fetcher
 
     try:
         payload = http_fetch(GITHUB_LATEST_RELEASE_URL, UPDATE_CHECK_TIMEOUT_SECONDS)

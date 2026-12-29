@@ -17,6 +17,7 @@ from gyb.config.constants import AuthMode, TlsVersion
 from gyb.config.paths import resolve_config_dir
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ConfigError
+from gyb.logging_config import configure_logging
 from gyb.update_check import check_for_update
 
 _RAW_OPTIONS_META_KEY = "gyb_raw_global_options"
@@ -123,6 +124,10 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
     no_http2 = bool(_get_recorded(store, "no_http2"))
     no_update_check = bool(_get_recorded(store, "no_update_check"))
     headless = bool(_get_recorded(store, "headless"))
+    readonly_scope = bool(_get_recorded(store, "readonly_scope"))
+    network_storage = bool(_get_recorded(store, "network_storage"))
+    log_file_raw = _get_recorded(store, "log_file")
+    log_file = log_file_raw.expanduser() if isinstance(log_file_raw, Path) else None
     debug = bool(_get_recorded(store, "debug"))
     quiet = bool(_get_recorded(store, "quiet"))
 
@@ -138,6 +143,9 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
         enable_http2=(not no_http2) and (not is_env_http2_disabled()),
         no_update_check=no_update_check,
         headless=headless,
+        readonly_scope=readonly_scope,
+        network_storage=network_storage,
+        log_file=log_file,
         debug=debug,
         quiet=quiet,
     )
@@ -278,6 +286,39 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         ),
     ),
     click.option(
+        "--readonly-scope",
+        "readonly_scope",
+        is_flag=True,
+        default=None,
+        expose_value=False,
+        callback=_record_option,
+        help=(
+            "Restrict ADC / service account Gmail scope to gmail.readonly "
+            "(disallows write/destructive commands)."
+        ),
+    ),
+    click.option(
+        "--network-storage",
+        "network_storage",
+        is_flag=True,
+        default=None,
+        expose_value=False,
+        callback=_record_option,
+        help=(
+            "Use network-filesystem-safe SQLite journaling (DELETE mode, longer lock timeout) "
+            "and retryable .eml file I/O for NAS, SMB/NFS, or cloud-synced folders."
+        ),
+    ),
+    click.option(
+        "--log-file",
+        "log_file",
+        type=click.Path(dir_okay=False, path_type=Path),
+        default=None,
+        expose_value=False,
+        callback=_record_option,
+        help="Write structured diagnostic logs (with tokens/secrets redacted) to this file.",
+    ),
+    click.option(
         "--debug",
         "debug",
         is_flag=True,
@@ -307,6 +348,7 @@ def _maybe_run_update_check(ctx: click.Context, opts: GlobalOptions) -> None:
     check_for_update(
         current_version=__version__,
         config_dir=opts.config_dir,
+        ca_file=opts.ca_file,
         no_update_check=opts.no_update_check,
         quiet=opts.quiet,
         debug=opts.debug,
@@ -325,6 +367,7 @@ def common_options(func: F) -> F:
         ctx = click.get_current_context()
         if ctx.invoked_subcommand is None:
             opts = finalize_global_options(ctx)
+            configure_logging(debug=opts.debug, log_file=opts.log_file)
             if ctx.parent is not None:
                 _maybe_run_update_check(ctx, opts)
         return func(*args, **kwargs)

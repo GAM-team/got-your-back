@@ -21,6 +21,7 @@ class PurgeOptions:
 
     search: str = "-is:chat"
     batch_size: int = GMAIL_BATCH_DELETE_MAX_IDS
+    dry_run: bool = False
     yes: bool = False
 
 
@@ -31,6 +32,7 @@ class PurgeReport:
     email: str
     matched: int
     purged: int
+    dry_run: bool = False
     aborted: bool = False
 
 
@@ -79,10 +81,34 @@ def run_purge(
     if matched == 0:
         if not opts.quiet:
             output_fn(f"No messages matched query {purge_opts.search!r} in {email}.")
-        return PurgeReport(email=email, matched=0, purged=0, aborted=False)
+        return PurgeReport(
+            email=email,
+            matched=0,
+            purged=0,
+            dry_run=purge_opts.dry_run,
+            aborted=False,
+        )
+
+    if purge_opts.dry_run:
+        output_fn(
+            f"[dry-run] Would permanently delete {matched} message(s) from {email} "
+            f"(query: {purge_opts.search!r})."
+        )
+        return PurgeReport(
+            email=email,
+            matched=matched,
+            purged=0,
+            dry_run=True,
+            aborted=False,
+        )
 
     interactive = _stdin_is_tty() if is_tty is None else is_tty
-    if interactive and not purge_opts.yes:
+    if not purge_opts.yes:
+        if not interactive:
+            raise ConfigError(
+                f"Refusing destructive 'purge' of {matched} message(s) in non-interactive mode "
+                "without --yes (-y). Pass --dry-run to preview or --yes to confirm."
+            )
         prompt_text = f"Permanently delete {matched} messages from {email}?"
         confirmed = (
             confirm_fn(prompt_text)

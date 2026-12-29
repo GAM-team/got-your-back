@@ -90,7 +90,11 @@ def run_reindex(
 
     emit: Callable[[str], None] = output_fn if not opts.quiet else _noop_emit
 
-    with SqliteBackupRepository(folder, account_email=opts.email) as repo:
+    with SqliteBackupRepository(
+        folder,
+        account_email=opts.email,
+        network_storage=opts.network_storage,
+    ) as repo:
         if repo.migration_report is not None and repo.migration_report.migrated:
             emit(
                 f"Upgraded backup database from {repo.migration_report.previous_version} "
@@ -277,7 +281,11 @@ def run_upgrade_db(
 
     assert state.legacy_db_version is not None
     current_schema = f"1.9x v{state.legacy_db_version}"
-    mig = migrate_v1_to_v200(db_path, keep_backup=upgrade_opts.keep_backup)
+    mig = migrate_v1_to_v200(
+        db_path,
+        keep_backup=upgrade_opts.keep_backup,
+        network_storage=opts.network_storage,
+    )
 
     emit(f"Upgraded database {db_path} from {current_schema} to {target_schema}:")
     emit(f"  Messages migrated: {mig.messages_migrated}")

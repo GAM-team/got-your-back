@@ -220,3 +220,79 @@ class TestCheckForUpdate:
             is None
         )
         assert stderr.getvalue() == ""
+
+    def test_prerelease_comparison_no_mkdir_on_missing_config_dir_and_ca_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gyb.update_check import default_http_fetcher
+
+        # 1. Prerelease SemVer handling (#580)
+        assert is_newer_version("v2.0.1-rc1", "2.0.0") is False
+        assert is_newer_version("2.0.0", "2.0.0-beta.1") is True
+        assert is_newer_version("2.0.0-beta.1", "2.0.0") is False
+        assert is_newer_version("v2.0.1-rc.2", "2.0.1-rc.1") is True
+
+        # 2. Never creates a missing config_dir just to write lastcheck.txt (#580)
+        missing_dir = tmp_path / "typo-config-dir"
+        assert not missing_dir.exists()
+        res = check_for_update(
+            current_version="2.0.0",
+            config_dir=missing_dir,
+            fetcher=lambda _u, _t: json.dumps({"tag_name": "v2.0.0"}).encode(),
+            stderr=io.StringIO(),
+            now=1_800_000_000.0,
+        )
+        assert res is None
+        assert not missing_dir.exists()
+
+        # 3. default_http_fetcher forwards explicit ca_file to resolve_ca_bundle
+        seen_ca: list[Path | None] = []
+        custom_ca = tmp_path / "corp-ca.pem"
+        custom_ca.write_text("dummy", encoding="utf-8")
+
+        def _spy_resolve(explicit: Path | None = None) -> Path | None:
+            seen_ca.append(explicit)
+            return None
+
+        class _FakeResp:
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return b"{}"
+
+        def _fake_urlopen(*_a: object, **_kw: object) -> _FakeResp:
+            return _FakeResp()
+
+        monkeypatch.setattr("gyb.update_check.resolve_ca_bundle", _spy_resolve)
+        monkeypatch.setattr("gyb.update_check.urllib.request.urlopen", _fake_urlopen)
+        assert default_http_fetcher("https://example.com", 2.0, ca_file=custom_ca) == b"{}"
+        assert seen_ca == [custom_ca]
+
+    def test_structured_debug_logging_to_log_file_with_secret_redaction(
+        self, tmp_path: Path
+    ) -> None:
+        import logging
+
+        from gyb.logging_config import configure_logging
+
+        log_path = tmp_path / "logs" / "gyb-debug.log"
+        logger = configure_logging(debug=False, log_file=log_path)
+        try:
+            rate_logger = logging.getLogger("gyb.api.rate_limit")
+            rate_logger.debug(
+                "HTTP 429 retry Authorization: Bearer ya29.supersecret123 client_secret=shh_val"
+            )
+            for handler in logger.handlers:
+                handler.flush()
+        finally:
+            configure_logging(debug=False, log_file=None)
+
+        text = log_path.read_text(encoding="utf-8")
+        assert "HTTP 429 retry" in text
+        assert "ya29.supersecret123" not in text
+        assert "shh_val" not in text
+        assert "[REDACTED]" in text

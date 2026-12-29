@@ -153,12 +153,19 @@ def quota_command(ctx: click.Context) -> None:
     help="Number of message IDs per batchDelete API call (1-1000).",
 )
 @click.option(
+    "--dry-run",
+    "dry_run",
+    is_flag=True,
+    default=False,
+    help="Count matching messages without deleting them.",
+)
+@click.option(
     "-y",
     "--yes",
     "yes",
     is_flag=True,
     default=False,
-    help="Skip interactive confirmation prompt before permanently deleting messages.",
+    help="Confirm permanent deletion without prompting (required in non-interactive scripts).",
 )
 @common_options
 @click.pass_context
@@ -166,11 +173,15 @@ def purge_command(
     ctx: click.Context,
     search: str,
     batch_size: int,
+    dry_run: bool,
     yes: bool,
 ) -> None:
     """Permanently delete matching Gmail messages via messages.batchDelete."""
     opts = get_global_options(ctx)
-    run_purge(opts, PurgeOptions(search=search, batch_size=batch_size, yes=yes))
+    run_purge(
+        opts,
+        PurgeOptions(search=search, batch_size=batch_size, dry_run=dry_run, yes=yes),
+    )
 
 
 __all__ = [

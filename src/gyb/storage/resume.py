@@ -12,6 +12,7 @@ from typing import Self
 
 from gyb.config.paths import resolve_config_dir
 from gyb.exceptions import SchemaVersionError
+from gyb.storage.migrations import apply_rw_pragmas
 
 RESUME_SCHEMA_VERSION = 200
 
@@ -40,17 +41,16 @@ def resolve_resume_db_path(
 
 
 class RestoreResumeStore:
-    """WAL-mode SQLite store tracking restored item keys for resumable restores."""
+    """SQLite store tracking restored item keys for resumable restores."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, network_storage: bool = False) -> None:
         self.db_path = db_path
+        self.network_storage = network_storage
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._closed = False
         self._conn = sqlite3.connect(self.db_path)
         try:
-            self._conn.execute("PRAGMA journal_mode = WAL")
-            self._conn.execute("PRAGMA synchronous = NORMAL")
-            self._conn.execute("PRAGMA busy_timeout = 5000")
+            self.journal_mode = apply_rw_pragmas(self._conn, network_storage=network_storage)
             self._initialize_or_upgrade()
         except Exception:
             self._conn.close()

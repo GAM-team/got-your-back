@@ -171,7 +171,11 @@ def run_backup(
     emit: Callable[[str], None] = output_fn if not opts.quiet else _noop_emit
 
     folder.mkdir(parents=True, exist_ok=True)
-    with SqliteBackupRepository(folder, account_email=email) as repo:
+    with SqliteBackupRepository(
+        folder,
+        account_email=email,
+        network_storage=opts.network_storage,
+    ) as repo:
         repo.validate_account_for_write(email)
 
         migrated = bool(repo.migration_report and repo.migration_report.migrated)

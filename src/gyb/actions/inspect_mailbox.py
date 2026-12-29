@@ -149,7 +149,11 @@ def run_estimate(
     db_path = folder / DB_FILENAME
     if db_path.is_file() and db_path.stat().st_size > 0:
         # Read-only inspection guarantees estimate never dirties or upgrades a folder.
-        with SqliteBackupRepository(folder, read_only=True) as repo:
+        with SqliteBackupRepository(
+            folder,
+            read_only=True,
+            network_storage=opts.network_storage,
+        ) as repo:
             existing_ids = repo.existing_gmail_ids(all_ids)
 
     to_estimate = [mid for mid in all_ids if mid not in existing_ids]

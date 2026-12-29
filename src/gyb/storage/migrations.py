@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -84,12 +85,42 @@ def sqlite_ro_uri(db_path: Path) -> str:
     return f"{db_path.resolve().as_uri()}?mode=ro"
 
 
-def apply_rw_pragmas(conn: sqlite3.Connection) -> None:
-    """Apply standard GYB 2.0 read-write SQLite pragmas."""
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA synchronous = NORMAL")
+def apply_rw_pragmas(
+    conn: sqlite3.Connection,
+    *,
+    network_storage: bool = False,
+) -> str:
+    """Apply GYB 2.0 read-write SQLite pragmas and return active journal mode.
+
+    Under ``network_storage=True`` (NAS/SMB/NFS/cloud-synced folders), uses
+    ``DELETE`` journal mode (no ``-shm`` mmap files), ``synchronous = FULL``,
+    and a 30-second busy timeout. When ``network_storage=False``, enables WAL
+    and automatically falls back to ``DELETE`` with a warning if the filesystem
+    rejects WAL mode with ``sqlite3.OperationalError``.
+    """
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 5000")
+    if network_storage:
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("PRAGMA synchronous = FULL")
+        conn.execute("PRAGMA busy_timeout = 30000")
+        return "delete"
+
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        return "wal"
+    except sqlite3.OperationalError as exc:
+        sys.stderr.write(
+            f"WARNING: SQLite WAL mode failed ({exc}); falling back to DELETE journal mode. "
+            "If this backup folder is on NAS/SMB/NFS or cloud-synced storage, pass "
+            "--network-storage (or move the backup to a local disk).\n"
+        )
+        sys.stderr.flush()
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("PRAGMA synchronous = FULL")
+        conn.execute("PRAGMA busy_timeout = 30000")
+        return "delete"
 
 
 def normalize_rel_path(path: str) -> str:
@@ -243,9 +274,10 @@ def initialize_v200_schema(
     conn: sqlite3.Connection,
     *,
     account_email: str | None = None,
+    network_storage: bool = False,
 ) -> None:
     """Create the GYB 2.0 (v200) schema on an empty SQLite database."""
-    apply_rw_pragmas(conn)
+    apply_rw_pragmas(conn, network_storage=network_storage)
     with conn:
         for stmt in V200_SCHEMA_STATEMENTS:
             conn.execute(stmt)
@@ -332,6 +364,7 @@ def migrate_v1_to_v200(
     db_path: Path,
     *,
     keep_backup: bool = True,
+    network_storage: bool = False,
     _fault_hook: Callable[[sqlite3.Connection], None] | None = None,
 ) -> MigrationReport:
     """Non-destructively migrate a 1.9x (v3-v6) SQLite backup DB to GYB 2.0 (v200).
@@ -365,7 +398,7 @@ def migrate_v1_to_v200(
     if state.kind == "empty":
         init_conn = sqlite3.connect(db_path)
         try:
-            initialize_v200_schema(init_conn)
+            initialize_v200_schema(init_conn, network_storage=network_storage)
         finally:
             init_conn.close()
         return MigrationReport(
@@ -586,7 +619,7 @@ def migrate_v1_to_v200(
         ) from exc
 
     try:
-        apply_rw_pragmas(conn)
+        apply_rw_pragmas(conn, network_storage=network_storage)
     finally:
         conn.close()
 

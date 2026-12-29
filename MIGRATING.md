@@ -59,7 +59,7 @@ Global flags (`-e/--email`, `-s/--service-account`, `--config-dir`, `--tls-min-v
 | `--service-account` | `-s` / `--service-account` (or `--auth-mode adc`) | **Yes** |
 | `--search QUERY` | `-q` / `--search QUERY` | **Yes** |
 | `--label-restored X` | `--label-restored X` *(now repeatable)* | **Yes** |
-| `--purge` / destructive actions | Add `-y` / `--yes` in scripts | Prompts on TTY when omitted |
+| `--purge` / destructive actions | Add `-y` / `--yes` in scripts (`--dry-run` to preview) | Prompts on TTY; **requires `-y`/`--yes` in non-TTY scripts** |
 | `--action ...` | Positional subcommand | **No** — replace `--action X` with `gyb X` |
 
 ---

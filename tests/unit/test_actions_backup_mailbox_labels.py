@@ -549,10 +549,36 @@ class TestMailboxInspectAndPurgeUnit:
         assert "Permanently delete 5 messages from alice@example.com?" in prompts[0]
         assert fake.deleted_batches == []
 
-        # Non-TTY without --yes -> proceeds without blocking, chunks by batch_size=2
+        # --dry-run previews count without deleting (#577)
+        dry_lines: list[str] = []
+        dry_rep = run_purge(
+            opts,
+            PurgeOptions(search="label:old", batch_size=2, dry_run=True, yes=False),
+            gmail=fake,  # type: ignore[arg-type]
+            is_tty=False,
+            output_fn=dry_lines.append,
+        )
+        assert dry_rep.dry_run is True
+        assert dry_rep.matched == 5
+        assert dry_rep.purged == 0
+        assert fake.deleted_batches == []
+        assert any("[dry-run] Would permanently delete 5" in line for line in dry_lines)
+
+        # Non-TTY without --yes -> refuses destructive purge (#577)
+        with pytest.raises(ConfigError, match="non-interactive mode without --yes"):
+            run_purge(
+                opts,
+                PurgeOptions(search="label:old", batch_size=2, yes=False),
+                gmail=fake,  # type: ignore[arg-type]
+                is_tty=False,
+                output_fn=lambda _: None,
+            )
+        assert fake.deleted_batches == []
+
+        # Non-TTY WITH --yes -> proceeds and chunks by batch_size=2
         completed = run_purge(
             opts,
-            PurgeOptions(search="label:old", batch_size=2, yes=False),
+            PurgeOptions(search="label:old", batch_size=2, yes=True),
             gmail=fake,  # type: ignore[arg-type]
             is_tty=False,
             output_fn=lambda _: None,
@@ -635,10 +661,20 @@ class TestLabelsActionsAndCliWiringUnit:
                 gmail=fake,  # type: ignore[arg-type]
             )
 
-        # Real purge deletes matching user labels only
+        # Non-TTY without --yes refuses destructive label purge (#577)
+        with pytest.raises(ConfigError, match="non-interactive mode without --yes"):
+            run_labels_purge(
+                opts,
+                LabelsPurgeOptions(pattern=r"^Work/", yes=False),
+                gmail=fake,  # type: ignore[arg-type]
+                is_tty=False,
+                output_fn=lambda _: None,
+            )
+
+        # Real purge with --yes deletes matching user labels only
         purge_rep = run_labels_purge(
             opts,
-            LabelsPurgeOptions(pattern=r"^Work/"),
+            LabelsPurgeOptions(pattern=r"^Work/", yes=True),
             gmail=fake,  # type: ignore[arg-type]
             is_tty=False,
             output_fn=lambda _: None,

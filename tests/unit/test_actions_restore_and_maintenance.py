@@ -81,6 +81,7 @@ class FakeGmailClient:
         self._next_label = 1
         self._next_msg = 1
         self.imported: list[dict[str, Any]] = []
+        self.existing_message_ids: dict[str, str] = {}
         self.fail_duplicate_once: set[str] = set()
         self.fail_invalid_labels: set[str] = set()
         self.fail_conflict_reserved: set[str] = set()
@@ -91,6 +92,20 @@ class FakeGmailClient:
 
     def list_labels(self) -> list[GmailLabel]:
         return list(self.labels.values())
+
+    def list_message_ids(
+        self,
+        *,
+        query: str = "",
+        include_spam_trash: bool = False,
+        max_results: int = 500,
+    ) -> list[str]:
+        _ = (include_spam_trash, max_results)
+        if query.startswith("rfc822msgid:"):
+            key = query.split(":", 1)[1].strip()
+            if key in self.existing_message_ids:
+                return [self.existing_message_ids[key]]
+        return []
 
     def create_label(self, name: str) -> GmailLabel:
         if name in self.fail_invalid_labels:
@@ -1053,6 +1068,57 @@ class TestMaintenanceUnit:
         )
         assert rep2.skipped_already_restored == 0
         assert rep2.restored == 1
+
+    def test_restore_incremental_resume_commits_and_target_dedupe(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        # 1. Incremental resume commits (#578): crash mid-window preserves already-uploaded items
+        mbox_dir = tmp_path / "crash-mbox"
+        mbox_dir.mkdir()
+        (mbox_dir / "1.eml").write_bytes(_make_eml("Msg 1", msgid="<m1@example.com>"))
+        (mbox_dir / "2.eml").write_bytes(_make_eml("Msg 2", msgid="<m2@example.com>"))
+        (mbox_dir / "3.eml").write_bytes(_make_eml("Msg 3", msgid="<m3@example.com>"))
+
+        fake_crash = FakeGmailClient()
+
+        def _crash_on_second(
+            raw: bytes, _lids: Sequence[str], _del: bool, _tid: str | None
+        ) -> dict[str, Any] | None:
+            if b"Msg 2" in raw:
+                raise ApiError("Fatal auth expired", status_code=401, reason="authError")
+            return None
+
+        fake_crash.single_hook = _crash_on_second
+        with pytest.raises(ApiError, match="Fatal auth expired"):
+            run_restore_mbox(
+                _opts(isolated_env, email="u@example.com"),
+                RestoreOptions(folder=mbox_dir, max_streams=4),
+                gmail=cast(GmailClient, fake_crash),
+            )
+        resume_path = resolve_resume_db_path(mbox_dir, "u@example.com")
+        with RestoreResumeStore(resume_path) as store:
+            assert store.count() == 1
+
+        # 2. --dedupe skips messages whose Message-ID already exists in target mailbox (#578)
+        dedupe_dir = tmp_path / "dedupe-mbox"
+        dedupe_dir.mkdir()
+        (dedupe_dir / "a.eml").write_bytes(_make_eml("Dup", msgid="<already-there@example.com>"))
+        (dedupe_dir / "b.eml").write_bytes(_make_eml("Fresh", msgid="<brand-new@example.com>"))
+        fake_dedupe = FakeGmailClient()
+        fake_dedupe.existing_message_ids["already-there@example.com"] = "gmail_existing_99"
+
+        rep = run_restore_mbox(
+            _opts(isolated_env, email="u@example.com"),
+            RestoreOptions(folder=dedupe_dir, dedupe=True),
+            gmail=cast(GmailClient, fake_dedupe),
+        )
+        assert rep.total_examined == 2
+        assert rep.skipped_duplicates == 1
+        assert rep.restored == 1
+        assert len(fake_dedupe.imported) == 1
+        assert b"Fresh" in fake_dedupe.imported[0]["raw_bytes"]
 
     def test_restore_compression_and_import_mode_cli_flag_validation(
         self,

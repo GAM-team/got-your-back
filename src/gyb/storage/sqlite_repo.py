@@ -74,23 +74,62 @@ def _extract_date_ms(raw_bytes: bytes, fallback_ms: int) -> int:
         return fallback_ms
 
 
-def _atomic_write_bytes(dest: Path, data: bytes) -> None:
-    """Atomically write ``data`` to ``dest`` via a sibling ``.tmp`` file and ``os.replace``."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{dest.stem}-",
-        suffix=".eml.tmp",
-        dir=dest.parent,
-    )
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-        os.replace(tmp_path, dest)
-    except OSError as exc:
-        tmp_path.unlink(missing_ok=True)
-        raise StorageError(f"Failed to atomically write message file {dest}: {exc}") from exc
+def _atomic_write_bytes(
+    dest: Path,
+    data: bytes,
+    *,
+    network_storage: bool = False,
+) -> None:
+    """Atomically write ``data`` to ``dest`` via a sibling ``.tmp`` file and ``os.replace``.
+
+    Under ``network_storage=True`` (SMB/NFS/OneDrive/AV-scanned shares), retries
+    transient ``OSError`` / ``PermissionError`` failures during file creation or
+    rename with short exponential backoff.
+    """
+    max_attempts = 5 if network_storage else 1
+    last_exc: OSError | None = None
+
+    for attempt in range(max_attempts):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: Path | None = None
+        try:
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{dest.stem}-",
+                suffix=".eml.tmp",
+                dir=dest.parent,
+            )
+            tmp_path = Path(tmp_name)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+            os.replace(tmp_path, dest)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            if attempt + 1 < max_attempts:
+                time.sleep(0.1 * (2**attempt))
+                continue
+            break
+
+    raise StorageError(f"Failed to atomically write message file {dest}: {last_exc}") from last_exc
+
+
+def _read_file_bytes(path: Path, *, network_storage: bool = False) -> bytes:
+    """Read ``path`` bytes with transient retry backoff under ``network_storage=True``."""
+    max_attempts = 5 if network_storage else 1
+    last_exc: OSError | None = None
+    for attempt in range(max_attempts):
+        try:
+            return path.read_bytes()
+        except OSError as exc:
+            last_exc = exc
+            if attempt + 1 < max_attempts:
+                time.sleep(0.1 * (2**attempt))
+                continue
+            break
+    raise StorageError(f"Failed to read message file {path}: {last_exc}") from last_exc
 
 
 def _build_new_rel_path(gmail_id: str, internal_date_ms: int) -> str:
@@ -112,10 +151,13 @@ class SqliteBackupRepository(BackupRepository):
         account_email: str | None = None,
         read_only: bool = False,
         auto_migrate: bool = True,
+        network_storage: bool = False,
     ) -> None:
         self.folder = folder
         self.db_path = folder / DB_FILENAME
         self.read_only = read_only
+        self.network_storage = network_storage
+        self.journal_mode: str = "ro"
         self.migration_report: MigrationReport | None = None
         self._is_legacy_ro = False
         self._legacy_has_uids = False
@@ -138,7 +180,7 @@ class SqliteBackupRepository(BackupRepository):
                 raise StorageError(f"Backup database not found: {self.db_path}")
             conn = sqlite3.connect(sqlite_ro_uri(self.db_path), uri=True)
             try:
-                conn.execute("PRAGMA busy_timeout = 5000")
+                conn.execute(f"PRAGMA busy_timeout = {30000 if self.network_storage else 5000}")
                 conn.execute("PRAGMA query_only = ON")
                 state = detect_schema_state(conn)
                 if state.kind == "v200":
@@ -183,23 +225,34 @@ class SqliteBackupRepository(BackupRepository):
                         f"v{state.legacy_db_version}; run 'gyb upgrade-db' or open with "
                         f"--read-only."
                     )
-                self.migration_report = migrate_v1_to_v200(self.db_path)
+                self.migration_report = migrate_v1_to_v200(
+                    self.db_path,
+                    network_storage=self.network_storage,
+                )
             elif state.kind == "empty":
                 init_conn = sqlite3.connect(self.db_path)
                 try:
-                    initialize_v200_schema(init_conn, account_email=account_email)
+                    initialize_v200_schema(
+                        init_conn,
+                        account_email=account_email,
+                        network_storage=self.network_storage,
+                    )
                 finally:
                     init_conn.close()
         else:
             init_conn = sqlite3.connect(self.db_path)
             try:
-                initialize_v200_schema(init_conn, account_email=account_email)
+                initialize_v200_schema(
+                    init_conn,
+                    account_email=account_email,
+                    network_storage=self.network_storage,
+                )
             finally:
                 init_conn.close()
 
         conn = sqlite3.connect(self.db_path)
         try:
-            apply_rw_pragmas(conn)
+            self.journal_mode = apply_rw_pragmas(conn, network_storage=self.network_storage)
             if account_email is not None:
                 row = conn.execute(
                     "SELECT value FROM metadata WHERE key = 'account_email'"
@@ -372,7 +425,7 @@ class SqliteBackupRepository(BackupRepository):
         for msg in batch:
             rel_path = _build_new_rel_path(msg.gmail_id, msg.internal_date_ms)
             dest = self._resolve_safe_path(rel_path)
-            _atomic_write_bytes(dest, msg.raw_bytes)
+            _atomic_write_bytes(dest, msg.raw_bytes, network_storage=self.network_storage)
             rfc822_msgid = msg.rfc822_msgid or _extract_rfc822_msgid(msg.raw_bytes)
             size_bytes = len(msg.raw_bytes)
             sha256 = hashlib.sha256(msg.raw_bytes).hexdigest()
@@ -621,10 +674,7 @@ class SqliteBackupRepository(BackupRepository):
         full_path = self._resolve_safe_path(msg.rel_path)
         if not full_path.is_file():
             raise StorageError(f"Message file not found: {full_path}")
-        try:
-            return full_path.read_bytes()
-        except OSError as exc:
-            raise StorageError(f"Failed to read message file {full_path}: {exc}") from exc
+        return _read_file_bytes(full_path, network_storage=self.network_storage)
 
     def count_messages(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) FROM messages").fetchone()

@@ -74,6 +74,16 @@ _SHARED_RESTORE_DECORATORS: tuple[_OptionDecorator, ...] = (
         help="Reset restore progress tracking and re-import all messages from scratch.",
     ),
     click.option(
+        "--dedupe",
+        "dedupe",
+        is_flag=True,
+        default=False,
+        help=(
+            "Check target mailbox by Message-ID before importing and skip messages "
+            "already present (useful when resuming without a local -restored.sqlite)."
+        ),
+    ),
+    click.option(
         "--cleanup",
         "cleanup",
         is_flag=True,
@@ -216,6 +226,7 @@ def restore_command(
     strip_labels: bool,
     vault: bool,
     no_resume: bool,
+    dedupe: bool,
     cleanup: bool,
     cleanup_date: str | None,
     cleanup_from: str,
@@ -255,6 +266,7 @@ def restore_command(
             strip_labels=strip_labels,
             vault=vault,
             no_resume=no_resume,
+            dedupe=dedupe,
             cleanup=cleanup,
             cleanup_date=cleanup_date,
             cleanup_from=cleanup_from,
@@ -291,6 +303,7 @@ def restore_mbox_command(
     strip_labels: bool,
     vault: bool,
     no_resume: bool,
+    dedupe: bool,
     cleanup: bool,
     cleanup_date: str | None,
     cleanup_from: str,
@@ -330,6 +343,7 @@ def restore_mbox_command(
             strip_labels=strip_labels,
             vault=vault,
             no_resume=no_resume,
+            dedupe=dedupe,
             cleanup=cleanup,
             cleanup_date=cleanup_date,
             cleanup_from=cleanup_from,
