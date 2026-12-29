@@ -186,6 +186,10 @@ Every `backup`, `restore`, `restore-mbox`, `restore-group`, and `export-mbox` ru
 - Exact command and environment details
 - A detailed table of any permanently failed messages, including exact file/message location, Google API error response, and likely cause (plus tips like `--cleanup`)
 
+Sample reports:
+- **Backup report (clean run):** [Live Preview](https://htmlpreview.github.io/?https://github.com/GAM-team/got-your-back/blob/main/docs/samples/sample-backup-report.html) · [HTML Source](samples/sample-backup-report.html)
+- **Restore report (with diagnosed message failures):** [Live Preview](https://htmlpreview.github.io/?https://github.com/GAM-team/got-your-back/blob/main/docs/samples/sample-restore-report.html) · [HTML Source](samples/sample-restore-report.html)
+
 Control report output:
 
 - `--report PATH` — Save to a specific file path (e.g. `--report ./reports/alice.html`) or directory (e.g. `--report ./reports/`).

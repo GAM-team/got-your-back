@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GYB MBOX Restore Report — alice@example.com</title>
+<style>
+  :root {
+    --bg: #f6f8fa;
+    --card: #ffffff;
+    --text: #1f2328;
+    --muted: #59636e;
+    --border: #d0d7de;
+    --accent: #0969da;
+    --ok-bg: #dafbe1;
+    --ok-fg: #116329;
+    --warn-bg: #fff8c5;
+    --warn-fg: #7d4e00;
+    --err-bg: #ffebe9;
+    --err-fg: #a40e26;
+    --code-bg: #f0f3f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117;
+      --card: #161b22;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --border: #30363d;
+      --accent: #58a6ff;
+      --ok-bg: #12261e;
+      --ok-fg: #56d364;
+      --warn-bg: #2b2111;
+      --warn-fg: #e3b341;
+      --err-bg: #2d1418;
+      --err-fg: #ff7b72;
+      --code-bg: #21262d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    font-family:
+      -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  .container { max-width: 1280px; margin: 0 auto; }
+  header {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 20px 24px;
+    margin-bottom: 18px;
+  }
+  header h1 { margin: 0 0 8px 0; font-size: 1.45rem; }
+  .status-pill {
+    display: inline-block;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+  .status-ok { background: var(--ok-bg); color: var(--ok-fg); }
+  .status-warn { background: var(--err-bg); color: var(--err-fg); }
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .stat-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .stat-card.tone-ok { border-left: 4px solid var(--ok-fg); }
+  .stat-card.tone-warn { border-left: 4px solid var(--warn-fg); }
+  .stat-card.tone-error { border-left: 4px solid var(--err-fg); }
+  .stat-value { font-size: 1.5rem; font-weight: 700; }
+  .stat-label { font-size: 0.85rem; color: var(--muted); margin-top: 2px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+    margin-bottom: 18px;
+  }
+  .card h2 { margin: 0 0 12px 0; font-size: 1.1rem; }
+  .clean-box { border-left: 4px solid var(--ok-fg); }
+  .notes { border-left: 4px solid var(--accent); }
+  .meta-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  .meta-table th {
+    text-align: left;
+    color: var(--muted);
+    width: 190px;
+    padding: 5px 10px 5px 0;
+    vertical-align: top;
+    font-weight: 600;
+  }
+  .meta-table td { padding: 5px 0; word-break: break-word; }
+  code, .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.84rem;
+  }
+  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .section-head h2 { margin: 0; }
+  #failure-filter {
+    min-width: 280px;
+    padding: 7px 11px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 0.9rem;
+  }
+  .table-wrap { overflow-x: auto; }
+  .data-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  .data-table th, .data-table td {
+    text-align: left;
+    padding: 9px 10px;
+    border-top: 1px solid var(--border);
+    vertical-align: top;
+  }
+  .data-table thead th {
+    border-top: none;
+    color: var(--muted);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .num { text-align: right; white-space: nowrap; }
+  .break { word-break: break-word; overflow-wrap: anywhere; }
+  .details div { margin-bottom: 3px; }
+  .error-cell { color: var(--err-fg); }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    background: var(--code-bg);
+    white-space: nowrap;
+  }
+  .muted { color: var(--muted); }
+  footer {
+    color: var(--muted);
+    font-size: 0.82rem;
+    text-align: center;
+    margin-top: 12px;
+  }
+  @media print {
+    body { background: #fff; color: #000; padding: 0; }
+    #failure-filter { display: none; }
+    .card, header, .stat-card { border-color: #bbb; break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>GYB MBOX Restore Report — alice@example.com</h1>
+    <div class="status-pill status-warn">Completed with 4 Permanent Failure(s) / Skipped Message(s)</div>
+  </header>
+
+  <section class="stats-grid">
+    <div class="stat-card tone-neutral">
+  <div class="stat-value">2,504</div>
+  <div class="stat-label">Messages Examined</div>
+</div>
+<div class="stat-card tone-ok">
+  <div class="stat-value">2,482</div>
+  <div class="stat-label">Newly Restored</div>
+</div>
+<div class="stat-card tone-neutral">
+  <div class="stat-value">0</div>
+  <div class="stat-label">Already Restored (Resumed)</div>
+</div>
+<div class="stat-card tone-neutral">
+  <div class="stat-value">18</div>
+  <div class="stat-label">Duplicates Skipped (--dedupe)</div>
+</div>
+<div class="stat-card tone-neutral">
+  <div class="stat-value">584.12 MB</div>
+  <div class="stat-label">Data Uploaded</div>
+</div>
+<div class="stat-card tone-neutral">
+  <div class="stat-value">27</div>
+  <div class="stat-label">Labels Created</div>
+</div>
+<div class="stat-card tone-error">
+  <div class="stat-value">4</div>
+  <div class="stat-label">Permanent Failures / Skipped</div>
+</div>
+  </section>
+
+  <section class="card">
+    <h2>Run Details</h2>
+    <table class="meta-table">
+      <tbody>
+        <tr><th>Action</th><td><code>gyb restore-mbox</code></td></tr>
+<tr><th>Command</th><td><code>gyb restore-mbox -e alice@example.com -s -f ./takeout-export --dedupe --label-restored &#x27;Takeout Import&#x27;</code></td></tr>
+<tr><th>Target Account</th><td><code>alice@example.com</code></td></tr>
+<tr><th>Folder / Source</th><td><code>takeout-export</code></td></tr>
+<tr><th>Started</th><td><code>2026-12-29 15:00:00 UTC</code></td></tr>
+<tr><th>Completed</th><td><code>2026-12-29 15:06:18 UTC</code></td></tr>
+<tr><th>Duration</th><td><code>6m 18s</code></td></tr>
+<tr><th>Exit Code</th><td><code>7</code></td></tr>
+<tr><th>GYB Version</th><td><code>2.2026.1229.2140 (Compiled binary)</code></td></tr>
+<tr><th>Client OS</th><td><code>macOS-15.4-arm64 (arm64)</code></td></tr>
+<tr><th>Python / TLS</th><td><code>Python 3.14.2 (BoringSSL)</code></td></tr>
+<tr><th>Max Message Size Limit</th><td><code>35.0 MiB (36,700,160 bytes)</code></td></tr>
+<tr><th>Import Mode</th><td><code>auto</code></td></tr>
+<tr><th>Upload Compression</th><td><code>auto (gzip when beneficial)</code></td></tr>
+<tr><th>Target Deduplication (--dedupe)</th><td><code>Yes</code></td></tr>
+<tr><th>Batch Size</th><td><code>8</code></td></tr>
+<tr><th>In-Flight Memory Cap</th><td><code>32.0 MiB</code></td></tr>
+<tr><th>Read-Only Source</th><td><code>No</code></td></tr>
+<tr><th>Resume Enabled</th><td><code>Yes</code></td></tr>
+<tr><th>Header Cleanup</th><td><code>No</code></td></tr>
+<tr><th>Vault Mode (deleted=True)</th><td><code>No</code></td></tr>
+<tr><th>Strip Labels</th><td><code>No</code></td></tr>
+<tr><th>Extra Restored Labels</th><td><code>Takeout Import</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card notes"><h2>Run Notes</h2><ul><li>Tip: Re-run with --cleanup to automatically repair malformed or oversized headers on failed messages.</li></ul></section>
+  <section class="card">
+  <h2>Failure Summary by Likely Cause</h2>
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Category</th>
+        <th class="num">Count</th>
+        <th>Likely Cause &amp; Suggested Action</th>
+      </tr>
+    </thead>
+    <tbody><tr><td><span class='badge'>Restore Mbox</span></td><td class='num'>1</td><td>The message exceeds Google&#x27;s email header size limits (32,768 bytes per individual header such as Bcc:/To:, or 512 KB total across all headers — see support.google.com/a?p=header-limits). Re-run with &#x27;--cleanup&#x27; to automatically remove oversized Bcc: headers or truncate oversized individual headers, or trim excessive headers in the source file before retrying.</td></tr>
+<tr><td><span class='badge'>Restore Mbox</span></td><td class='num'>1</td><td>Gmail rejected an attachment as either a blocked file type (executables such as .exe/.bat, scripts like .js, or password-protected/nested archives — see support.google.com/mail/answer/6590) or a file flagged by Google&#x27;s virus/malware scanner (e.g., EICAR). Inspect the source file if you need the attachment locally.</td></tr>
+<tr><td><span class='badge'>Restore Mbox</span></td><td class='num'>1</td><td>Gmail requires every message to have exactly one valid From: header. This message either has duplicate From: headers, is missing a From: header, or has malformed lines ahead of the header block. Re-run with &#x27;--cleanup&#x27; (or remove duplicate From: headers in the source file).</td></tr>
+<tr><td><span class='badge'>Size Limit</span></td><td class='num'>1</td><td>Message (41.20 MB) exceeds Gmail&#x27;s maximum upload size limit of 35.00 MB. Inspect the attachment(s) in the source file or archive this message outside Gmail.</td></tr></tbody>
+  </table>
+</section>
+<section class="card">
+  <div class="section-head">
+    <h2>Permanent Message Failures (4)</h2>
+    <input
+      id="failure-filter"
+      type="search"
+      placeholder="Filter by path, subject, error, or cause…"
+      aria-label="Filter failures"
+    />
+  </div>
+  <div class="table-wrap">
+    <table class="data-table" id="failures-table">
+      <thead>
+        <tr>
+          <th class="num">#</th>
+          <th>Category</th>
+          <th>Exact Message Location</th>
+          <th>Message Details</th>
+          <th>Error Response</th>
+          <th>Likely Cause &amp; Suggested Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr data-cat="restore_mbox">
+  <td class="num">1</td>
+  <td><span class="badge">Restore Mbox</span></td>
+  <td class="mono break">All mail Including Spam and Trash.mbox (message #412)</td>
+  <td class="details"><div><strong>Subject:</strong> Annual Compliance Digest (Oversized Bcc Header)</div><div><strong>From:</strong> mailing-list@legacy-corp.example</div><div><strong>Date:</strong> Tue, 14 Mar 2023 09:12:44 +0000</div><div><strong>Message-ID:</strong> <code>&lt;compliance-2023-03@legacy-corp.example&gt;</code></div><div><strong>Size:</strong> 47.08 KB (48,210 bytes)</div></td>
+  <td class="error-cell break"><strong>HTTP 400</strong> HTTP 400 (invalidArgument): Header size exceeds limit of 32768 bytes (https://support.google.com/a?p=header-limits)</td>
+  <td>The message exceeds Google&#x27;s email header size limits (32,768 bytes per individual header such as Bcc:/To:, or 512 KB total across all headers — see support.google.com/a?p=header-limits). Re-run with &#x27;--cleanup&#x27; to automatically remove oversized Bcc: headers or truncate oversized individual headers, or trim excessive headers in the source file before retrying.</td>
+</tr><tr data-cat="restore_mbox">
+  <td class="num">2</td>
+  <td><span class="badge">Restore Mbox</span></td>
+  <td class="mono break">All mail Including Spam and Trash.mbox (message #1,089)</td>
+  <td class="details"><div><strong>Subject:</strong> IT Security EICAR Scanner Test</div><div><strong>From:</strong> secops@example.com</div><div><strong>Date:</strong> Thu, 18 Jul 2024 16:05:11 +0000</div><div><strong>Message-ID:</strong> <code>&lt;security-drill-2024@example.com&gt;</code></div><div><strong>Size:</strong> 14.57 KB (14,920 bytes)</div></td>
+  <td class="error-cell break"><strong>HTTP 400</strong> HTTP 400 (invalidArgument): Invalid attachment (see https://support.google.com/mail/answer/6590)</td>
+  <td>Gmail rejected an attachment as either a blocked file type (executables such as .exe/.bat, scripts like .js, or password-protected/nested archives — see support.google.com/mail/answer/6590) or a file flagged by Google&#x27;s virus/malware scanner (e.g., EICAR). Inspect the source file if you need the attachment locally.</td>
+</tr><tr data-cat="restore_mbox">
+  <td class="num">3</td>
+  <td><span class="badge">Restore Mbox</span></td>
+  <td class="mono break">All mail Including Spam and Trash.mbox (message #1,644)</td>
+  <td class="details"><div><strong>Subject:</strong> Legacy CRM Export Notice</div><div><strong>From:</strong> first@example.com</div><div><strong>Size:</strong> 6.26 KB (6,412 bytes)</div></td>
+  <td class="error-cell break"><strong>HTTP 400</strong> HTTP 400 (invalidArgument): Expected a single &#x27;From&#x27; header</td>
+  <td>Gmail requires every message to have exactly one valid From: header. This message either has duplicate From: headers, is missing a From: header, or has malformed lines ahead of the header block. Re-run with &#x27;--cleanup&#x27; (or remove duplicate From: headers in the source file).</td>
+</tr><tr data-cat="size_limit">
+  <td class="num">4</td>
+  <td><span class="badge">Size Limit</span></td>
+  <td class="mono break">All mail Including Spam and Trash.mbox (message #2,103)</td>
+  <td class="details"><div><strong>Subject:</strong> Q4 Product Demo Raw Export (41 MB)</div><div><strong>From:</strong> design@example.com</div><div><strong>Date:</strong> Mon, 09 Nov 2025 19:22:03 +0000</div><div><strong>Message-ID:</strong> <code>&lt;video-render-final@example.com&gt;</code></div><div><strong>Size:</strong> 41.20 MB (43,201,331 bytes)</div></td>
+  <td class="error-cell break">Skipped locally: Message size (41.2 MiB) exceeds Gmail upload limit (35.0 MiB)</td>
+  <td>Message (41.20 MB) exceeds Gmail&#x27;s maximum upload size limit of 35.00 MB. Inspect the attachment(s) in the source file or archive this message outside Gmail.</td>
+</tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+  <footer>
+    Generated by Got Your Back (GYB) 2.0.0 at 2026-12-29 15:06:18 UTC.
+  </footer>
+</div>
+<script>
+(function () {
+  var input = document.getElementById("failure-filter");
+  var table = document.getElementById("failures-table");
+  if (!input || !table) return;
+  input.addEventListener("input", function () {
+    var q = input.value.toLowerCase().trim();
+    var rows = table.querySelectorAll("tbody tr");
+    for (var i = 0; i < rows.length; i++) {
+      var txt = rows[i].textContent.toLowerCase();
+      rows[i].style.display = (!q || txt.indexOf(q) !== -1) ? "" : "none";
+    }
+  });
+})();
+</script>
+</body>
+</html>

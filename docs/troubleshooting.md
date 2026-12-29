@@ -77,7 +77,7 @@ GYB automatically retries transient network drops, resets stalled connections, a
 
 ### Some Messages Failed During Restore (Exit Code `7`)
 
-GYB exits with code `7` when one or more messages could not be restored, and prints the full path to the **HTML Run Report**. Open that report in a browser to see the exact file/message location, Google's error response, and likely cause.
+GYB exits with code `7` when one or more messages could not be restored, and prints the full path to the **HTML Run Report**. Open that report in a browser to see the exact file/message location, Google's error response, and likely cause (see a [sample restore report](https://htmlpreview.github.io/?https://github.com/GAM-team/got-your-back/blob/main/docs/samples/sample-restore-report.html)).
 
 For malformed headers (`Date`, `From`, missing `Message-ID`, NUL bytes, or headers exceeding Gmail's 32 KB limit), re-run with `--cleanup`:
 

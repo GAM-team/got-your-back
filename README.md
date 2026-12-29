@@ -11,7 +11,7 @@ GYB works with both personal `@gmail.com` accounts and Google Workspace domains,
 ## Why GYB 2.0?
 
 - **Faster, more reliable backups and restores:** Uses parallel HTTP/2 connections and smart automatic rate-limit recovery to finish large mailboxes faster — and handles unreliable Wi-Fi or temporary Google errors without silently dropping messages.
-- **Clear HTML run reports:** Every backup, restore, and export creates an easy-to-read HTML summary report showing totals, timing, and the exact location and likely cause of any message that could not be processed.
+- **Clear HTML run reports:** Every backup, restore, and export creates an easy-to-read HTML summary report showing totals, timing, and the exact location and likely cause of any message that could not be processed ([sample backup report](https://htmlpreview.github.io/?https://github.com/GAM-team/got-your-back/blob/main/docs/samples/sample-backup-report.html), [sample restore report](https://htmlpreview.github.io/?https://github.com/GAM-team/got-your-back/blob/main/docs/samples/sample-restore-report.html)).
 - **Simpler, easier-to-remember commands:** Clean subcommands (`gyb backup`, `gyb restore`, `gyb estimate`, `gyb labels list`) with helpful error messages and safe confirmation prompts before deleting anything.
 - **Flexible authentication choices:** Sign in with your web browser (or paste a code on headless/SSH servers) for personal Gmail, or choose modern keyless Google Cloud authentication for Google Workspace domain-wide backups — no static private key files required.
 - **Modern network security:** Built-in up-to-date TLS encryption (TLS 1.3 by default), bundled certificate validation, and official signed & verified releases across Windows, macOS, and Linux.
