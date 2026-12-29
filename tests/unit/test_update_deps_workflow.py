@@ -93,6 +93,9 @@ def test_build_workflow_uses_boringssl_verifies_zero_openssl_leaks_and_wif() -> 
     content = build_path.read_text(encoding="utf-8")
 
     for required in (
+        "paths-ignore:",
+        "group: gyb-build-${{ github.ref }}",
+        "cancel-in-progress: false",
         "release_type:",
         "default: draft",
         "- draft",

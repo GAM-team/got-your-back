@@ -7,7 +7,15 @@ permissions:
 
 on:
   push:
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'LICENSE'
   workflow_dispatch:
     inputs:
       release_type:
@@ -22,6 +30,10 @@ on:
           - none
   schedule:
     - cron: '37 22 * * *'
+
+concurrency:
+  group: gyb-build-${{ github.ref }}
+  cancel-in-progress: false
 
 defaults:
   run:
