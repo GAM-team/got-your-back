@@ -97,7 +97,7 @@ Personal Gmail accounts (and individual Google Workspace users authenticating as
 Run:
 
 ```bash
-gyb project create -e you@gmail.com
+gyb project create --email you@gmail.com
 ```
 
 Follow the on-screen prompts. GYB creates a Google Cloud project, enables the required Google APIs, and opens the Google Cloud Console so you can create an OAuth Desktop Client and paste the **Client ID** and **Client Secret** back into GYB (saved as `client_secrets.json` in your GYB config folder).
@@ -110,13 +110,13 @@ Follow the on-screen prompts. GYB creates a Google Cloud project, enables the re
 Sign in explicitly (or let your first GYB command prompt automatically):
 
 ```bash
-gyb auth login -e you@gmail.com
+gyb auth login --email you@gmail.com
 ```
 
 On a remote server or SSH session without a local browser, pass `--headless`:
 
 ```bash
-gyb auth login -e you@gmail.com --headless
+gyb auth login --email you@gmail.com --headless
 ```
 
 GYB prints a direct Google sign-in URL and lets you paste the redirect URL or authorization code back into the terminal.
@@ -124,7 +124,7 @@ GYB prints a direct Google sign-in URL and lets you paste the redirect URL or au
 Run a quick read-only check to confirm everything works without downloading any mail yet:
 
 ```bash
-gyb estimate -e you@gmail.com
+gyb estimate --email you@gmail.com
 ```
 
 > **Note on Gmail Quota vs. `gyb estimate`:** By default, `gyb estimate` checks your normal mailbox (`All Mail`) and skips Spam and Trash, even though Spam and Trash count toward Gmail's web quota display. Pass `--spam-trash` to include them.
@@ -140,7 +140,7 @@ Google Workspace administrators can back up and restore any user's mailbox (incl
 Run:
 
 ```bash
-gyb project create -e admin@yourdomain.com
+gyb project create --email admin@yourdomain.com
 ```
 
 GYB creates a Google Cloud project, enables the required APIs, creates a service account (with **no static JSON key file** written to disk), grants your admin account permission to impersonate it, and saves the project & service account details to `config.toml`.
@@ -167,7 +167,7 @@ GYB 2 supports flexible Google Cloud **Application Default Credentials (ADC)** s
 Run:
 
 ```bash
-gyb check-service-account -e user@yourdomain.com -s
+gyb check-service-account --email user@yourdomain.com --service-account
 ```
 
 If Domain-Wide Delegation is not yet authorized, GYB prints a Google Workspace Admin Console link (`https://admin.google.com/ac/owl/domainwidedelegation`) with your Client ID and required scopes ready to authorize:
@@ -177,14 +177,14 @@ If Domain-Wide Delegation is not yet authorized, GYB prints a Google Workspace A
 - `https://www.googleapis.com/auth/drive.appdata`
 - `https://www.googleapis.com/auth/userinfo.email`
 
-Click **Authorize** in the Admin Console, wait a minute or two for propagation, and re-run `gyb check-service-account -e user@yourdomain.com -s` until it prints `All scopes passed!`.
+Click **Authorize** in the Admin Console, wait a minute or two for propagation, and re-run `gyb check-service-account --email user@yourdomain.com --service-account` until it prints `All scopes passed!`.
 
-> **Security Warning:** Domain-Wide Delegation grants powerful access across your Workspace domain. Only run service-account commands on trusted machines. For backup-only environments that should never modify mail, create a **separate dedicated service account** authorized only for `https://www.googleapis.com/auth/gmail.readonly`, `drive.appdata`, and `userinfo.email`, and verify it with `gyb check-service-account -e user@yourdomain.com -s --readonly`.
+> **Security Warning:** Domain-Wide Delegation grants powerful access across your Workspace domain. Only run service-account commands on trusted machines. For backup-only environments that should never modify mail, create a **separate dedicated service account** authorized only for `https://www.googleapis.com/auth/gmail.readonly`, `drive.appdata`, and `userinfo.email`, and verify it with `gyb check-service-account --email user@yourdomain.com --service-account --readonly`.
 
-### Step 4: Run Commands with `-s`
+### Step 4: Run Commands with `--service-account`
 
 ```bash
-gyb backup -e user@yourdomain.com -s
+gyb backup --email user@yourdomain.com --service-account
 ```
 
 ---
@@ -193,4 +193,4 @@ gyb backup -e user@yourdomain.com -s
 
 By default, GYB stores credentials and `config.toml` in `~/.config/gyb` (macOS & Linux) or `%APPDATA%\gyb` (Windows), and pre-built binaries automatically keep using an existing portable folder if config files are already beside the executable.
 
-Run `gyb auth status -e you@gmail.com` to see the exact paths GYB is using. For the full resolution order, environment variables, and optional control files, see [Configuration & Control Files](commands.md#configuration--control-files).
+Run `gyb auth status --email you@gmail.com` to see the exact paths GYB is using. For the full resolution order, environment variables, and optional control files, see [Configuration & Control Files](commands.md#configuration--control-files).

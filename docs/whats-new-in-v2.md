@@ -40,14 +40,14 @@ See [HTML Run Reports](usage.md#html-run-reports) and `--report` / `--no-report`
 Commands now read naturally from left to right:
 
 ```bash
-gyb backup -e you@gmail.com
-gyb restore -e you@gmail.com -f ./my-backup
-gyb labels list -e you@gmail.com
+gyb backup --email you@gmail.com
+gyb restore --email you@gmail.com --folder ./my-backup
+gyb labels list --email you@gmail.com
 ```
 
-- **Global flags work anywhere:** Put `-e`, `-s`, `--config-dir`, or `--quiet` before or after the subcommand.
+- **Global flags work anywhere:** Put `--email`, `--service-account`, `--config-dir`, or `--quiet` before or after the subcommand.
 - **Helpful migration hints:** Running old 1.x `--action` or flag-only syntax exits with a clear message showing the corrected GYB 2 command instead of failing cryptically.
-- **Built-in safety on destructive actions:** `gyb purge`, `gyb labels purge`, and `gyb project delete` support `--dry-run` previews, prompt interactively before deleting, and require `-y` / `--yes` in automated scripts.
+- **Built-in safety on destructive actions:** `gyb purge`, `gyb labels purge`, and `gyb project delete` support `--dry-run` previews, prompt interactively before deleting, and require `--yes` in automated scripts.
 - **Familiar aliases kept:** Top-level aliases like `print-labels`, `create-label`, `purge-labels`, `check-service-account`, and `revoke` still work.
 
 For the quick 1.x → 2 cheat sheet, see [Migrating from GYB 1.x](migrating.md). For every command and flag, see the [Command Reference](commands.md).

@@ -11,15 +11,15 @@ For a full list of every command and option, see the [Command & Options Referenc
 Start a full backup of a mailbox:
 
 ```bash
-gyb backup -e you@gmail.com
+gyb backup --email you@gmail.com
 ```
 
 By default, GYB saves messages to `./GYB-GMail-Backup-you@gmail.com` as individual `.eml` files organized by date (`YYYY/MM/DD/<id>.eml`) alongside a local index database (`msg-db.sqlite`).
 
-To save to a different folder, pass `-f` / `--folder`:
+To save to a different folder, pass `--folder`:
 
 ```bash
-gyb backup -e you@gmail.com -f "/path/to/My_Gmail_Backup"
+gyb backup --email you@gmail.com --folder "/path/to/My_Gmail_Backup"
 ```
 
 ### Incremental Backups
@@ -28,31 +28,31 @@ Running `gyb backup` against the same folder again only downloads **new** messag
 
 - **Skip label refreshes for maximum speed:**
   ```bash
-  gyb backup -e you@gmail.com --fast-incremental
+  gyb backup --email you@gmail.com --fast-incremental
   ```
 - **Include Spam and Trash** (skipped by default):
   ```bash
-  gyb backup -e you@gmail.com --spam-trash
+  gyb backup --email you@gmail.com --spam-trash
   ```
 
 ---
 
 ## Selective Backups with Gmail Search
 
-GYB supports standard [Gmail search operators](https://support.google.com/mail/answer/7190) via `-q` / `--search` on `backup`, `estimate`, `count`, and `purge`.
+GYB supports standard [Gmail search operators](https://support.google.com/mail/answer/7190) via `--search` on `backup`, `estimate`, `count`, and `purge`.
 
 ### Examples
 
 Back up only important or starred messages:
 
 ```bash
-gyb backup -e you@gmail.com -q "is:important OR is:starred"
+gyb backup --email you@gmail.com --search "is:important OR is:starred"
 ```
 
 Estimate how much space PDF attachments take in your mailbox:
 
 ```bash
-gyb estimate -e you@gmail.com -q "filename:PDF"
+gyb estimate --email you@gmail.com --search "filename:PDF"
 ```
 
 ### Fast Daily + Full Weekly Schedule
@@ -61,13 +61,13 @@ For large mailboxes, run a fast daily backup covering recent mail and a complete
 
 ```bash
 # Daily (only messages from the past 7 days):
-gyb backup -e you@gmail.com -q "newer_than:7d"
+gyb backup --email you@gmail.com --search "newer_than:7d"
 
 # Weekly (complete backup + full label refresh):
-gyb backup -e you@gmail.com
+gyb backup --email you@gmail.com
 ```
 
-> **Note:** Even if you put `in:anywhere` in `-q`, Gmail's API does not return Spam or Trash unless you also pass `--spam-trash`.
+> **Note:** Even if you put `in:anywhere` in `--search`, Gmail's API does not return Spam or Trash unless you also pass `--spam-trash`.
 
 ---
 
@@ -76,7 +76,7 @@ gyb backup -e you@gmail.com
 Restore a GYB backup folder back into Gmail:
 
 ```bash
-gyb restore -e you@gmail.com -f ./GYB-GMail-Backup-you@gmail.com
+gyb restore --email you@gmail.com --folder ./GYB-GMail-Backup-you@gmail.com
 ```
 
 - **Resuming interrupted restores:** GYB tracks restored messages per target account (`<email>-restored.sqlite`) and automatically picks up where it left off if a restore is interrupted. Pass `--no-resume` to start over from the beginning.
@@ -88,8 +88,8 @@ gyb restore -e you@gmail.com -f ./GYB-GMail-Backup-you@gmail.com
 Restore `old@gmail.com`'s backup into `new@gmail.com` and tag every restored message with a label:
 
 ```bash
-gyb restore -e new@gmail.com \
-  -f ./GYB-GMail-Backup-old@gmail.com \
+gyb restore --email new@gmail.com \
+  --folder ./GYB-GMail-Backup-old@gmail.com \
   --label-restored "Old Account"
 ```
 
@@ -100,7 +100,7 @@ Additional label flags (`--label-restored`, `--label-prefix`, `--strip-labels`) 
 Older exports and third-party email clients sometimes contain malformed headers (`Date`, `From`, missing `Message-ID`, embedded NUL bytes, or headers over Gmail's 32 KB limit) that Gmail rejects. Pass `--cleanup` to repair common header issues on the fly during restore:
 
 ```bash
-gyb restore -e you@gmail.com -f ./my-backup --cleanup
+gyb restore --email you@gmail.com --folder ./my-backup --cleanup
 ```
 
 You can customize fallback values with `--cleanup-date YYYY-MM-DD` and `--cleanup-from "Sender <sender@example.com>"`.
@@ -116,10 +116,10 @@ Use `gyb restore-mbox` to import `.mbox`, `.mbx`, and `.eml` files from:
 - **GAM Email Audit exports**
 - **Individual `.eml` files** saved from Gmail, Thunderbird, Apple Mail, or other clients
 
-Point `-f` / `--folder` at the directory containing your exported files — GYB scans all `.mbox`, `.mbx`, and `.eml` files recursively (including subdirectories) and streams arbitrarily large MBOX files without loading them into memory:
+Point `--folder` at the directory containing your exported files — GYB scans all `.mbox`, `.mbx`, and `.eml` files recursively (including subdirectories) and streams arbitrarily large MBOX files without loading them into memory:
 
 ```bash
-gyb restore-mbox -e you@gmail.com -f /path/to/takeout-folder --cleanup
+gyb restore-mbox --email you@gmail.com --folder /path/to/takeout-folder --cleanup
 ```
 
 See all `restore-mbox` options in the [Command Reference](commands.md#gyb-restore--gyb-restore-mbox).
@@ -128,7 +128,7 @@ See all `restore-mbox` options in the [Command Reference](commands.md#gyb-restor
 
 ## Google Workspace Admin Workflows
 
-Add `-s` (`--service-account`) to run commands against any user in your domain using Domain-Wide Delegation.
+Add `--service-account` to run commands against any user in your domain using Domain-Wide Delegation.
 
 ### Migrating Mail into a Google Group (`restore-group`)
 
@@ -136,10 +136,10 @@ Workspace admins can archive a GYB backup folder or MBOX/EML folder into a Googl
 
 ```bash
 gyb restore-group \
-  -e archive-group@yourdomain.com \
+  --email archive-group@yourdomain.com \
   --use-admin admin@yourdomain.com \
-  -s \
-  -f ./GYB-GMail-Backup-user@yourdomain.com
+  --service-account \
+  --folder ./GYB-GMail-Backup-user@yourdomain.com
 ```
 
 Important things to know about `restore-group`:
@@ -149,11 +149,11 @@ Important things to know about `restore-group`:
 - **Limits & metadata:** Gmail labels, stars, and read/unread status are not preserved in Google Groups, and the Groups Migration API has a **25 MB per-message size limit**.
 - **No storage quota:** Google Groups do not count against user mailbox storage, making `restore-group` useful for offloading old mail from users nearing quota:
   1. Back up older messages under 25 MB:
-     `gyb backup -e user@yourdomain.com -s -q "before:2022/01/01 smaller:25M"`
+     `gyb backup --email user@yourdomain.com --service-account --search "before:2022/01/01 smaller:25M"`
   2. Restore them to an archive group:
-     `gyb restore-group -e user-archive@yourdomain.com --use-admin admin@yourdomain.com -s -f ./GYB-GMail-Backup-user@yourdomain.com`
+     `gyb restore-group --email user-archive@yourdomain.com --use-admin admin@yourdomain.com --service-account --folder ./GYB-GMail-Backup-user@yourdomain.com`
   3. Optionally add a subject tag with `--subject-prefix "[Archive]"` for easier searching.
-  4. Once verified, free mailbox space with `gyb purge -e user@yourdomain.com -s -q "before:2022/01/01 smaller:25M" --dry-run` (then `--yes`).
+  4. Once verified, free mailbox space with `gyb purge --email user@yourdomain.com --service-account --search "before:2022/01/01 smaller:25M" --dry-run` (then `--yes`).
 - GYB cannot back up messages out of a Google Group directly (Google does not provide a Groups backup API); use Google Takeout to export Group archives.
 
 ### Restoring Only to Google Vault (`--vault`)
@@ -161,7 +161,7 @@ Important things to know about `restore-group`:
 Pass `--vault` on `restore` or `restore-mbox` to import messages in a deleted state so they are searchable in **Google Vault** without appearing in the user's visible Gmail inbox:
 
 ```bash
-gyb restore-mbox -e user@yourdomain.com -s -f ./vault-export --vault
+gyb restore-mbox --email user@yourdomain.com --service-account --folder ./vault-export --vault
 ```
 
 ### Read-Only Service Accounts (`--readonly-scope`)
@@ -169,7 +169,7 @@ gyb restore-mbox -e user@yourdomain.com -s -f ./vault-export --vault
 For backup-only automation where GYB should never have permission to modify or delete mail:
 
 1. Create a **dedicated service account** in Google Cloud and authorize **only** the read-only scopes in Workspace Domain-Wide Delegation (`gmail.readonly`, `drive.appdata`, `userinfo.email` — **not** `https://mail.google.com/`).
-2. Verify it with `gyb check-service-account -e user@yourdomain.com -s --readonly` (GYB warns and fails if the full read/write `https://mail.google.com/` scope is still present on that service account).
+2. Verify it with `gyb check-service-account --email user@yourdomain.com --service-account --readonly` (GYB warns and fails if the full read/write `https://mail.google.com/` scope is still present on that service account).
 3. Pass `--readonly-scope` on commands or set `[auth]\nadc_readonly = true` in `config.toml`.
 
 ---
@@ -197,7 +197,7 @@ See `--report`, `--no-report`, `GYB_NO_REPORT`, and `--quiet` details in the [Co
 Export an existing GYB backup offline (no Google API calls) into Takeout-compatible `.mbox` format:
 
 ```bash
-gyb export-mbox -f ./GYB-GMail-Backup-you@gmail.com -o ./export.mbox
+gyb export-mbox --folder ./GYB-GMail-Backup-you@gmail.com --output ./export.mbox
 ```
 
 See `--label`, `--after`, `--before`, `--max-size-mb`, and `--overwrite` options in the [Command Reference](commands.md#gyb-export-mbox).
@@ -209,15 +209,15 @@ See `--label`, `--after`, `--before`, `--max-size-mb`, and `--overwrite` options
 - **NAS, SMB, NFS, OneDrive, Dropbox, or Google Drive folders (`--network-storage`):**
   Pass `--network-storage` whenever your backup folder is stored on network or cloud-synced storage so GYB uses network-safe database locking and retryable file I/O:
   ```bash
-  gyb backup -e you@gmail.com -f /mnt/nas/gmail-backup --network-storage
+  gyb backup --email you@gmail.com --folder /mnt/nas/gmail-backup --network-storage
   ```
 - **Read-only mounts or immutable snapshots (`--read-only`):**
   Restore or estimate directly from read-only media (even an un-upgraded GYB 1.x backup) without writing anything to the backup folder:
   ```bash
-  gyb restore -e you@gmail.com -f /mnt/readonly-backup --read-only
+  gyb restore --email you@gmail.com --folder /mnt/readonly-backup --read-only
   ```
 - **Verify backup integrity (`gyb reindex`):**
   Reconcile `.eml` files on disk with `msg-db.sqlite` and optionally verify SHA-256 hashes of every stored message:
   ```bash
-  gyb reindex -f ./GYB-GMail-Backup-you@gmail.com --verify-hashes
+  gyb reindex --folder ./GYB-GMail-Backup-you@gmail.com --verify-hashes
   ```

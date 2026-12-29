@@ -3,7 +3,7 @@
 Start with these two quick diagnostic commands whenever something looks wrong:
 
 ```bash
-gyb auth status -e you@yourdomain.com
+gyb auth status --email you@yourdomain.com
 gyb --version
 ```
 
@@ -21,26 +21,26 @@ gyb --debug --log-file gyb-debug.log <command> ...
 
 ### `access_denied` or `unauthorized_client`
 
-- **Service Account (`-s`):** One or more required API scopes are missing from Domain-Wide Delegation in Google Workspace Admin Console. Run:
+- **Service Account (`--service-account`):** One or more required API scopes are missing from Domain-Wide Delegation in Google Workspace Admin Console. Run:
   ```bash
-  gyb check-service-account -e user@yourdomain.com -s
+  gyb check-service-account --email user@yourdomain.com --service-account
   ```
   and authorize the missing scope(s) shown in the output. Wait 1–2 minutes after saving changes in Admin Console for Google to propagate them.
 - **Personal `@gmail.com` account:** If Google shows *"Access blocked: has not completed the Google verification process"*, open your Google Cloud project's **OAuth consent screen → Audience / Test users** and add your `@gmail.com` address as a test user.
 
 ### `invalid_request` (Suspended Accounts)
 
-You cannot back up a suspended Google Workspace account with standard user OAuth sign-in. Workspace administrators can back up suspended accounts using a service account (`-s` / `--service-account`).
+You cannot back up a suspended Google Workspace account with standard user OAuth sign-in. Workspace administrators can back up suspended accounts using a service account (`--service-account`).
 
 ### `invalid_grant` (Expired or Revoked Login Token)
 
 Your saved OAuth token was revoked or expired (common on Google Cloud projects left in "Testing" mode after 7 days). Re-authenticate cleanly:
 
 ```bash
-gyb auth login -e you@gmail.com --force
+gyb auth login --email you@gmail.com --force
 ```
 
-Or remove the old token first with `gyb auth revoke -e you@gmail.com`.
+Or remove the old token first with `gyb auth revoke --email you@gmail.com`.
 
 ### Legacy `oauth2service.json` Detected (Exit Code `6`)
 
@@ -48,7 +48,7 @@ GYB 2 no longer auto-loads `oauth2service.json` from the config directory. Eithe
 
 ### Read-Only Scope Conflict (`https://mail.google.com/` Still Active)
 
-If you run `gyb check-service-account --readonly` or `gyb backup -s --readonly-scope` and GYB reports that `https://mail.google.com/` is authorized on your service account:
+If you run `gyb check-service-account --readonly` or `gyb backup --service-account --readonly-scope` and GYB reports that `https://mail.google.com/` is authorized on your service account:
 
 - GYB cannot guarantee read-only access while the full read/write `https://mail.google.com/` scope is granted to that service account.
 - Either remove `--readonly` / `--readonly-scope` to keep using that full-access service account, **or** create a separate dedicated read-only service account authorized only for `gmail.readonly`, `drive.appdata`, and `userinfo.email`.
@@ -62,7 +62,7 @@ If you run `gyb check-service-account --readonly` or `gyb backup -s --readonly-s
 If a corporate firewall or proxy interferes with HTTP/2, TLS 1.3, or replaces SSL certificates:
 
 ```bash
-gyb --no-http2 --tls-min-version TLSv1_2 --ca-file /path/to/corp-ca.pem count -e user@yourdomain.com
+gyb --no-http2 --tls-min-version TLSv1_2 --ca-file /path/to/corp-ca.pem count --email user@yourdomain.com
 ```
 
 GYB also respects standard `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables.
@@ -82,7 +82,7 @@ GYB exits with code `7` when one or more messages could not be restored, and pri
 For malformed headers (`Date`, `From`, missing `Message-ID`, NUL bytes, or headers exceeding Gmail's 32 KB limit), re-run with `--cleanup`:
 
 ```bash
-gyb restore-mbox -e you@gmail.com -f ./my-export --cleanup
+gyb restore-mbox --email you@gmail.com --folder ./my-export --cleanup
 ```
 
 ### Database Locked or I/O Errors on NAS / SMB / Cloud Drives
@@ -90,7 +90,7 @@ gyb restore-mbox -e you@gmail.com -f ./my-export --cleanup
 When storing backups on SMB/NFS shares, NAS devices, OneDrive, Google Drive, or Dropbox, pass `--network-storage`:
 
 ```bash
-gyb backup -e you@gmail.com -f /mnt/nas/backup --network-storage
+gyb backup --email you@gmail.com --folder /mnt/nas/backup --network-storage
 ```
 
 ### Restoring from Read-Only Media
@@ -98,7 +98,7 @@ gyb backup -e you@gmail.com -f /mnt/nas/backup --network-storage
 When restoring from a read-only mount, archive snapshot, or locked folder (including older GYB 1.x backups), pass `--read-only`:
 
 ```bash
-gyb restore -e you@gmail.com -f /mnt/readonly-backup --read-only
+gyb restore --email you@gmail.com --folder /mnt/readonly-backup --read-only
 ```
 
 ### Corrupt or Out-of-Sync Local Index
@@ -106,5 +106,5 @@ gyb restore -e you@gmail.com -f /mnt/readonly-backup --read-only
 To rebuild or verify the relationship between `.eml` files on disk and `msg-db.sqlite`:
 
 ```bash
-gyb reindex -f ./GYB-GMail-Backup-you@gmail.com --verify-hashes
+gyb reindex --folder ./GYB-GMail-Backup-you@gmail.com --verify-hashes
 ```

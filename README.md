@@ -55,19 +55,21 @@ For manual archive installs, installing from Python source, and first-time accou
 
 ```bash
 # 1. Estimate mailbox size without creating any backup files
-gyb estimate -e you@gmail.com
+gyb estimate --email you@gmail.com
 
 # 2. Back up your entire mailbox (saved to ./GYB-GMail-Backup-you@gmail.com)
-gyb backup -e you@gmail.com
+gyb backup --email you@gmail.com
 
 # 3. Back up only important or starred messages to a custom folder
-gyb backup -e you@gmail.com -q "is:important OR is:starred" -f ./important-mail
+gyb backup --email you@gmail.com \
+  --search "is:important OR is:starred" \
+  --folder ./important-mail
 
 # 4. Restore a backup into the same or a different mailbox
-gyb restore -e you@gmail.com -f ./GYB-GMail-Backup-you@gmail.com
+gyb restore --email you@gmail.com --folder ./GYB-GMail-Backup-you@gmail.com
 
 # 5. Google Workspace admin: back up a user mailbox with a service account
-gyb backup -e user@yourdomain.com -s
+gyb backup --email user@yourdomain.com --service-account
 ```
 
 ---
