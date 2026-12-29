@@ -44,7 +44,7 @@ Or remove the old token first with `gyb auth revoke -e you@gmail.com`.
 
 ### Legacy `oauth2service.json` Detected (Exit Code `6`)
 
-GYB 2.0 no longer auto-loads `oauth2service.json` from the config directory. Either switch to keyless `gcloud` impersonation (recommended) or export `GOOGLE_APPLICATION_CREDENTIALS=/path/to/oauth2service.json`. See [Migrating from GYB 1.x](../MIGRATING.md#3-migrating-service-account-auth-oauth2servicejson--adc).
+GYB 2.0 no longer auto-loads `oauth2service.json` from the config directory. Either switch to keyless `gcloud` impersonation (recommended) or export `GOOGLE_APPLICATION_CREDENTIALS=/path/to/oauth2service.json`. See [Migrating from GYB 1.x](../MIGRATING.md#3-workspace-service-accounts-oauth2servicejson).
 
 ### Read-Only Scope Conflict (`https://mail.google.com/` Still Active)
 
