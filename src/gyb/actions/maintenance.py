@@ -10,6 +10,7 @@ from pathlib import Path
 import click
 
 from gyb.actions import default_backup_folder
+from gyb.cli.output import print_error
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ConfigError, StorageError
 from gyb.storage.base import ReindexReport
@@ -18,6 +19,7 @@ from gyb.storage.migrations import (
     detect_schema_state,
     initialize_v200_schema,
     migrate_v1_to_v200,
+    sqlite_ro_uri,
 )
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 
@@ -115,6 +117,7 @@ def run_reindex(
         emit(f"  SHA-256 hash mismatches: {len(report.corrupt_hashes)}")
         for rel_path in report.corrupt_hashes:
             emit(f"    - {rel_path}")
+            print_error(f"SHA-256 hash mismatch for {rel_path}")
 
     return report
 
@@ -177,7 +180,7 @@ def run_upgrade_db(
     emit: Callable[[str], None] = output_fn if not opts.quiet else _noop_emit
     target_schema = f"2.0 v{SCHEMA_VERSION}"
 
-    ro_conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+    ro_conn = sqlite3.connect(sqlite_ro_uri(db_path), uri=True)
     try:
         state = detect_schema_state(ro_conn)
         if state.kind == "v200":

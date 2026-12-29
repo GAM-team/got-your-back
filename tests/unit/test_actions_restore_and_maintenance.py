@@ -352,7 +352,7 @@ class TestRestoreActionUnit:
             gmail=cast(GmailClient, fake),
         )
         captured = capsys.readouterr()
-        assert "WARNING: file" in captured.err
+        assert "ERROR: file" in captured.err
         assert "does not exist for message" in captured.err
         assert report.restored == 1
         assert report.skipped_missing_files == 1
@@ -486,7 +486,7 @@ class TestRestoreActionUnit:
         )
         assert rep.restored == 0
         assert rep.skipped_errors == 2
-        assert "WARNING:" in capsys.readouterr().err
+        assert "ERROR: Skipping message" in capsys.readouterr().err
 
         # 403 must NOT be swallowed
         def _fail_403(*_args: Any) -> dict[str, Any]:
@@ -812,3 +812,82 @@ class TestMaintenanceUnit:
         assert empty_real.current_schema == "empty"
         with sqlite3.connect(empty_dir / DB_FILENAME) as conn:
             assert conn.execute("PRAGMA user_version").fetchone()[0] == 200
+
+    def test_upgrade_db_special_uri_chars_in_path(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        # Regression (#568): '#' and '%' in folder paths require RFC 3986 sqlite_ro_uri()
+        work = tmp_path / "Backup #1 & 100%Test"
+        shutil.copytree(SAMPLES_GYB_DIR, work)
+        rep = run_upgrade_db(
+            _opts(isolated_env, email=None),
+            UpgradeDbOptions(folder=work, dry_run=True),
+            output_fn=lambda _: None,
+        )
+        assert rep.current_schema == "1.9x v6"
+        assert rep.messages_count == 11
+
+    def test_cli_restore_and_reindex_partial_failure_exit_7_even_when_quiet(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # 1. Reindex --verify-hashes exits 7 even with --quiet and preserves original hash
+        work = tmp_path / "reidx-corrupt"
+        shutil.copytree(SAMPLES_GYB_DIR, work)
+        res_init = cli_runner.invoke(cli, ["reindex", "-f", str(work), "--no-update-check"])
+        assert res_init.exit_code == 0, res_init.output
+
+        target = work / "2019/4/16/16a281f4eb2462ec.eml"
+        target.write_bytes(target.read_bytes() + b"\nTAMPERED")
+
+        res_v1 = cli_runner.invoke(
+            cli,
+            ["reindex", "-f", str(work), "--verify-hashes", "--quiet", "--no-update-check"],
+        )
+        assert res_v1.exit_code == 7, res_v1.output
+        assert "ERROR: SHA-256 hash mismatch for 2019/4/16/16a281f4eb2462ec.eml" in res_v1.output
+
+        res_v2 = cli_runner.invoke(
+            cli,
+            ["reindex", "-f", str(work), "--verify-hashes", "--no-update-check"],
+        )
+        assert res_v2.exit_code == 7, res_v2.output
+        assert "SHA-256 hash mismatches: 1" in res_v2.output
+
+        # 2. Restore with soft-skipped 400 error under --quiet prints ERROR and exits 7
+        mbox_dir = tmp_path / "mbox-partial"
+        mbox_dir.mkdir()
+        (mbox_dir / "bad.eml").write_bytes(_make_eml("Bad Attachment"))
+
+        fake_gmail = FakeGmailClient()
+
+        def _bad_hook(
+            _raw: bytes, _lids: Sequence[str], _del: bool, _tid: str | None
+        ) -> dict[str, Any] | None:
+            raise ApiError("Invalid attachment", status_code=400, reason="invalidArgument")
+
+        def _fake_restore_gmail(*_a: Any, **_kw: Any) -> FakeGmailClient:
+            return fake_gmail
+
+        fake_gmail.single_hook = _bad_hook
+        monkeypatch.setattr("gyb.actions.restore.build_gmail_client", _fake_restore_gmail)
+
+        res_mbox = cli_runner.invoke(
+            cli,
+            [
+                "restore-mbox",
+                "-e",
+                "user@example.com",
+                "-f",
+                str(mbox_dir),
+                "--quiet",
+                "--no-update-check",
+            ],
+        )
+        assert res_mbox.exit_code == 7, res_mbox.output
+        assert "ERROR: Skipping message" in res_mbox.output

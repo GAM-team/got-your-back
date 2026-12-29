@@ -4,6 +4,7 @@ folders (``gyb restore-mbox``).
 
 from __future__ import annotations
 
+import datetime as dt
 import email.utils
 import hashlib
 import sys
@@ -21,10 +22,21 @@ from gyb.api.gmail import (
     GmailImportSpec,
     GmailLabel,
 )
-from gyb.cli.output import ProgressReporter
+from gyb.cli.output import ProgressReporter, format_bytes
 from gyb.config.constants import SYSTEM_LABELS, LabelType
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError
+from gyb.reporting import (
+    MessageFailure,
+    ReportOptions,
+    ReportStat,
+    RunReportData,
+    diagnose_failure,
+    extract_message_summary_headers,
+    format_failure_cli_detail,
+    resolve_report_options,
+    write_html_report,
+)
 from gyb.storage.labels import (
     clean_message_id_key,
     load_vault_metadata_maps,
@@ -62,6 +74,7 @@ class RestoreOptions:
     max_streams: int = DEFAULT_RESTORE_MAX_STREAMS
     read_only: bool = False
     batch_size: int | None = None
+    report: ReportOptions | None = None
 
     def __post_init__(self) -> None:
         if self.batch_size is not None:
@@ -82,18 +95,40 @@ class RestoreReport:
     labels_created: int
     migrated_from_v1: bool = False
     backup_snapshot_path: Path | None = None
+    bytes_restored: int = 0
+    failures: tuple[MessageFailure, ...] = ()
+    report_path: Path | None = None
 
 
 def _noop_emit(_msg: str) -> None:
     return None
 
 
-def _print_warning(message: str, *, quiet: bool, stream: TextIO | None = None) -> None:
-    if quiet:
-        return
+def _print_error_notice(message: str, *, stream: TextIO | None = None) -> None:
+    """Always emit per-message restore errors to stderr even under ``--quiet``."""
     target = sys.stderr if stream is None else stream
-    target.write(f"WARNING: {message}\n")
+    target.write(f"ERROR: {message}\n")
     target.flush()
+
+
+def _format_restore_summary(
+    email_addr: str,
+    *,
+    restored: int,
+    skipped_already_restored: int,
+    skipped_missing_files: int,
+    skipped_errors: int,
+) -> str:
+    details: list[str] = []
+    if skipped_already_restored:
+        details.append(f"{skipped_already_restored} already restored")
+    if skipped_missing_files:
+        details.append(f"{skipped_missing_files} missing file(s)")
+    if skipped_errors:
+        details.append(f"{skipped_errors} failed/skipped")
+    if details:
+        return f"Restored {restored} message(s) to {email_addr} ({', '.join(details)})."
+    return f"Restored {restored} message(s) to {email_addr}."
 
 
 def _is_soft_import_error(err: ApiError) -> bool:
@@ -241,11 +276,22 @@ class _RestoreUploader:
         self._on_progress = on_progress
         self._pending: list[GmailImportSpec] = []
         self._pending_bytes = 0
+        self._enqueue_seq = 0
+        self._seq_by_item: dict[str, int] = {}
         self.restored = 0
+        self.bytes_restored = 0
         self.skipped_errors = 0
+        self._sequenced_failures: list[tuple[int, MessageFailure]] = []
+
+    @property
+    def failures(self) -> list[MessageFailure]:
+        """Return recorded failures ordered deterministically by enqueue order."""
+        return [f for _, f in sorted(self._sequenced_failures, key=lambda pair: pair[0])]
 
     def enqueue(self, spec: GmailImportSpec) -> None:
         """Buffer ``spec`` and flush when stream window or memory bound is reached."""
+        self._enqueue_seq += 1
+        self._seq_by_item[spec.item_id] = self._enqueue_seq
         raw_len = len(spec.raw_bytes)
         exceeds_count = len(self._pending) >= self._window_cap
         exceeds_bytes = bool(self._pending) and (
@@ -279,6 +325,7 @@ class _RestoreUploader:
             resp_id = str(resp.get("id")) if resp.get("id") else None
             completed_records.append((item.metadata.item_id, resp_id))
             self.restored += 1
+            self.bytes_restored += len(item.metadata.raw_bytes)
             if self._on_progress is not None:
                 self._on_progress(self.restored)
 
@@ -288,9 +335,36 @@ class _RestoreUploader:
         ) -> None:
             if _is_soft_import_error(err):
                 self.skipped_errors += 1
-                _print_warning(
-                    f"Skipping message {item.metadata.item_id} after import error: {err}",
-                    quiet=self._quiet,
+                spec = item.metadata
+                msg_id, subject, sender, date_hdr = extract_message_summary_headers(spec.raw_bytes)
+                is_oversized = isinstance(err, PayloadTooLargeError) or err.status_code == 413
+                category = "oversized" if is_oversized else "restore_import"
+                max_bytes = err.max_bytes if isinstance(err, PayloadTooLargeError) else None
+                failure = MessageFailure(
+                    category=category,
+                    location=spec.source_desc or f"Message {spec.item_id}",
+                    error_response=str(err),
+                    likely_cause=diagnose_failure(
+                        category=category,
+                        status_code=err.status_code,
+                        reason=err.reason,
+                        error_message=str(err),
+                        size_bytes=len(spec.raw_bytes),
+                        max_bytes=max_bytes,
+                    ),
+                    status_code=err.status_code,
+                    reason=err.reason,
+                    message_id=msg_id,
+                    subject=subject,
+                    sender=sender,
+                    date=date_hdr,
+                    size_bytes=len(spec.raw_bytes),
+                )
+                self._sequenced_failures.append(
+                    (self._seq_by_item.get(spec.item_id, self._enqueue_seq), failure)
+                )
+                _print_error_notice(
+                    f"Skipping message {format_failure_cli_detail(failure)}",
                 )
                 return
             raise err
@@ -346,6 +420,89 @@ def _resolve_mbox_raw_labels(
     return mbox_msg.get_header("X-Gmail-Labels", decode=True)
 
 
+def _write_restore_html_report(
+    *,
+    action: str,
+    title: str,
+    email_addr: str,
+    folder: Path,
+    restore_opts: RestoreOptions,
+    report_opts: ReportOptions,
+    started_at: dt.datetime,
+    total_examined: int,
+    restored: int,
+    skipped_already_restored: int,
+    skipped_missing_files: int,
+    skipped_errors: int,
+    labels_created: int,
+    bytes_restored: int,
+    failures: Sequence[MessageFailure],
+    migrated: bool = False,
+    snapshot_path: Path | None = None,
+) -> Path | None:
+    finished_at = dt.datetime.now(dt.UTC).astimezone()
+    total_failures = skipped_errors + skipped_missing_files
+    stats = [
+        ReportStat("Messages Examined", f"{total_examined:,}"),
+        ReportStat("Newly Restored", f"{restored:,}", tone="ok" if restored else "neutral"),
+        ReportStat("Already Restored (Resumed)", f"{skipped_already_restored:,}"),
+        ReportStat("Data Uploaded", format_bytes(bytes_restored)),
+        ReportStat("Labels Created", f"{labels_created:,}"),
+        ReportStat(
+            "Permanent Failures / Skipped",
+            f"{total_failures:,}",
+            tone="error" if total_failures else "ok",
+        ),
+    ]
+    if skipped_missing_files:
+        stats.append(ReportStat("Missing .eml Files", f"{skipped_missing_files:,}", tone="error"))
+
+    meta: list[tuple[str, str]] = [
+        ("Read-Only Source", "Yes" if restore_opts.read_only else "No"),
+        ("Resume Enabled", "No (--no-resume)" if restore_opts.no_resume else "Yes"),
+        ("Header Cleanup", "Yes (--cleanup)" if restore_opts.cleanup else "No"),
+        ("Vault Mode (deleted=True)", "Yes" if restore_opts.vault else "No"),
+        ("Strip Labels", "Yes" if restore_opts.strip_labels else "No"),
+        ("Max Concurrent Streams", str(restore_opts.max_streams)),
+    ]
+    if restore_opts.label_prefix:
+        meta.append(("Label Prefix", restore_opts.label_prefix))
+    if restore_opts.label_restored:
+        meta.append(("Extra Restored Labels", ", ".join(restore_opts.label_restored)))
+
+    notes: list[str] = []
+    if migrated and snapshot_path is not None:
+        notes.append(
+            f"Upgraded legacy SQLite database to v200 (snapshot preserved at {snapshot_path})."
+        )
+    if restore_opts.vault:
+        notes.append(
+            "Imported with --vault (deleted=True): messages are hidden from Gmail UI and visible "
+            "only in Google Vault."
+        )
+
+    try:
+        return write_html_report(
+            RunReportData(
+                action=action,
+                title=title,
+                target_email=email_addr,
+                folder=folder,
+                started_at=started_at,
+                finished_at=finished_at,
+                stats=tuple(stats),
+                metadata=tuple(meta),
+                failures=tuple(failures),
+                notes=tuple(notes),
+                exit_code=7 if total_failures else 0,
+            ),
+            report_opts,
+        )
+    except OSError as exc:
+        _print_error_notice(f"Failed to write HTML report: {exc}")
+        return None
+
+
 def run_restore(
     opts: GlobalOptions,
     restore_opts: RestoreOptions,
@@ -355,6 +512,7 @@ def run_restore(
     output_fn: Callable[[str], None] = click.echo,
 ) -> RestoreReport:
     """Restore messages from a GYB SQLite backup folder into a Gmail mailbox."""
+    started_at = dt.datetime.now(dt.UTC).astimezone()
     email_addr = require_email(opts, command_name="restore")
     folder = (
         restore_opts.folder
@@ -362,6 +520,9 @@ def run_restore(
         else default_backup_folder(email_addr)
     )
     _validate_restore_options(restore_opts, folder=folder, require_sqlite_db=True)
+    report_opts = (
+        restore_opts.report if restore_opts.report is not None else resolve_report_options()
+    )
 
     client = (
         gmail
@@ -420,6 +581,7 @@ def run_restore(
         total_examined = 0
         skipped_already_restored = 0
         skipped_missing_files = 0
+        missing_failures: list[MessageFailure] = []
 
         for msg in repo.iter_messages_for_restore():
             total_examined += 1
@@ -431,10 +593,21 @@ def run_restore(
             eml_path = folder / msg.rel_path
             if not eml_path.is_file():
                 skipped_missing_files += 1
-                _print_warning(
-                    f"file {eml_path} does not exist for message {msg.id}; skipping.",
-                    quiet=opts.quiet,
+                err_msg = f"file {eml_path} does not exist for message {msg.id}; skipping."
+                missing_failures.append(
+                    MessageFailure(
+                        category="missing_file",
+                        location=str(eml_path),
+                        error_response=err_msg,
+                        likely_cause=diagnose_failure(
+                            category="missing_file",
+                            error_message=err_msg,
+                        ),
+                        message_id=msg.rfc822_msgid,
+                        size_bytes=msg.size_bytes,
+                    )
                 )
+                _print_error_notice(err_msg)
                 continue
 
             raw_bytes = repo.read_raw_message(msg)
@@ -455,11 +628,43 @@ def run_restore(
                     label_ids=label_ids,
                     deleted=is_deleted,
                     preserve_thread_id=None,
+                    source_desc=str(eml_path),
                 )
             )
 
         uploader.flush()
-        prog.finish(f"Restored {uploader.restored} message(s) to {email_addr}.")
+        prog.finish(
+            _format_restore_summary(
+                email_addr,
+                restored=uploader.restored,
+                skipped_already_restored=skipped_already_restored,
+                skipped_missing_files=skipped_missing_files,
+                skipped_errors=uploader.skipped_errors,
+            )
+        )
+
+    all_failures = (*missing_failures, *uploader.failures)
+    report_path = _write_restore_html_report(
+        action="restore",
+        title=f"GYB Restore Report — {email_addr}",
+        email_addr=email_addr,
+        folder=folder,
+        restore_opts=restore_opts,
+        report_opts=report_opts,
+        started_at=started_at,
+        total_examined=total_examined,
+        restored=uploader.restored,
+        skipped_already_restored=skipped_already_restored,
+        skipped_missing_files=skipped_missing_files,
+        skipped_errors=uploader.skipped_errors,
+        labels_created=label_cache.created_count,
+        bytes_restored=uploader.bytes_restored,
+        failures=all_failures,
+        migrated=migrated,
+        snapshot_path=snapshot_path,
+    )
+    if report_path is not None:
+        emit(f"HTML report written to: {report_path}")
 
     return RestoreReport(
         email=email_addr,
@@ -472,6 +677,9 @@ def run_restore(
         labels_created=label_cache.created_count,
         migrated_from_v1=migrated,
         backup_snapshot_path=snapshot_path,
+        bytes_restored=uploader.bytes_restored,
+        failures=all_failures,
+        report_path=report_path,
     )
 
 
@@ -484,6 +692,7 @@ def run_restore_mbox(
     output_fn: Callable[[str], None] = click.echo,
 ) -> RestoreReport:
     """Restore messages from ``.mbox``, ``.mbx``, and ``.eml`` files (including Vault & Takeout)."""
+    started_at = dt.datetime.now(dt.UTC).astimezone()
     email_addr = require_email(opts, command_name="restore-mbox")
     folder = (
         restore_opts.folder
@@ -491,6 +700,9 @@ def run_restore_mbox(
         else default_backup_folder(email_addr)
     )
     _validate_restore_options(restore_opts, folder=folder, require_sqlite_db=False)
+    report_opts = (
+        restore_opts.report if restore_opts.report is not None else resolve_report_options()
+    )
 
     client = (
         gmail
@@ -589,6 +801,11 @@ def run_restore_mbox(
 
                     label_ids, is_deleted = label_cache.resolve(raw_labels_str, restore_opts)
                     active_pct[0] = int(reader.progress_fraction * 100)
+                    source_desc = (
+                        str(mbox_file)
+                        if mbox_file.suffix.lower() == ".eml"
+                        else f"{mbox_file} (message #{idx})"
+                    )
                     uploader.enqueue(
                         GmailImportSpec(
                             item_id=rel_key,
@@ -596,13 +813,43 @@ def run_restore_mbox(
                             label_ids=label_ids,
                             deleted=is_deleted,
                             preserve_thread_id=None,
+                            source_desc=source_desc,
                         )
                     )
                     idx += 1
 
                 uploader.flush()
 
-        prog.finish(f"Restored {uploader.restored} message(s) to {email_addr}.")
+        prog.finish(
+            _format_restore_summary(
+                email_addr,
+                restored=uploader.restored,
+                skipped_already_restored=skipped_already_restored,
+                skipped_missing_files=0,
+                skipped_errors=uploader.skipped_errors,
+            )
+        )
+
+    all_failures = tuple(uploader.failures)
+    report_path = _write_restore_html_report(
+        action="restore-mbox",
+        title=f"GYB MBOX Restore Report — {email_addr}",
+        email_addr=email_addr,
+        folder=folder,
+        restore_opts=restore_opts,
+        report_opts=report_opts,
+        started_at=started_at,
+        total_examined=total_examined,
+        restored=uploader.restored,
+        skipped_already_restored=skipped_already_restored,
+        skipped_missing_files=0,
+        skipped_errors=uploader.skipped_errors,
+        labels_created=label_cache.created_count,
+        bytes_restored=uploader.bytes_restored,
+        failures=all_failures,
+    )
+    if report_path is not None:
+        emit(f"HTML report written to: {report_path}")
 
     return RestoreReport(
         email=email_addr,
@@ -613,6 +860,9 @@ def run_restore_mbox(
         skipped_missing_files=0,
         skipped_errors=uploader.skipped_errors,
         labels_created=label_cache.created_count,
+        bytes_restored=uploader.bytes_restored,
+        failures=all_failures,
+        report_path=report_path,
     )
 
 

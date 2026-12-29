@@ -39,7 +39,7 @@ from gyb.actions.project import (
     validate_oauth_client_credentials,
     write_client_secrets_file,
 )
-from gyb.api.cloud_setup import CloudSetupClient, ServiceAccountInfo
+from gyb.api.cloud_setup import REQUIRED_PROJECT_APIS, CloudSetupClient, ServiceAccountInfo
 from gyb.api.transport import TlsProbeResult
 from gyb.auth.scopes import DWD_CHECK_SCOPES, SCOPE_DRIVE_APPDATA, SCOPE_EMAIL, SCOPE_GMAIL_MODIFY
 from gyb.auth.store import save_token, token_file_path
@@ -645,6 +645,74 @@ class TestProjectCreateAndDelete:
                 cloud_client=client,
             )
         assert miss_exc.value.exit_code == 14
+
+    def test_required_project_apis_unified_with_project_apis_txt(self) -> None:
+        assert PROJECT_REQUIRED_APIS == REQUIRED_PROJECT_APIS
+        repo_root = Path(__file__).resolve().parents[2]
+        txt_apis = tuple(
+            line.strip()
+            for line in (repo_root / "project-apis.txt").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+        assert txt_apis == REQUIRED_PROJECT_APIS
+
+    def test_project_delete_tracks_failures_and_cli_exits_nonzero(
+        self,
+        isolated_env: Path,
+        cli_runner: CliRunner,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        client = MagicMock(spec=CloudSetupClient)
+        client.list_projects.return_value = [
+            {"projectId": "gyb-project-aaa-111-111", "lifecycleState": "ACTIVE"},
+            {"projectId": "gyb-project-bbb-222-222", "lifecycleState": "ACTIVE"},
+        ]
+
+        # Partial failure: first succeeds, second returns None (soft API failure)
+        client.delete_project.side_effect = [{}, None]
+        lines: list[str] = []
+        opts = GlobalOptions(email="admin@example.com", config_dir=isolated_env)
+        rep = run_project_delete(
+            opts,
+            ProjectDeleteOptions(project_filter="gyb", yes=True),
+            cloud_client=client,
+            is_tty=False,
+            output_fn=lines.append,
+        )
+        assert rep.deleted_project_ids == ("gyb-project-aaa-111-111",)
+        assert rep.failed_project_ids == ("gyb-project-bbb-222-222",)
+        assert any("gyb-project-aaa-111-111 Deleted" in line for line in lines)
+        assert not any("gyb-project-bbb-222-222 Deleted" in line for line in lines)
+        assert "Failed to delete project gyb-project-bbb-222-222" in capsys.readouterr().err
+
+        # CLI partial failure -> exit 7; total failure -> exit 1
+        def _fake_auth_bootstrap(*_a: Any, **_kw: Any) -> Any:
+            return client
+
+        monkeypatch.setattr(
+            "gyb.actions.project._authenticate_bootstrap_client",
+            _fake_auth_bootstrap,
+        )
+        delete_args = [
+            "project",
+            "delete",
+            "-e",
+            "admin@example.com",
+            "--filter",
+            "gyb",
+            "-y",
+            "--no-update-check",
+        ]
+        client.delete_project.side_effect = [{}, None]
+        res_partial = cli_runner.invoke(cli, delete_args)
+        assert res_partial.exit_code == 7, res_partial.output
+        assert "gyb-project-bbb-222-222" in res_partial.output
+
+        client.delete_project.side_effect = [None, None]
+        res_all_fail = cli_runner.invoke(cli, delete_args)
+        assert res_all_fail.exit_code == 1, res_all_fail.output
+        assert "Failed to delete GCP project(s)" in res_all_fail.output
 
 
 class TestVersionTlsDiagnostics:

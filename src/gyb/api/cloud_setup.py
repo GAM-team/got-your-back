@@ -19,9 +19,10 @@ REQUIRED_PROJECT_APIS: tuple[str, ...] = (
     "drive.googleapis.com",
     "gmail.googleapis.com",
     "groupsmigration.googleapis.com",
+    "iam.googleapis.com",
+    "iamcredentials.googleapis.com",
     "iap.googleapis.com",
     "vault.googleapis.com",
-    "iamcredentials.googleapis.com",
 )
 
 # Embedded bootstrap OAuth client used solely for `gyb project create` / `delete`

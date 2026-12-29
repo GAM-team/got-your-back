@@ -35,6 +35,11 @@ from gyb.auth.store import save_token
 from gyb.cli.main import cli
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 from tests.integration.mock_google_server import MockGoogleServer
+from tests.problem_mbox_helper import (
+    EXPECTED_GOOD_COUNT,
+    assert_problem_mbox_html_report_valid,
+    generate_problem_mbox,
+)
 
 SAMPLES_ROOT = Path(__file__).resolve().parents[2] / "samples"
 SAMPLES_GYB_FORMAT = SAMPLES_ROOT / "gyb-format"
@@ -590,9 +595,10 @@ class TestE2ERestoreGroup:
                 "--no-update-check",
             ],
         )
-        assert res_mbox.exit_code == 0, res_mbox.output
+        assert res_mbox.exit_code == 7, res_mbox.output
         assert "exceeds Groups Migration limit" in res_mbox.output
         assert f"Restored 39 message(s) to group {group2}" in res_mbox.output
+        assert "1 oversized" in res_mbox.output
         assert len(mock_google_server.group_archives[group2]) == 39
 
 
@@ -663,12 +669,65 @@ class TestE2EMaintenanceCommands:
                 assert m.sha256 is not None
                 assert len(m.sha256) == 64
 
-        # 5. Tamper with added .eml and verify --verify-hashes catches it
+        # 5. Tamper with added .eml and verify --verify-hashes catches it repeatedly & exits 7
         added_eml.write_bytes(added_bytes + b"TAMPERED")
         verify_res = cli_runner.invoke(
             cli,
             ["reindex", "-f", str(work), "--verify-hashes", "--no-update-check"],
         )
-        assert verify_res.exit_code == 0, verify_res.output
+        assert verify_res.exit_code == 7, verify_res.output
         assert "SHA-256 hash mismatches: 1" in verify_res.output
         assert "2026/12/28/a1b2c3d4e5f60718.eml" in verify_res.output
+
+        # Running a second time must STILL detect the same tampering (hash not overwritten)
+        verify_res2 = cli_runner.invoke(
+            cli,
+            ["reindex", "-f", str(work), "--verify-hashes", "--no-update-check"],
+        )
+        assert verify_res2.exit_code == 7, verify_res2.output
+        assert "SHA-256 hash mismatches: 1" in verify_res2.output
+
+
+class TestE2EProblemMboxHtmlReport:
+    """End-to-end mixed good/problem MBOX restore verifying HTML report accuracy & formatting."""
+
+    def test_e2e_problem_mbox_restore_generates_verified_html_report(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        mock_google_server: MockGoogleServer,
+        tmp_path: Path,
+    ) -> None:
+        mock_google_server.strict_gmail_import_validation = True
+        _seed_mock_credentials(isolated_env, TARGET_EMAIL, mock_google_server)
+
+        mbox_dir = tmp_path / "problem-mbox"
+        mbox_path = generate_problem_mbox(mbox_dir, target_email=TARGET_EMAIL)
+        report_file = tmp_path / "reports" / "problem-restore-report.html"
+
+        res = cli_runner.invoke(
+            cli,
+            [
+                "restore-mbox",
+                "-e",
+                TARGET_EMAIL,
+                "-f",
+                str(mbox_dir),
+                "--label-restored",
+                "gyb-report-test",
+                "--no-resume",
+                "--report-file",
+                str(report_file),
+                "--no-update-check",
+            ],
+        )
+        assert res.exit_code == 7, res.output
+        assert f"Restored {EXPECTED_GOOD_COUNT} message(s) to {TARGET_EMAIL}" in res.output
+        assert f"HTML report written to: {report_file}" in res.output
+        assert len(mock_google_server.messages) == EXPECTED_GOOD_COUNT
+
+        assert_problem_mbox_html_report_valid(
+            report_file,
+            mbox_path=mbox_path,
+            target_email=TARGET_EMAIL,
+        )

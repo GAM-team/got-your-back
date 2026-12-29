@@ -25,7 +25,7 @@ from typing import Any, cast
 import click
 
 from gyb.actions import create_action_http
-from gyb.api.cloud_setup import CloudSetupClient, ServiceAccountInfo
+from gyb.api.cloud_setup import REQUIRED_PROJECT_APIS, CloudSetupClient, ServiceAccountInfo
 from gyb.api.transport import GybHttp, is_mtls_enabled
 from gyb.auth.oauth import (
     CLIENT_SECRETS_FILENAME,
@@ -36,6 +36,7 @@ from gyb.auth.oauth import (
 )
 from gyb.auth.scopes import SCOPE_CLOUD_PLATFORM
 from gyb.auth.store import DEFAULT_OAUTH_TOKEN_URI, MTLS_OAUTH_TOKEN_URI
+from gyb.cli.output import print_error
 from gyb.config.settings import (
     GlobalOptions,
     ProjectConfig,
@@ -50,16 +51,8 @@ BOOTSTRAP_OAUTH_CLIENT_ID = (
 )
 BOOTSTRAP_OAUTH_CLIENT_SECRET = "qM3dP8f_4qedwzWQE1VR4zzU"
 
-# Bundled list of required GCP APIs (no external GitHub fetch required)
-PROJECT_REQUIRED_APIS: tuple[str, ...] = (
-    "drive.googleapis.com",
-    "gmail.googleapis.com",
-    "groupsmigration.googleapis.com",
-    "iam.googleapis.com",
-    "iamcredentials.googleapis.com",
-    "iap.googleapis.com",
-    "vault.googleapis.com",
-)
+# Bundled list of required GCP APIs (single source of truth in gyb.api.cloud_setup)
+PROJECT_REQUIRED_APIS: tuple[str, ...] = REQUIRED_PROJECT_APIS
 
 SERVICE_ACCOUNT_ID = "gyb-sa"
 PROJECT_ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
@@ -106,6 +99,7 @@ class ProjectDeleteReport:
     admin_email: str
     matched_project_ids: tuple[str, ...]
     deleted_project_ids: tuple[str, ...]
+    failed_project_ids: tuple[str, ...] = ()
     aborted: bool = False
 
 
@@ -725,16 +719,22 @@ def run_project_delete(
             )
 
     deleted_ids: list[str] = []
+    failed_ids: list[str] = []
     total = len(matched_ids)
     for idx, pid in enumerate(matched_ids, start=1):
-        client.delete_project(pid, soft_errors=True)
-        deleted_ids.append(pid)
-        output_fn(f"  Project: {pid} Deleted ({idx}/{total})")
+        res = client.delete_project(pid, soft_errors=True)
+        if res is None:
+            failed_ids.append(pid)
+            print_error(f"Failed to delete project {pid} ({idx}/{total})")
+        else:
+            deleted_ids.append(pid)
+            output_fn(f"  Project: {pid} Deleted ({idx}/{total})")
 
     return ProjectDeleteReport(
         admin_email=admin_email,
         matched_project_ids=tuple(matched_ids),
         deleted_project_ids=tuple(deleted_ids),
+        failed_project_ids=tuple(failed_ids),
         aborted=False,
     )
 

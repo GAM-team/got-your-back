@@ -691,18 +691,22 @@ class SqliteBackupRepository(BackupRepository):
             actual_size = len(raw_bytes)
             actual_sha256 = hashlib.sha256(raw_bytes).hexdigest()
 
-            if verify_hashes and sha256 is not None and str(sha256) != actual_sha256:
+            is_corrupt = sha256 is not None and str(sha256) != actual_sha256
+            if verify_hashes and is_corrupt:
                 corrupt_hashes.append(norm_path)
 
             extracted_msgid = _extract_rfc822_msgid(raw_bytes) or "<DummyMsgID>"
             new_msgid = str(rfc822_msgid) if rfc822_msgid is not None else extracted_msgid
+            # Never overwrite an already-recorded integrity hash or size on corruption.
+            new_size = int(size_bytes) if (size_bytes is not None and is_corrupt) else actual_size
+            new_sha256 = str(sha256) if sha256 is not None else actual_sha256
             if (
                 new_gmail_id != gmail_id
                 or new_msgid != rfc822_msgid
-                or size_bytes != actual_size
-                or sha256 != actual_sha256
+                or new_size != size_bytes
+                or new_sha256 != sha256
             ):
-                updates.append((new_gmail_id, new_msgid, actual_size, actual_sha256, mid))
+                updates.append((new_gmail_id, new_msgid, new_size, new_sha256, mid))
 
         # Discover untracked .eml files on disk
         untracked_inserts: list[tuple[str | None, str | None, int, int, str, str, int]] = []

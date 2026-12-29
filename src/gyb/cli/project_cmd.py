@@ -11,6 +11,7 @@ from gyb.actions.project import (
     run_project_delete,
 )
 from gyb.cli.common import common_options, get_global_options
+from gyb.exceptions import ApiError, PartialFailureError
 
 
 @click.group(
@@ -97,7 +98,7 @@ def project_delete_command(
 ) -> None:
     """Delete matching GYB GCP projects."""
     opts = get_global_options(ctx)
-    run_project_delete(
+    report = run_project_delete(
         opts,
         ProjectDeleteOptions(
             project_filter=project_filter,
@@ -105,6 +106,14 @@ def project_delete_command(
             headless=headless,
         ),
     )
+    if report.failed_project_ids:
+        failed_list = ", ".join(report.failed_project_ids)
+        if report.deleted_project_ids:
+            raise PartialFailureError(
+                f"Failed to delete {len(report.failed_project_ids)} of "
+                f"{len(report.matched_project_ids)} GCP project(s): {failed_list}"
+            )
+        raise ApiError(f"Failed to delete GCP project(s): {failed_list}")
 
 
 project_group.add_command(project_create_command, name="create")

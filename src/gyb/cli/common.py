@@ -321,9 +321,46 @@ def common_options(func: F) -> F:
     return cast(F, decorated)
 
 
+_REPORT_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
+    click.option(
+        "--report-file",
+        "report_file",
+        type=click.Path(dir_okay=False, path_type=Path),
+        default=None,
+        help="Write the HTML run report to this exact file path.",
+    ),
+    click.option(
+        "--report-location",
+        "report_location",
+        type=click.Path(file_okay=False, path_type=Path),
+        default=None,
+        help=(
+            "Directory where the timestamped HTML run report is saved "
+            "(default: current working directory)."
+        ),
+    ),
+    click.option(
+        "--no-report",
+        "no_report",
+        is_flag=True,
+        default=False,
+        help="Disable writing an HTML run report file.",
+    ),
+)
+
+
+def report_options(func: F) -> F:
+    """Attach ``--report-file``, ``--report-location``, and ``--no-report`` options."""
+    decorated: Callable[..., Any] = func
+    for option_decorator in reversed(_REPORT_OPTION_DECORATORS):
+        decorated = option_decorator(decorated)
+    return cast(F, decorated)
+
+
 __all__ = [
     "build_global_options",
     "common_options",
     "finalize_global_options",
     "get_global_options",
+    "report_options",
 ]

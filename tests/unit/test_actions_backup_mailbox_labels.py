@@ -691,3 +691,79 @@ class TestLabelsActionsAndCliWiringUnit:
         assert help_purge_lbl.exit_code == 0
         assert "--search" in help_purge_lbl.output
         assert "--dry-run" in help_purge_lbl.output
+
+    def test_cli_backup_and_estimate_partial_failure_exit_7_and_quiet_shows_errors(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        fake = FakeGmailClient()
+        fake.add_message(
+            "1111111111111111",
+            raw_bytes=b"From: a@example.com\r\nSubject: Good\r\n\r\nHello",
+        )
+        fake.add_message(
+            "2222222222222222",
+            raw_bytes=b"From: b@example.com\r\nSubject: Broken\r\n\r\nBoom",
+        )
+        fake.fail_raw_ids.add("2222222222222222")
+        fake.fail_minimal_ids.add("2222222222222222")
+
+        def _fake_gmail_builder(*_a: Any, **_kw: Any) -> FakeGmailClient:
+            return fake
+
+        monkeypatch.setattr("gyb.actions.backup.build_gmail_client", _fake_gmail_builder)
+        monkeypatch.setattr("gyb.actions.inspect_mailbox.build_gmail_client", _fake_gmail_builder)
+
+        folder = tmp_path / "partial-bkp"
+        res_bkp = cli_runner.invoke(
+            cli,
+            [
+                "backup",
+                "-e",
+                "alice@example.com",
+                "-f",
+                str(folder),
+                "--quiet",
+                "--no-update-check",
+            ],
+        )
+        assert res_bkp.exit_code == 7, res_bkp.output
+        assert "ERROR: Failed to back up message 2222222222222222" in res_bkp.output
+
+        # Non-quiet backup prints summary line
+        fake.fail_raw_ids.clear()
+        fake.fail_minimal_ids.clear()
+        res_ok = cli_runner.invoke(
+            cli,
+            [
+                "backup",
+                "-e",
+                "alice@example.com",
+                "-f",
+                str(folder),
+                "--no-update-check",
+            ],
+        )
+        assert res_ok.exit_code == 0, res_ok.output
+        assert "Backup summary for alice@example.com:" in res_ok.output
+
+        # Estimate partial failure under --quiet still prints error and exits 7
+        fake.fail_minimal_ids.add("2222222222222222")
+        res_est = cli_runner.invoke(
+            cli,
+            [
+                "estimate",
+                "-e",
+                "alice@example.com",
+                "-f",
+                str(tmp_path / "empty-est"),
+                "--quiet",
+                "--no-update-check",
+            ],
+        )
+        assert res_est.exit_code == 7, res_est.output
+        assert "ERROR: Failed to estimate message 2222222222222222" in res_est.output
+        assert "Failed: 1" in res_est.output

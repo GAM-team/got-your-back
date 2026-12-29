@@ -176,8 +176,7 @@ def run_estimate(
         nonlocal failed, processed
         processed += 1
         failed += 1
-        if not opts.quiet:
-            print_error(f"Failed to estimate message {item.metadata}: {err}")
+        print_error(f"Failed to estimate message {item.metadata}: {err}")
         prog.update(
             f"estimated {processed} of {total_to_estimate} messages ({format_bytes(total_bytes)})"
         )
@@ -193,10 +192,13 @@ def run_estimate(
         )
         prog.finish()
 
-    output_fn(
+    summary = (
         f"Messages to estimate: {total_to_estimate} | "
         f"Estimated size: {format_bytes(total_bytes)} ({total_bytes} bytes)"
     )
+    if failed:
+        summary += f" | Failed: {failed}"
+    output_fn(summary)
 
     return EstimateReport(
         email=email,

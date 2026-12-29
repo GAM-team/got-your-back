@@ -62,6 +62,12 @@ class StorageError(GybError):
     exit_code: int = 8
 
 
+class PartialFailureError(GybError):
+    """Operation completed with one or more per-item failures, skips, or integrity errors."""
+
+    exit_code: int = 7
+
+
 class AccountMismatchError(StorageError):
     """Backup database belongs to a different Gmail account than requested."""
 
@@ -124,6 +130,7 @@ __all__ = [
     "GybError",
     "LegacyServiceAccountFileError",
     "MissingClientSecretsError",
+    "PartialFailureError",
     "PayloadTooLargeError",
     "SchemaVersionError",
     "StorageError",

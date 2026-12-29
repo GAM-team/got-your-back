@@ -7,6 +7,7 @@ from pathlib import Path
 import click
 
 from gyb.cli.common import common_options, get_global_options
+from gyb.exceptions import PartialFailureError
 
 
 @click.command(
@@ -48,7 +49,7 @@ def reindex_command(
     from gyb.actions.maintenance import ReindexOptions, run_reindex
 
     opts = get_global_options(ctx)
-    run_reindex(
+    report = run_reindex(
         opts,
         ReindexOptions(
             folder=folder,
@@ -56,6 +57,10 @@ def reindex_command(
             prune_missing=prune_missing,
         ),
     )
+    if report.corrupt_hashes:
+        raise PartialFailureError(
+            f"Reindex detected {len(report.corrupt_hashes)} SHA-256 hash mismatch(es)."
+        )
 
 
 @click.command(

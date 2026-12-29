@@ -272,7 +272,12 @@ jobs:
           export KEY_FILE="$(mktemp).p8"
           trap 'rm -f "$KEY_FILE"' EXIT
           echo "$APPLE_KEY" > "$KEY_FILE"
-          xcrun notarytool submit "$zipfilename" --key "$KEY_FILE" --key-id "$APPLE_KEY_ID" --issuer "$APPLE_ISSUER_ID"
+          notary_out="$(xcrun notarytool submit "$zipfilename" --key "$KEY_FILE" --key-id "$APPLE_KEY_ID" --issuer "$APPLE_ISSUER_ID" --wait 2>&1)"
+          printf '%s\n' "$notary_out"
+          if ! printf '%s\n' "$notary_out" | grep -Eq 'status:[[:space:]]*Accepted'; then
+            echo "ERROR: Apple notarization did not return Accepted status."
+            exit 1
+          fi
           rm -v "$KEY_FILE"
           rm -v "$zipfilename"
 

@@ -256,6 +256,7 @@ class MockGoogleServer:
 
         self.reject_invalid_thread_ids: bool = False
         self.valid_thread_ids: set[str] = set()
+        self.strict_gmail_import_validation: bool = False
 
         self._path_faults: list[_PathFault] = []
         self._resumable_sessions: dict[str, _ResumableSession] = {}
@@ -813,6 +814,11 @@ class MockGoogleServer:
                     label_ids.append(entry)
 
         deleted = _parse_bool_param(query, "deleted", False)
+        if self.strict_gmail_import_validation:
+            validation_err = self._validate_strict_gmail_import(raw_bytes)
+            if validation_err is not None:
+                return validation_err
+
         msg = self.add_message(
             raw_bytes,
             thread_id=thread_id,
@@ -826,6 +832,79 @@ class MockGoogleServer:
                 "labelIds": list(msg.label_ids),
             }
         )
+
+    def _validate_strict_gmail_import(self, raw_bytes: bytes) -> _HttpResponse | None:
+        """Simulate Gmail's real HTTP 400 header/attachment rejections for E2E report tests."""
+        sep_idx = raw_bytes.find(b"\r\n\r\n")
+        if sep_idx == -1:
+            sep_idx = raw_bytes.find(b"\n\n")
+        header_block = raw_bytes[:sep_idx] if sep_idx != -1 else raw_bytes
+
+        header_lines = re.split(rb"\r?\n(?![ \t])", header_block)
+        if len(header_block) > 512_000 or len(header_lines) > 5_000:
+            return _google_error_response(
+                400,
+                reason="invalidArgument",
+                message=(
+                    "Your message exceeds Google's message header size limits. "
+                    "Messages must not exceed 512000 total header bytes or 5000 header fields. "
+                    "Please visit https://support.google.com/a?p=header-limits to view our size "
+                    "guidelines."
+                ),
+            )
+
+        from_count = 0
+        for raw_line in header_lines:
+            colon = raw_line.find(b":")
+            if colon <= 0:
+                continue
+            hdr_name = raw_line[:colon].strip().decode("ascii", errors="ignore")
+            hdr_val = raw_line[colon + 1 :].strip()
+            if hdr_name.lower() == "from":
+                from_count += 1
+            if len(hdr_val) > 32_768:
+                return _google_error_response(
+                    400,
+                    reason="invalidArgument",
+                    message=(
+                        f"The size of the {hdr_name} header value ({len(hdr_val)} bytes) exceeds "
+                        "Google's limit of 32768 bytes per individual header size. Please visit "
+                        "https://support.google.com/a?p=header-limits to view our size guidelines."
+                    ),
+                )
+
+        if from_count != 1:
+            return _google_error_response(
+                400,
+                reason="invalidArgument",
+                message="Expected a single 'From' header",
+            )
+
+        parser = email.parser.BytesParser(policy=email.policy.compat32)
+        parsed_msg = parser.parsebytes(raw_bytes)
+        for part in parsed_msg.walk():
+            fname = (part.get_filename() or "").lower()
+            if fname.endswith((".exe", ".bat", ".js", ".com")):
+                return _google_error_response(
+                    400,
+                    reason="invalidArgument",
+                    message=(
+                        "Invalid attachment. Please check https://support.google.com/mail/answer/6590."
+                    ),
+                )
+            payload = part.get_payload(decode=True)
+            if (
+                isinstance(payload, (bytes, bytearray))
+                and b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE" in payload
+            ):
+                return _google_error_response(
+                    400,
+                    reason="invalidArgument",
+                    message=(
+                        "Invalid attachment. Please check https://support.google.com/mail/answer/6590."
+                    ),
+                )
+        return None
 
     def _parse_multipart_related(
         self,

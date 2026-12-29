@@ -30,6 +30,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.problem_mbox_helper import (
+    EXPECTED_GOOD_COUNT,
+    assert_problem_mbox_html_report_valid,
+    generate_problem_mbox,
+)
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("GYB_LIVE_TESTS") != "1",
     reason="Live Google Workspace tests require GYB_LIVE_TESTS=1",
@@ -314,6 +320,60 @@ class TestLiveTrackAKeylessWifAdc:
             ]
         )
         _run_gyb(["reindex", "-f", str(backup_dir), "--verify-hashes", *cfg_args])
+
+        # 12. Mixed good + problem MBOX restore -> exit 7 + verified HTML report (< 2 min)
+        problem_dir = tmp_path / "problem-mbox"
+        problem_label = "gyb2-live-report-test"
+        mbox_path = generate_problem_mbox(
+            problem_dir,
+            target_email=user_email,
+            label_prefix=problem_label,
+        )
+        report_file = tmp_path / "live-problem-report.html"
+        prob_res = _run_gyb(
+            [
+                "restore-mbox",
+                "-e",
+                user_email,
+                "-s",
+                "-f",
+                str(problem_dir),
+                "--label-restored",
+                problem_label,
+                "--no-resume",
+                "--report-file",
+                str(report_file),
+                *cfg_args,
+            ],
+            check=False,
+        )
+        assert prob_res.returncode == 7, (
+            f"Expected exit code 7 on mixed problem MBOX restore, got {prob_res.returncode}\n"
+            f"STDOUT:\n{prob_res.stdout}\nSTDERR:\n{prob_res.stderr}"
+        )
+        assert f"Restored {EXPECTED_GOOD_COUNT} message(s)" in prob_res.stderr
+        assert_problem_mbox_html_report_valid(
+            report_file,
+            mbox_path=mbox_path,
+            target_email=user_email,
+        )
+        # Clean up test messages and labels created by this step
+        _run_gyb(
+            ["purge", "-e", user_email, "-s", "-q", f"label:{problem_label}", "--yes", *cfg_args]
+        )
+        _run_gyb(
+            [
+                "labels",
+                "purge",
+                "-e",
+                user_email,
+                "-s",
+                "--pattern",
+                f"^{problem_label}(/.*)?$",
+                "--yes",
+                *cfg_args,
+            ]
+        )
 
 
 class TestLiveTrackBLegacyCredsCompatibility:

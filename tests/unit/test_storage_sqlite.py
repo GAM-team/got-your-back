@@ -261,6 +261,8 @@ def test_reindex_populates_metadata_indexes_untracked_and_detects_corruption(
 
         # Corrupt one existing .eml file and delete another
         corrupt_target = work / "2019/4/16/16a281f4eb2462ec.eml"
+        orig_sha256 = hashlib.sha256(corrupt_target.read_bytes()).hexdigest()
+        orig_size = len(corrupt_target.read_bytes())
         corrupt_target.write_bytes(corrupt_target.read_bytes() + b"\nCORRUPTED")
         missing_target = work / "2019/4/16/16a2813ba1bcfd42.eml"
         missing_target.unlink()
@@ -272,6 +274,18 @@ def test_reindex_populates_metadata_indexes_untracked_and_detects_corruption(
         assert report2.removed_missing == 0
         assert report2.total_db_messages == 13
         assert repo.has_gmail_id("abcdef1234567890") is True
+
+        # Regression (#566): stored sha256/size_bytes must NOT be overwritten with corrupt bytes,
+        # so a subsequent --verify-hashes run still detects the exact same mismatch.
+        corrupt_row = next(
+            m
+            for m in repo.iter_messages_for_restore()
+            if m.rel_path == "2019/4/16/16a281f4eb2462ec.eml"
+        )
+        assert corrupt_row.sha256 == orig_sha256
+        assert corrupt_row.size_bytes == orig_size
+        report2_repeat = repo.reindex(verify_hashes=True, prune_missing=False)
+        assert report2_repeat.corrupt_hashes == ("2019/4/16/16a281f4eb2462ec.eml",)
 
         # Prune missing row
         report3 = repo.reindex(prune_missing=True)

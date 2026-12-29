@@ -53,12 +53,12 @@ target_dir=${target_dir%/}
 update_profile() {
 	[ -f "$1" ] || return 1
 
-	grep -F "$alias_line" "$1" > /dev/null 2>&1
+	grep -F "$target_dir/gyb" "$1" > /dev/null 2>&1
 	if [ $? -ne 0 ]; then
-                echo_yellow "Adding gyb alias to profile file $1."
-		echo -e "\n$alias_line" >> "$1"
+                echo_yellow "Adding gyb PATH entry to profile file $1."
+		printf '\n%s\n' "$alias_line" >> "$1"
         else
-          echo_yellow "gyb alias already exists in profile file $1. Skipping add."
+          echo_yellow "gyb PATH entry already exists in profile file $1. Skipping add."
 	fi
 }
 
@@ -116,6 +116,7 @@ case $myos in
     esac
     ;;
   [Mm]ac[Oo][sS]|[Dd]arwin)
+    myos="osx"
     if [ "$osversion" == "" ]; then
       this_macos_ver=$(sw_vers -productVersion)
     else
@@ -126,7 +127,7 @@ case $myos in
       arm64|aarch64) gybfile="macos-aarch64.tar.xz";;
       *)
         echo_red "ERROR: this installer currently supports Apple Silicon (M1+) devices only. Looks like you're running on $myarch. Exiting"
-	exit
+	exit 1
     esac
     ;;
   *)
@@ -203,20 +204,21 @@ if [[ ${name:0:5} = "ERROR" ]]; then
   echo_red "${name}"
   exit
 fi
-# Temp dir for archive
+# Temp dir for archive (cleaned up automatically on any exit)
 temp_archive_dir=$(mktemp -d 2>/dev/null || mktemp -d -t 'mytmpdir')
+trap 'rm -rf "$temp_archive_dir"' EXIT
 echo_yellow "Downloading file $name from $browser_download_url to $temp_archive_dir ($check_type)..."
 # Save archive to temp w/o losing our path
-(cd $temp_archive_dir && curl -O -L $GHCLIENT $browser_download_url)
+(cd "$temp_archive_dir" && curl -O -L $GHCLIENT "$browser_download_url")
 
 mkdir -p "$target_dir"
 
 echo_yellow "Extracting archive to $target_dir"
-tar xf $temp_archive_dir/$name -C "$target_dir"
+tar xf "$temp_archive_dir/$name" -C "$target_dir"
 rc=$?
 if (( $rc != 0 )); then
   echo_red "ERROR: extracting the GYB archive with tar failed with error $rc. Exiting."
-  exit
+  exit 1
 else
   echo_green "Finished extracting GYB archive."
 fi
@@ -227,20 +229,24 @@ if [ "$upgrade_only" = true ]; then
   rc=$?
   if (( $rc != 0 )); then
     echo_red "ERROR: Failed running GYB for the first time with $rc. Please report this error to GYB mailing list. Exiting."
-    exit
+    exit 1
   fi
 
   echo_green "GYB upgrade complete!"
-  exit
+  exit 0
 fi
 
-# Update profile to add gyb command
+# Update profile to add gyb command (escape $PATH so it evaluates at shell startup)
 if [ "$update_profile" = true ]; then
-  alias_line="export PATH=$PATH:$target_dir/gyb"
-  if [ "$myos" == "linux" ]; then
-    update_profile "$HOME/.bashrc" || update_profile "$HOME/.bash_profile"
-  elif [ "$myos" == "osx" ]; then
-    update_profile "$HOME/.profile" || update_profile "$HOME/.bash_profile"
+  alias_line="export PATH=\"\$PATH:$target_dir/gyb\""
+  user_shell=$(basename "${SHELL:-}")
+  if [ "$myos" == "osx" ] || [ "$user_shell" == "zsh" ]; then
+    if [ ! -f "$HOME/.zshrc" ] && [ ! -f "$HOME/.zprofile" ]; then
+      touch "$HOME/.zshrc"
+    fi
+    update_profile "$HOME/.zshrc" || update_profile "$HOME/.zprofile" || update_profile "$HOME/.bash_profile" || update_profile "$HOME/.profile"
+  elif [ "$myos" == "linux" ]; then
+    update_profile "$HOME/.bashrc" || update_profile "$HOME/.bash_profile" || update_profile "$HOME/.profile"
   fi
 else
   echo_yellow "skipping profile update."
@@ -269,23 +275,33 @@ fi
 
 project_created=false
 while true; do
-  "$target_dir/gyb/gyb" --action create-project --email $adminuser
+  "$target_dir/gyb/gyb" project create -e "$adminuser"
   rc=$?
   if (( $rc == 0 )); then
     echo_green "Project creation complete."
     project_created=true
     break
   else
-    echo_red "Project creation failed. Trying again."
+    echo_red "Project creation failed (exit code $rc)."
+    read -p "Do you want to retry project creation? (yes or no) " retry_yn
+    case $retry_yn in
+      [Yy]*)
+        continue
+        ;;
+      *)
+        echo_yellow "Skipping project creation. You can run it later with:\n\ngyb project create -e $adminuser\n"
+        break
+        ;;
+    esac
   fi
 done
 
 admin_authorized=false
 while true; do
-  read -p "Do you want to authorize GYB to backup email for $adminuser? (yes or no) " yn
+  read -p "Do you want to authorize GYB to access email for $adminuser? (yes or no) " yn
   case $yn in
     [Yy]*)
-      "$target_dir/gyb/gyb" --action quota --email $adminuser
+      "$target_dir/gyb/gyb" auth login -e "$adminuser"
       rc=$?
       if (( $rc == 0 )); then
         echo_green "User authorization complete."
@@ -296,7 +312,7 @@ while true; do
       fi
       ;;
      [Nn]*)
-       echo -e "\nYou can authorize a user later by running:\n\ngyb --action quota --email $adminuser\n"
+       echo -e "\nYou can authorize a user later by running:\n\ngyb auth login -e $adminuser\n"
        break
        ;;
      *)
@@ -307,25 +323,27 @@ done
 
 service_account_authorized=false
 while $project_created; do
-  read -p "Are you ready to authorize GYB to backup and restore Google Workspace user email? (yes or no) " yn
+  read -p "Are you ready to authorize GYB to backup and restore Google Workspace user email via a service account? (yes or no) " yn
   case $yn in
     [Yy]*)
       if [ "$regularuser" == "" ]; then
         read -p "Please enter the email address of a regular Google Workspace user: " regularuser
       fi
-      echo_yellow "Great! Checking service account scopes.This will fail the first time. Follow the steps to authorize and retry. It can take a few minutes for scopes to PASS after they've been authorized in the admin console."
-      "$target_dir/gyb/gyb" --email $regularuser --action check-service-account
+      echo_yellow "Note: GYB 2.0 uses keyless Google Application Default Credentials (ADC) for service accounts."
+      echo_yellow "Ensure ADC is configured (e.g. 'gcloud auth application-default login') before checking scopes."
+      echo_yellow "Checking service account scopes. This will fail the first time. Follow the steps to authorize and retry. It can take a few minutes for scopes to PASS after they've been authorized in the admin console."
+      "$target_dir/gyb/gyb" auth check-service-account -e "$regularuser" -s
       rc=$?
       if (( $rc == 0 )); then
         echo_green "Service account authorization complete."
         service_account_authorized=true
         break
       else
-        echo_red "Service account authorization failed. Confirm you entered the scopes correctly in the admin console. It can take a few minutes for scopes to PASS after they are entered in the admin console so if you're sure you entered them correctly, go grab a coffee and then hit Y to try again. Say N to skip admin authorization."
+        echo_red "Service account authorization failed. Confirm ADC is configured and you entered the scopes correctly in the admin console. It can take a few minutes for scopes to PASS after they are entered in the admin console so if you're sure you entered them correctly, go grab a coffee and then hit Y to try again. Say N to skip admin authorization."
       fi
       ;;
      [Nn]*)
-       echo -e "\nYou can authorize a service account later by running:\n\ngyb --email $regularuser --action check-service-account\n"
+       echo -e "\nYou can authorize a service account later by running:\n\ngyb auth check-service-account -e $regularuser -s\n"
        break
        ;;
      *)
@@ -339,13 +357,10 @@ echo_green "Here's information about your new GYB installation:"
 rc=$?
 if (( $rc != 0 )); then
   echo_red "ERROR: Failed running GYB for the first time with $rc. Please report this error to GYB mailing list. Exiting."
-  exit
+  exit 1
 fi
 
 echo_green "GYB installation and setup complete!"
 if [ "$update_profile" = true ]; then
   echo_green "Please restart your terminal shell or to get started right away run:\n\n$target_dir/gyb/gyb"
 fi
-
-# Clean up after ourselves even if we are killed with CTRL-C
-trap "rm -rf $temp_archive_dir" EXIT

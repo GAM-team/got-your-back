@@ -74,6 +74,7 @@ class GmailImportSpec:
     label_ids: tuple[str, ...]
     deleted: bool = False
     preserve_thread_id: str | None = None
+    source_desc: str | None = None
 
 
 class GmailClient:

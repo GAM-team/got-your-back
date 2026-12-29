@@ -126,10 +126,10 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 
 | Command | Description | Key Options |
 | :--- | :--- | :--- |
-| `gyb backup` | Incrementally back up Gmail messages and refresh labels | `-f/--folder` (`--local-folder`), `-q/--search` *(default: `-is:chat`)*, `--spam-trash`, `--fast-incremental`, `--max-streams` (`--batch-size`) `1..1000` *(default: `16`)*, `--memory-limit MB` |
-| `gyb restore` | Restore a GYB SQLite + `.eml` backup into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--extra-reserved-labels`, `--extra-system-labels`, `--max-streams` (`--batch-size`) `1..1000` *(default: `8`)*, `--read-only` |
+| `gyb backup` | Incrementally back up Gmail messages and refresh labels | `-f/--folder` (`--local-folder`), `-q/--search` *(default: `-is:chat`)*, `--spam-trash`, `--fast-incremental`, `--max-streams` (`--batch-size`) `1..1000` *(default: `16`)*, `--memory-limit MB`, `--report-file`, `--report-location`, `--no-report` |
+| `gyb restore` | Restore a GYB SQLite + `.eml` backup into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--extra-reserved-labels`, `--extra-system-labels`, `--max-streams` (`--batch-size`) `1..1000` *(default: `8`)*, `--read-only`, `--report-file`, `--report-location`, `--no-report` |
 | `gyb restore-mbox` | Restore `.mbox`, `.mbx`, or `.eml` files (Google Takeout with 73-language `X-Gmail-Labels`, Google Vault XML/CSV metadata + `^DELETED`/`^OPENED`, or standard mbox) | Same options as `gyb restore` |
-| `gyb restore-group` | Restore a GYB SQLite backup or mbox/eml folder into a Google Workspace Group archive | `-e GROUP_EMAIL`, `--use-admin ADMIN_EMAIL`, `-f/--folder`, `--no-resume`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--read-only` |
+| `gyb restore-group` | Restore a GYB SQLite backup or mbox/eml folder into a Google Workspace Group archive | `-e GROUP_EMAIL`, `--use-admin ADMIN_EMAIL`, `-f/--folder`, `--no-resume`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--read-only`, `--report-file`, `--report-location`, `--no-report` |
 
 ### Mailbox Inspection & Purge
 
@@ -223,6 +223,7 @@ Supported files and environment controls:
 | `4` | Network/TLS transport error, unsupported/corrupt DB schema, or `Ctrl-C` interruption |
 | `5` | Account mismatch (backup belongs to another email), existing `client_secrets.json` guard, or invalid revoke mode |
 | `6` | Legacy `oauth2service.json` detected without ADC configured (prints migration commands) |
+| `7` | Partial failure (one or more messages failed/skipped, or `reindex --verify-hashes` found hash mismatches) |
 | `8` | Local storage / SQLite / filesystem error |
 | `9` | Authentication error (missing ADC or unauthorized 3LO token) |
 | `14` | Missing `client_secrets.json` |

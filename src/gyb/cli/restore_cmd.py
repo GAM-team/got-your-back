@@ -9,7 +9,9 @@ from typing import Any, TypeVar, cast
 import click
 
 from gyb.api.concurrency import MAX_CONCURRENT_STREAMS
-from gyb.cli.common import common_options, get_global_options
+from gyb.cli.common import common_options, get_global_options, report_options
+from gyb.exceptions import PartialFailureError
+from gyb.reporting import resolve_report_options
 
 DEFAULT_RESTORE_CLEANUP_FROM = "GYB Restore <gyb-restore@gyb-restore.local>"
 DEFAULT_RESTORE_CLI_STREAMS = 8
@@ -134,6 +136,7 @@ def _restore_options(func: F) -> F:
 
 @click.command("restore", help="Restore messages from a GYB SQLite backup folder into Gmail.")
 @_restore_options
+@report_options
 @common_options
 @click.pass_context
 def restore_command(
@@ -151,12 +154,20 @@ def restore_command(
     extra_system_labels: tuple[str, ...],
     max_streams: int,
     read_only: bool,
+    report_file: Path | None,
+    report_location: Path | None,
+    no_report: bool,
 ) -> None:
     """Restore messages from a GYB SQLite backup folder into a Gmail mailbox."""
     from gyb.actions.restore import RestoreOptions, run_restore
 
     opts = get_global_options(ctx)
-    run_restore(
+    rep_opts = resolve_report_options(
+        report_file=report_file,
+        report_location=report_location,
+        no_report=no_report,
+    )
+    report = run_restore(
         opts,
         RestoreOptions(
             folder=folder,
@@ -172,8 +183,14 @@ def restore_command(
             extra_system_labels=extra_system_labels,
             max_streams=max_streams,
             read_only=read_only,
+            report=rep_opts,
         ),
     )
+    if report.skipped_errors or report.skipped_missing_files:
+        raise PartialFailureError(
+            f"Restore completed with errors ({report.skipped_errors} failed/skipped, "
+            f"{report.skipped_missing_files} missing file(s))."
+        )
 
 
 @click.command(
@@ -181,6 +198,7 @@ def restore_command(
     help="Restore messages from .mbox/.mbx/.eml files (Takeout, Google Vault, or standard mbox).",
 )
 @_restore_options
+@report_options
 @common_options
 @click.pass_context
 def restore_mbox_command(
@@ -198,12 +216,20 @@ def restore_mbox_command(
     extra_system_labels: tuple[str, ...],
     max_streams: int,
     read_only: bool,
+    report_file: Path | None,
+    report_location: Path | None,
+    no_report: bool,
 ) -> None:
     """Restore messages from mbox, Google Takeout, or Google Vault exports into Gmail."""
     from gyb.actions.restore import RestoreOptions, run_restore_mbox
 
     opts = get_global_options(ctx)
-    run_restore_mbox(
+    rep_opts = resolve_report_options(
+        report_file=report_file,
+        report_location=report_location,
+        no_report=no_report,
+    )
+    report = run_restore_mbox(
         opts,
         RestoreOptions(
             folder=folder,
@@ -219,8 +245,14 @@ def restore_mbox_command(
             extra_system_labels=extra_system_labels,
             max_streams=max_streams,
             read_only=read_only,
+            report=rep_opts,
         ),
     )
+    if report.skipped_errors or report.skipped_missing_files:
+        raise PartialFailureError(
+            f"MBOX restore completed with errors ({report.skipped_errors} failed/skipped, "
+            f"{report.skipped_missing_files} missing file(s))."
+        )
 
 
 @click.command(
@@ -273,6 +305,7 @@ def restore_mbox_command(
     default=False,
     help="Read backup folder without writing to it (stores resume state under config dir).",
 )
+@report_options
 @common_options
 @click.pass_context
 def restore_group_command(
@@ -283,12 +316,20 @@ def restore_group_command(
     cleanup_date: str | None,
     cleanup_from: str,
     read_only: bool,
+    report_file: Path | None,
+    report_location: Path | None,
+    no_report: bool,
 ) -> None:
     """Restore messages into a Workspace Group archive via the Groups Migration API."""
     from gyb.actions.restore_group import RestoreGroupOptions, run_restore_group
 
     opts = get_global_options(ctx)
-    run_restore_group(
+    rep_opts = resolve_report_options(
+        report_file=report_file,
+        report_location=report_location,
+        no_report=no_report,
+    )
+    report = run_restore_group(
         opts,
         RestoreGroupOptions(
             folder=folder,
@@ -297,8 +338,15 @@ def restore_group_command(
             cleanup_date=cleanup_date,
             cleanup_from=cleanup_from,
             read_only=read_only,
+            report=rep_opts,
         ),
     )
+    if report.skipped_errors or report.skipped_missing_files or report.skipped_oversized:
+        raise PartialFailureError(
+            f"Group restore completed with skipped/failed messages "
+            f"({report.skipped_errors} failed, {report.skipped_oversized} oversized, "
+            f"{report.skipped_missing_files} missing file(s))."
+        )
 
 
 __all__ = [

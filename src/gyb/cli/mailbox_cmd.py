@@ -17,6 +17,7 @@ from gyb.actions.inspect_mailbox import (
 from gyb.actions.purge import PurgeOptions, run_purge
 from gyb.api.concurrency import MAX_CONCURRENT_STREAMS
 from gyb.cli.common import common_options, get_global_options
+from gyb.exceptions import PartialFailureError
 
 
 @click.command("count", help="Count matching Gmail messages and print '<email>,<count>'.")
@@ -105,7 +106,7 @@ def estimate_command(
 ) -> None:
     """Estimate download size for messages not yet present in the local backup folder."""
     opts = get_global_options(ctx)
-    run_estimate(
+    report = run_estimate(
         opts,
         EstimateOptions(
             folder=folder,
@@ -115,6 +116,10 @@ def estimate_command(
             read_only=read_only,
         ),
     )
+    if report.failed:
+        raise PartialFailureError(
+            f"Estimate completed with {report.failed} failed message lookup(s)."
+        )
 
 
 @click.command("quota", help="Display Google account storage quota and per-service usage.")

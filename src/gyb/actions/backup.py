@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import datetime as dt
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,10 +14,19 @@ import click
 from gyb.actions import build_gmail_client, default_backup_folder, require_email
 from gyb.api.concurrency import DEFAULT_MAX_INFLIGHT_BYTES, MAX_CONCURRENT_STREAMS, StreamItem
 from gyb.api.gmail import GmailClient
-from gyb.cli.output import ProgressReporter, print_error
+from gyb.cli.output import ProgressReporter, format_bytes, print_error
 from gyb.config.constants import SYSTEM_LABELS, LabelType
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ApiError, ConfigError
+from gyb.reporting import (
+    MessageFailure,
+    ReportOptions,
+    ReportStat,
+    RunReportData,
+    diagnose_failure,
+    resolve_report_options,
+    write_html_report,
+)
 from gyb.storage.base import NewBackupMessage
 from gyb.storage.migrations import DEFAULT_FALLBACK_TIMESTAMP_MS
 from gyb.storage.sqlite_repo import SqliteBackupRepository
@@ -36,6 +46,7 @@ class BackupOptions:
     max_streams: int = DEFAULT_BACKUP_MAX_STREAMS
     memory_limit_mb: int = 0
     batch_size: int | None = None
+    report: ReportOptions | None = None
 
     def __post_init__(self) -> None:
         if self.batch_size is not None:
@@ -63,6 +74,9 @@ class BackupReport:
     failed_refresh: int
     migrated_from_v1: bool = False
     backup_snapshot_path: Path | None = None
+    bytes_backed_up: int = 0
+    failures: tuple[MessageFailure, ...] = ()
+    report_path: Path | None = None
 
 
 def _resolve_label_pairs(
@@ -130,8 +144,12 @@ def run_backup(
     output_fn: Callable[[str], None] = click.echo,
 ) -> BackupReport:
     """Execute an incremental Gmail backup and optional label refresh."""
+    started_at = dt.datetime.now(dt.UTC).astimezone()
     email = require_email(opts, command_name="backup")
     folder = backup_opts.folder if backup_opts.folder is not None else default_backup_folder(email)
+    report_opts = backup_opts.report if backup_opts.report is not None else resolve_report_options()
+    failures: list[MessageFailure] = []
+    bytes_backed_up = 0
     client = (
         gmail
         if gmail is not None
@@ -227,7 +245,8 @@ def run_backup(
                 pending_store_bytes = 0
 
         def _on_raw_success(item: StreamItem[str, str], resp: dict[str, Any]) -> None:
-            nonlocal skipped_chat, failed_backup, processed_backup, pending_store_bytes
+            nonlocal skipped_chat, failed_backup, processed_backup
+            nonlocal pending_store_bytes, bytes_backed_up
             processed_backup += 1
             msg_id = str(resp.get("id") or item.metadata)
             raw_label_ids = resp.get("labelIds")
@@ -240,8 +259,19 @@ def run_backup(
             raw_b64 = resp.get("raw")
             if not isinstance(raw_b64, str) or not raw_b64:
                 failed_backup += 1
-                if not opts.quiet:
-                    print_error(f"Message {msg_id} returned empty raw payload; skipped.")
+                err_msg = "Gmail API returned an empty raw payload."
+                failures.append(
+                    MessageFailure(
+                        category="decode_error",
+                        location=f"Gmail message ID: {msg_id}",
+                        error_response=err_msg,
+                        likely_cause=diagnose_failure(
+                            category="decode_error",
+                            error_message=err_msg,
+                        ),
+                    )
+                )
+                print_error(f"Message {msg_id} returned empty raw payload; skipped.")
                 prog.update(f"backed up {processed_backup} of {needed_backup} messages")
                 return
 
@@ -249,8 +279,19 @@ def run_backup(
                 raw_bytes = _decode_raw_b64(raw_b64)
             except Exception as exc:
                 failed_backup += 1
-                if not opts.quiet:
-                    print_error(f"Failed to decode raw payload for {msg_id}: {exc}")
+                err_msg = f"Failed to base64url-decode raw payload: {exc}"
+                failures.append(
+                    MessageFailure(
+                        category="decode_error",
+                        location=f"Gmail message ID: {msg_id}",
+                        error_response=err_msg,
+                        likely_cause=diagnose_failure(
+                            category="decode_error",
+                            error_message=err_msg,
+                        ),
+                    )
+                )
+                print_error(f"Failed to decode raw payload for {msg_id}: {exc}")
                 prog.update(f"backed up {processed_backup} of {needed_backup} messages")
                 return
 
@@ -272,6 +313,7 @@ def run_backup(
                     is_chat=False,
                 )
             )
+            bytes_backed_up += len(raw_bytes)
             pending_store_bytes += len(raw_bytes)
             if len(pending_store) >= commit_count_cap or pending_store_bytes >= max_inflight_bytes:
                 _flush_pending_store()
@@ -281,8 +323,22 @@ def run_backup(
             nonlocal failed_backup, processed_backup
             processed_backup += 1
             failed_backup += 1
-            if not opts.quiet:
-                print_error(f"Failed to back up message {item.metadata}: {err}")
+            failures.append(
+                MessageFailure(
+                    category="backup_download",
+                    location=f"Gmail message ID: {item.metadata}",
+                    error_response=str(err),
+                    likely_cause=diagnose_failure(
+                        category="backup_download",
+                        status_code=err.status_code,
+                        reason=err.reason,
+                        error_message=str(err),
+                    ),
+                    status_code=err.status_code,
+                    reason=err.reason,
+                )
+            )
+            print_error(f"Failed to back up message {item.metadata}: {err}")
             prog.update(f"backed up {processed_backup} of {needed_backup} messages")
 
         if to_backup:
@@ -324,8 +380,22 @@ def run_backup(
             nonlocal failed_refresh, processed_refresh
             processed_refresh += 1
             failed_refresh += 1
-            if not opts.quiet:
-                print_error(f"Failed to refresh labels for {item.metadata}: {err}")
+            failures.append(
+                MessageFailure(
+                    category="label_refresh",
+                    location=f"Gmail message ID: {item.metadata}",
+                    error_response=str(err),
+                    likely_cause=diagnose_failure(
+                        category="label_refresh",
+                        status_code=err.status_code,
+                        reason=err.reason,
+                        error_message=str(err),
+                    ),
+                    status_code=err.status_code,
+                    reason=err.reason,
+                )
+            )
+            print_error(f"Failed to refresh labels for {item.metadata}: {err}")
             prog.update(f"refreshed {processed_refresh} of {refresh_total} messages")
 
         if to_refresh:
@@ -338,6 +408,73 @@ def run_backup(
                 on_permanent_error=_on_refresh_error,
             )
             prog.finish()
+
+    summary_parts = [
+        f"backed up {backed_up} new",
+        f"refreshed {refreshed} label(s)",
+        f"{already_backed_up} already backed up",
+    ]
+    if skipped_chat:
+        summary_parts.append(f"{skipped_chat} chat skipped")
+    if failed_backup:
+        summary_parts.append(f"{failed_backup} backup failure(s)")
+    if failed_refresh:
+        summary_parts.append(f"{failed_refresh} refresh failure(s)")
+    emit(f"Backup summary for {email}: {', '.join(summary_parts)}.")
+
+    finished_at = dt.datetime.now(dt.UTC).astimezone()
+    total_failures = failed_backup + failed_refresh
+    report_stats = [
+        ReportStat("Messages Examined", f"{examined:,}"),
+        ReportStat("Newly Backed Up", f"{backed_up:,}", tone="ok" if backed_up else "neutral"),
+        ReportStat("Already Backed Up", f"{already_backed_up:,}"),
+        ReportStat("Labels Refreshed", f"{refreshed:,}"),
+        ReportStat("Data Downloaded", format_bytes(bytes_backed_up)),
+        ReportStat(
+            "Permanent Failures",
+            f"{total_failures:,}",
+            tone="error" if total_failures else "ok",
+        ),
+    ]
+    if skipped_chat:
+        report_stats.append(ReportStat("Chat Messages Skipped", f"{skipped_chat:,}"))
+
+    report_notes: list[str] = []
+    if migrated and snapshot_path is not None:
+        report_notes.append(
+            f"Upgraded legacy SQLite database to v200 (snapshot preserved at {snapshot_path})."
+        )
+    if backup_opts.fast_incremental:
+        report_notes.append("Ran with --fast-incremental (label refresh skipped).")
+
+    report_path: Path | None = None
+    try:
+        report_path = write_html_report(
+            RunReportData(
+                action="backup",
+                title=f"GYB Backup Report — {email}",
+                target_email=email,
+                folder=folder,
+                started_at=started_at,
+                finished_at=finished_at,
+                stats=tuple(report_stats),
+                metadata=(
+                    ("Search Query", backup_opts.search),
+                    ("Include Spam & Trash", "Yes" if backup_opts.spam_trash else "No"),
+                    ("Fast Incremental", "Yes" if backup_opts.fast_incremental else "No"),
+                    ("Max Concurrent Streams", str(backup_opts.max_streams)),
+                ),
+                failures=tuple(failures),
+                notes=tuple(report_notes),
+                exit_code=7 if total_failures else 0,
+            ),
+            report_opts,
+        )
+    except OSError as exc:
+        print_error(f"Failed to write HTML report: {exc}")
+
+    if report_path is not None:
+        emit(f"HTML report written to: {report_path}")
 
     return BackupReport(
         email=email,
@@ -352,6 +489,9 @@ def run_backup(
         failed_refresh=failed_refresh,
         migrated_from_v1=migrated,
         backup_snapshot_path=snapshot_path,
+        bytes_backed_up=bytes_backed_up,
+        failures=tuple(failures),
+        report_path=report_path,
     )
 
 

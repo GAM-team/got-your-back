@@ -1,5 +1,7 @@
 drive.googleapis.com
 gmail.googleapis.com
 groupsmigration.googleapis.com
+iam.googleapis.com
+iamcredentials.googleapis.com
 iap.googleapis.com
 vault.googleapis.com

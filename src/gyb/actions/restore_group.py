@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TextIO
@@ -27,6 +28,17 @@ from gyb.auth.scopes import scopes_for_command
 from gyb.cli.output import ProgressReporter, format_bytes
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError
+from gyb.reporting import (
+    MessageFailure,
+    ReportOptions,
+    ReportStat,
+    RunReportData,
+    diagnose_failure,
+    extract_message_summary_headers,
+    format_failure_cli_detail,
+    resolve_report_options,
+    write_html_report,
+)
 from gyb.storage.mbox import MboxReader, iter_mbox_or_eml_files
 from gyb.storage.mime import clean_message_headers
 from gyb.storage.resume import RestoreResumeStore, resolve_resume_db_path
@@ -43,6 +55,7 @@ class RestoreGroupOptions:
     cleanup_date: str | None = None
     cleanup_from: str = DEFAULT_RESTORE_CLEANUP_FROM
     read_only: bool = False
+    report: ReportOptions | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -61,18 +74,43 @@ class RestoreGroupReport:
     skipped_errors: int
     migrated_from_v1: bool = False
     backup_snapshot_path: Path | None = None
+    bytes_restored: int = 0
+    failures: tuple[MessageFailure, ...] = ()
+    report_path: Path | None = None
 
 
 def _noop_emit(_msg: str) -> None:
     return None
 
 
-def _print_warning(message: str, *, quiet: bool, stream: TextIO | None = None) -> None:
-    if quiet:
-        return
+def _print_error_notice(message: str, *, stream: TextIO | None = None) -> None:
+    """Always emit per-message group restore errors to stderr even under ``--quiet``."""
     target = sys.stderr if stream is None else stream
-    target.write(f"WARNING: {message}\n")
+    target.write(f"ERROR: {message}\n")
     target.flush()
+
+
+def _format_group_restore_summary(
+    group_email: str,
+    *,
+    restored: int,
+    skipped_already_restored: int,
+    skipped_missing_files: int,
+    skipped_oversized: int,
+    skipped_errors: int,
+) -> str:
+    details: list[str] = []
+    if skipped_already_restored:
+        details.append(f"{skipped_already_restored} already restored")
+    if skipped_missing_files:
+        details.append(f"{skipped_missing_files} missing file(s)")
+    if skipped_oversized:
+        details.append(f"{skipped_oversized} oversized")
+    if skipped_errors:
+        details.append(f"{skipped_errors} failed/skipped")
+    if details:
+        return f"Restored {restored} message(s) to group {group_email} ({', '.join(details)})."
+    return f"Restored {restored} message(s) to group {group_email}."
 
 
 def build_groups_client(
@@ -107,44 +145,165 @@ def _upload_single_group_message(
     *,
     group_email: str,
     item_key: str,
+    location: str,
     raw_bytes: bytes,
     max_bytes: int,
-    quiet: bool,
-) -> Literal["restored", "oversized", "error"]:
-    if len(raw_bytes) > max_bytes:
-        _print_warning(
-            f"Message {item_key} ({format_bytes(len(raw_bytes))}) exceeds Groups Migration "
-            f"limit of {format_bytes(max_bytes)}; skipping.",
-            quiet=quiet,
+) -> tuple[Literal["restored", "oversized", "error"], MessageFailure | None]:
+    def _build_failure(
+        category: str,
+        error_response: str,
+        *,
+        status_code: int | None = None,
+        reason: str | None = None,
+    ) -> MessageFailure:
+        msg_id, subject, sender, date_hdr = extract_message_summary_headers(raw_bytes)
+        return MessageFailure(
+            category=category,
+            location=location,
+            error_response=error_response,
+            likely_cause=diagnose_failure(
+                category="group_upload" if category == "oversized" else category,
+                status_code=status_code,
+                reason=reason,
+                error_message=error_response,
+                size_bytes=len(raw_bytes),
+                max_bytes=max_bytes,
+            ),
+            status_code=status_code,
+            reason=reason,
+            message_id=msg_id,
+            subject=subject,
+            sender=sender,
+            date=date_hdr,
+            size_bytes=len(raw_bytes),
         )
-        return "oversized"
+
+    if len(raw_bytes) > max_bytes:
+        err_msg = (
+            f"Message ({format_bytes(len(raw_bytes))}) exceeds Groups Migration "
+            f"limit of {format_bytes(max_bytes)}; skipping."
+        )
+        failure = _build_failure("oversized", err_msg, status_code=413, reason="payloadTooLarge")
+        _print_error_notice(format_failure_cli_detail(failure))
+        return ("oversized", failure)
 
     try:
         client.insert_message(group_email, raw_bytes, soft_errors=False)
-    except PayloadTooLargeError:
-        _print_warning(
-            f"Message {item_key} ({format_bytes(len(raw_bytes))}) exceeds Groups Migration "
-            f"limit of {format_bytes(max_bytes)}; skipping.",
-            quiet=quiet,
+    except PayloadTooLargeError as exc:
+        err_msg = (
+            f"Message ({format_bytes(len(raw_bytes))}) exceeds Groups Migration "
+            f"limit of {format_bytes(max_bytes)}; skipping."
         )
-        return "oversized"
+        failure = _build_failure(
+            "oversized",
+            err_msg,
+            status_code=exc.status_code,
+            reason=exc.reason,
+        )
+        _print_error_notice(format_failure_cli_detail(failure))
+        return ("oversized", failure)
     except ApiError as exc:
         if exc.status_code == 413:
-            _print_warning(
-                f"Message {item_key} rejected as oversized ({exc}); skipping.",
-                quiet=quiet,
+            err_msg = f"Message rejected as oversized ({exc}); skipping."
+            failure = _build_failure(
+                "oversized",
+                err_msg,
+                status_code=exc.status_code,
+                reason=exc.reason,
             )
-            return "oversized"
+            _print_error_notice(format_failure_cli_detail(failure))
+            return ("oversized", failure)
         if exc.status_code == 400:
-            _print_warning(
-                f"Skipping group message {item_key} after API error: {exc}",
-                quiet=quiet,
+            err_msg = f"Skipping group message after API error: {exc}"
+            failure = _build_failure(
+                "group_upload",
+                err_msg,
+                status_code=exc.status_code,
+                reason=exc.reason,
             )
-            return "error"
+            _print_error_notice(format_failure_cli_detail(failure))
+            return ("error", failure)
         raise
 
     resume_store.mark_restored(item_key)
-    return "restored"
+    return ("restored", None)
+
+
+def _write_group_html_report(
+    *,
+    group_email: str,
+    actor_email: str,
+    folder: Path,
+    source_format: Literal["sqlite", "mbox"],
+    group_opts: RestoreGroupOptions,
+    report_opts: ReportOptions,
+    started_at: dt.datetime,
+    total_examined: int,
+    restored: int,
+    skipped_already_restored: int,
+    skipped_missing_files: int,
+    skipped_oversized: int,
+    skipped_errors: int,
+    bytes_restored: int,
+    max_bytes: int,
+    failures: Sequence[MessageFailure],
+    migrated: bool = False,
+    snapshot_path: Path | None = None,
+) -> Path | None:
+    finished_at = dt.datetime.now(dt.UTC).astimezone()
+    total_failures = skipped_errors + skipped_missing_files + skipped_oversized
+    stats = [
+        ReportStat("Messages Examined", f"{total_examined:,}"),
+        ReportStat("Newly Restored", f"{restored:,}", tone="ok" if restored else "neutral"),
+        ReportStat("Already Restored (Resumed)", f"{skipped_already_restored:,}"),
+        ReportStat("Data Uploaded", format_bytes(bytes_restored)),
+        ReportStat(
+            "Oversized (> Limit)",
+            f"{skipped_oversized:,}",
+            tone="warn" if skipped_oversized else "neutral",
+        ),
+        ReportStat(
+            "Permanent Failures / Skipped",
+            f"{total_failures:,}",
+            tone="error" if total_failures else "ok",
+        ),
+    ]
+    if skipped_missing_files:
+        stats.append(ReportStat("Missing .eml Files", f"{skipped_missing_files:,}", tone="error"))
+
+    notes: list[str] = []
+    if migrated and snapshot_path is not None:
+        notes.append(
+            f"Upgraded legacy SQLite database to v200 (snapshot preserved at {snapshot_path})."
+        )
+
+    try:
+        return write_html_report(
+            RunReportData(
+                action="restore-group",
+                title=f"GYB Group Restore Report — {group_email}",
+                target_email=group_email,
+                folder=folder,
+                started_at=started_at,
+                finished_at=finished_at,
+                stats=tuple(stats),
+                metadata=(
+                    ("Authenticated Admin / Actor", actor_email),
+                    ("Source Format", source_format),
+                    ("Max Message Size Limit", f"{format_bytes(max_bytes)} ({max_bytes:,} bytes)"),
+                    ("Read-Only Source", "Yes" if group_opts.read_only else "No"),
+                    ("Resume Enabled", "No (--no-resume)" if group_opts.no_resume else "Yes"),
+                    ("Header Cleanup", "Yes (--cleanup)" if group_opts.cleanup else "No"),
+                ),
+                failures=tuple(failures),
+                notes=tuple(notes),
+                exit_code=7 if total_failures else 0,
+            ),
+            report_opts,
+        )
+    except OSError as exc:
+        _print_error_notice(f"Failed to write HTML report: {exc}")
+        return None
 
 
 def run_restore_group(
@@ -156,6 +315,7 @@ def run_restore_group(
     output_fn: Callable[[str], None] = click.echo,
 ) -> RestoreGroupReport:
     """Restore messages from a GYB SQLite backup or mbox/eml folder into a Workspace Group."""
+    started_at = dt.datetime.now(dt.UTC).astimezone()
     group_email = require_email(opts, command_name="restore-group")
     actor_email = (
         opts.use_admin.strip()
@@ -167,6 +327,7 @@ def run_restore_group(
     )
     if not folder.exists():
         raise ConfigError(f"Local folder does not exist: {folder}")
+    report_opts = group_opts.report if group_opts.report is not None else resolve_report_options()
 
     client = (
         groups_client
@@ -194,9 +355,11 @@ def run_restore_group(
     total_examined = 0
     skipped_already_restored = 0
     restored = 0
+    bytes_restored = 0
     skipped_missing_files = 0
     skipped_oversized = 0
     skipped_errors = 0
+    failures: list[MessageFailure] = []
     migrated = False
     snapshot_path: Path | None = None
 
@@ -230,10 +393,21 @@ def run_restore_group(
                 eml_path = folder / msg.rel_path
                 if not eml_path.is_file():
                     skipped_missing_files += 1
-                    _print_warning(
-                        f"file {eml_path} does not exist for message {msg.id}; skipping.",
-                        quiet=opts.quiet,
+                    err_msg = f"file {eml_path} does not exist for message {msg.id}; skipping."
+                    failures.append(
+                        MessageFailure(
+                            category="missing_file",
+                            location=str(eml_path),
+                            error_response=err_msg,
+                            likely_cause=diagnose_failure(
+                                category="missing_file",
+                                error_message=err_msg,
+                            ),
+                            message_id=msg.rfc822_msgid,
+                            size_bytes=msg.size_bytes,
+                        )
                     )
+                    _print_error_notice(err_msg)
                     continue
 
                 raw_bytes = repo.read_raw_message(msg)
@@ -244,25 +418,60 @@ def run_restore_group(
                         cleanup_date=effective_cleanup_date,
                     )
 
-                outcome = _upload_single_group_message(
+                outcome, failure = _upload_single_group_message(
                     client,
                     resume_store,
                     group_email=group_email,
                     item_key=item_key,
+                    location=str(eml_path),
                     raw_bytes=raw_bytes,
                     max_bytes=max_bytes,
-                    quiet=opts.quiet,
                 )
                 if outcome == "restored":
                     restored += 1
+                    bytes_restored += len(raw_bytes)
                 elif outcome == "oversized":
                     skipped_oversized += 1
                 else:
                     skipped_errors += 1
+                if failure is not None:
+                    failures.append(failure)
 
                 prog.update(f"restored {restored} of {total_db} messages to {group_email}")
 
-            prog.finish(f"Restored {restored} message(s) to group {group_email}.")
+            prog.finish(
+                _format_group_restore_summary(
+                    group_email,
+                    restored=restored,
+                    skipped_already_restored=skipped_already_restored,
+                    skipped_missing_files=skipped_missing_files,
+                    skipped_oversized=skipped_oversized,
+                    skipped_errors=skipped_errors,
+                )
+            )
+
+        report_path = _write_group_html_report(
+            group_email=group_email,
+            actor_email=actor_email,
+            folder=folder,
+            source_format="sqlite",
+            group_opts=group_opts,
+            report_opts=report_opts,
+            started_at=started_at,
+            total_examined=total_examined,
+            restored=restored,
+            skipped_already_restored=skipped_already_restored,
+            skipped_missing_files=skipped_missing_files,
+            skipped_oversized=skipped_oversized,
+            skipped_errors=skipped_errors,
+            bytes_restored=bytes_restored,
+            max_bytes=max_bytes,
+            failures=failures,
+            migrated=migrated,
+            snapshot_path=snapshot_path,
+        )
+        if report_path is not None:
+            emit(f"HTML report written to: {report_path}")
 
         return RestoreGroupReport(
             group_email=group_email,
@@ -277,6 +486,9 @@ def run_restore_group(
             skipped_errors=skipped_errors,
             migrated_from_v1=migrated,
             backup_snapshot_path=snapshot_path,
+            bytes_restored=bytes_restored,
+            failures=tuple(failures),
+            report_path=report_path,
         )
 
     # Mbox / EML source
@@ -319,27 +531,65 @@ def run_restore_group(
                             cleanup_date=effective_cleanup_date,
                         )
 
-                    outcome = _upload_single_group_message(
+                    loc = (
+                        str(mbox_file)
+                        if mbox_file.suffix.lower() == ".eml"
+                        else f"{mbox_file} (message #{idx})"
+                    )
+                    outcome, failure = _upload_single_group_message(
                         client,
                         resume_store,
                         group_email=group_email,
                         item_key=rel_key,
+                        location=loc,
                         raw_bytes=raw_bytes,
                         max_bytes=max_bytes,
-                        quiet=opts.quiet,
                     )
                     if outcome == "restored":
                         restored += 1
+                        bytes_restored += len(raw_bytes)
                     elif outcome == "oversized":
                         skipped_oversized += 1
                     else:
                         skipped_errors += 1
+                    if failure is not None:
+                        failures.append(failure)
 
                     pct = int(reader.progress_fraction * 100)
                     prog.update(f"restored {restored} message(s) from {mbox_file.name} ({pct}%)")
                     idx += 1
 
-        prog.finish(f"Restored {restored} message(s) to group {group_email}.")
+        prog.finish(
+            _format_group_restore_summary(
+                group_email,
+                restored=restored,
+                skipped_already_restored=skipped_already_restored,
+                skipped_missing_files=0,
+                skipped_oversized=skipped_oversized,
+                skipped_errors=skipped_errors,
+            )
+        )
+
+    report_path = _write_group_html_report(
+        group_email=group_email,
+        actor_email=actor_email,
+        folder=folder,
+        source_format="mbox",
+        group_opts=group_opts,
+        report_opts=report_opts,
+        started_at=started_at,
+        total_examined=total_examined,
+        restored=restored,
+        skipped_already_restored=skipped_already_restored,
+        skipped_missing_files=0,
+        skipped_oversized=skipped_oversized,
+        skipped_errors=skipped_errors,
+        bytes_restored=bytes_restored,
+        max_bytes=max_bytes,
+        failures=failures,
+    )
+    if report_path is not None:
+        emit(f"HTML report written to: {report_path}")
 
     return RestoreGroupReport(
         group_email=group_email,
@@ -352,6 +602,9 @@ def run_restore_group(
         skipped_missing_files=0,
         skipped_oversized=skipped_oversized,
         skipped_errors=skipped_errors,
+        bytes_restored=bytes_restored,
+        failures=tuple(failures),
+        report_path=report_path,
     )
 
 
