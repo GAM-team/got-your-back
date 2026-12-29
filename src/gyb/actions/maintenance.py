@@ -69,7 +69,7 @@ def _resolve_storage_folder(
     command_name: str,
 ) -> Path:
     if folder is not None:
-        return folder
+        return folder.expanduser()
     if opts.email is not None and opts.email.strip():
         return default_backup_folder(opts.email.strip())
     raise ConfigError(

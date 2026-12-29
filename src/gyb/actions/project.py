@@ -69,6 +69,7 @@ class ProjectCreateOptions:
 
     force: bool = False
     headless: bool = False
+    project_id: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -410,24 +411,56 @@ def _prompt_nonempty(prompt: str, input_fn: Callable[[str], str]) -> str:
     return value
 
 
+def _ensure_config_dir_writable(config_dir: Path) -> None:
+    """Validate that ``config_dir`` can be created and written to before touching GCP."""
+    try:
+        config_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".gyb-write-check-", dir=config_dir)
+        os.close(fd)
+        Path(tmp_name).unlink(missing_ok=True)
+    except OSError as exc:
+        raise ConfigError(f"Config directory '{config_dir}' is not writable: {exc}") from exc
+
+
+def _is_consumer_gmail_address(email_addr: str) -> bool:
+    return email_addr.strip().lower().endswith(("@gmail.com", "@googlemail.com"))
+
+
 def _prompt_and_write_client_secrets(
     config_dir: Path,
     project_id: str,
     *,
+    admin_email: str = "",
+    needs_external_audience_setup: bool = False,
     http: GybHttp,
     token_uri: str | None,
     input_fn: Callable[[str], str],
     output_fn: Callable[[str], None],
     max_attempts: int = 5,
 ) -> Path:
+    audience_url = f"https://console.cloud.google.com/auth/audience?project={project_id}"
     console_url = (
         f"https://console.cloud.google.com/apis/credentials/oauthclient?project={project_id}"
     )
+    if needs_external_audience_setup:
+        email_hint = admin_email or "your Gmail address"
+        output_fn(
+            "\nIMPORTANT (Personal @gmail.com / External OAuth Consent Screen):\n"
+            f"  Open: {audience_url}\n"
+            "  1. Under Google Auth Platform -> Audience, configure User Type as 'External'\n"
+            "     (if not already configured).\n"
+            f"  2. Under 'Test users', click '+ Add users' and add {email_hint}.\n"
+            "     (Skipping this causes 'Error 403: access_denied — GYB has not completed\n"
+            "     the Google verification process'.)\n"
+            "  Note: While an External app is in Testing mode, Google expires refresh tokens\n"
+            "  after 7 days unless you publish the app or re-run 'gyb auth login'.\n"
+        )
     for _attempt in range(max_attempts):
         output_fn(
             "\nCreate your Desktop OAuth client credentials in Google Cloud Console:\n\n"
             f"  {console_url}\n\n"
-            "  1. Choose 'Desktop app' as the Application type.\n"
+            "  1. Choose 'Desktop app' as the Application type (do NOT choose 'Web application',\n"
+            "     which causes 'Error 400: redirect_uri_mismatch').\n"
             "  2. Enter a name (e.g. 'GYB') and click 'Create'.\n"
             "  3. Copy the Client ID and Client Secret below.\n"
         )
@@ -467,7 +500,7 @@ def run_project_create(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = click.echo,
 ) -> ProjectCreateReport:
-    """Create a GYB GCP project with keyless service account & Desktop OAuth credentials."""
+    """Create or configure a GYB GCP project with keyless service account & Desktop OAuth."""
     effective_opts = create_opts if create_opts is not None else ProjectCreateOptions()
     secrets_path = opts.config_dir / CLIENT_SECRETS_FILENAME
     if secrets_path.is_file() and not effective_opts.force:
@@ -476,6 +509,22 @@ def run_project_create(
             "before creating another project.",
             exit_code=5,
         )
+
+    explicit_existing_project = (
+        effective_opts.project_id.strip()
+        if effective_opts.project_id and effective_opts.project_id.strip()
+        else None
+    )
+    if explicit_existing_project is not None and not PROJECT_ID_PATTERN.match(
+        explicit_existing_project
+    ):
+        raise ConfigError(
+            f"Invalid --project-id {explicit_existing_project!r}. "
+            "GCP project IDs must be 6-30 lowercase letters, digits, or hyphens."
+        )
+
+    # Validate config_dir writability upfront before creating any GCP resources (#506).
+    _ensure_config_dir_writable(opts.config_dir)
 
     interactive = _stdin_is_tty() if is_tty is None else is_tty
     admin_email = _resolve_admin_email(
@@ -493,24 +542,47 @@ def run_project_create(
             admin_email,
             opts,
             http=http_obj,
-            headless=effective_opts.headless,
+            headless=effective_opts.headless or opts.headless,
             browser_opener=browser_opener,
             input_fn=input_fn,
             output_fn=output_fn,
         )
     )
 
-    target_project_id = project_id if project_id is not None else generate_project_id()
+    if explicit_existing_project is not None:
+        target_project_id = explicit_existing_project
+        output_fn(f"Configuring existing GCP project '{target_project_id}'...")
+    else:
+        # Warn if active GYB projects already exist to prevent duplicate project sprawl.
+        try:
+            existing_gyb = [
+                str(p["projectId"])
+                for p in client.list_projects("id:gyb-project-*")
+                if isinstance(p.get("projectId"), str)
+                and p["projectId"]
+                and p.get("lifecycleState") != "DELETE_REQUESTED"
+            ]
+        except ApiError:
+            existing_gyb = []
+        if existing_gyb:
+            joined = ", ".join(existing_gyb)
+            output_fn(
+                f"Note: Found {len(existing_gyb)} existing GYB GCP project(s): {joined}\n"
+                "  (Tip: pass --project-id <id> to reuse one, or run "
+                "'gyb project delete --filter gyb' to remove unused projects.)"
+            )
 
-    # 1. Create GCP project (with org IAM self-grant & ToS recovery)
-    _create_project_with_recovery(
-        client,
-        target_project_id,
-        admin_email,
-        sleeper=sleeper,
-        input_fn=input_fn,
-        output_fn=output_fn,
-    )
+        target_project_id = project_id if project_id is not None else generate_project_id()
+
+        # 1. Create GCP project (with org IAM self-grant & ToS recovery)
+        _create_project_with_recovery(
+            client,
+            target_project_id,
+            admin_email,
+            sleeper=sleeper,
+            input_fn=input_fn,
+            output_fn=output_fn,
+        )
 
     # 2. Enable bundled required APIs (including iam.googleapis.com & iamcredentials.googleapis.com)
     enabled_apis: list[str] = []
@@ -528,13 +600,23 @@ def run_project_create(
                     continue
                 raise
 
-    # 3. Create keyless Service Account (NO keys.create call!)
+    # 3. Create (or reuse on existing project) keyless Service Account (NO keys.create call!)
     output_fn(f"Creating keyless Service Account '{SERVICE_ACCOUNT_ID}'...")
-    sa_info = client.create_service_account(
-        target_project_id,
-        account_id=SERVICE_ACCOUNT_ID,
-        display_name="GYB Project Service Account",
-    )
+    try:
+        sa_info = client.create_service_account(
+            target_project_id,
+            account_id=SERVICE_ACCOUNT_ID,
+            display_name="GYB Project Service Account",
+        )
+    except ApiError as exc:
+        is_exists = exc.status_code == 409 or (
+            exc.reason is not None and exc.reason.lower() in {"alreadyexists", "already_exists"}
+        )
+        if not is_exists:
+            raise
+        sa_email = f"{SERVICE_ACCOUNT_ID}@{target_project_id}.iam.gserviceaccount.com"
+        output_fn(f"Service Account '{sa_email}' already exists; reusing it...")
+        sa_info = client.get_service_account(target_project_id, sa_email)
 
     # 4. Grant admin user roles/iam.serviceAccountTokenCreator on the new SA
     output_fn(
@@ -554,6 +636,7 @@ def run_project_create(
 
     # 6. Attempt internal IAP OAuth consent brand creation (softly ignore 400 / alreadyExists)
     output_fn("Configuring OAuth consent screen...")
+    iap_brand_failed_400 = False
     try:
         client.create_oauth_brand(
             target_project_id,
@@ -564,6 +647,10 @@ def run_project_create(
         if exc.status_code in {400, 409} or (
             exc.reason is not None and exc.reason.lower() in {"badrequest", "alreadyexists"}
         ):
+            if exc.status_code == 400 or (
+                exc.reason is not None and exc.reason.lower() == "badrequest"
+            ):
+                iap_brand_failed_400 = True
             if opts.debug:
                 output_fn(
                     f"Skipping consent brand creation (already exists or not applicable): {exc}"
@@ -575,6 +662,9 @@ def run_project_create(
     written_secrets_path = _prompt_and_write_client_secrets(
         opts.config_dir,
         target_project_id,
+        admin_email=admin_email,
+        needs_external_audience_setup=_is_consumer_gmail_address(admin_email)
+        or iap_brand_failed_400,
         http=http_obj,
         token_uri=token_validation_uri,
         input_fn=input_fn,

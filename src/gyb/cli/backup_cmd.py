@@ -8,7 +8,7 @@ import click
 
 from gyb.actions.backup import DEFAULT_BACKUP_MAX_STREAMS, BackupOptions, run_backup
 from gyb.api.concurrency import MAX_CONCURRENT_STREAMS
-from gyb.cli.common import common_options, get_global_options, report_options
+from gyb.cli.common import ExpandedPath, common_options, get_global_options, report_options
 from gyb.exceptions import PartialFailureError
 from gyb.reporting import resolve_report_options
 
@@ -19,7 +19,7 @@ from gyb.reporting import resolve_report_options
     "--folder",
     "--local-folder",
     "folder",
-    type=click.Path(file_okay=False, path_type=Path),
+    type=ExpandedPath(file_okay=False),
     default=None,
     help="Local backup directory (default: GYB-GMail-Backup-<email>).",
 )

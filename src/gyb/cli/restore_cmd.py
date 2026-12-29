@@ -9,7 +9,7 @@ from typing import Any, TypeVar, cast
 import click
 
 from gyb.api.concurrency import MAX_CONCURRENT_STREAMS
-from gyb.cli.common import common_options, get_global_options, report_options
+from gyb.cli.common import ExpandedPath, common_options, get_global_options, report_options
 from gyb.config.constants import ImportMode, UploadCompression
 from gyb.exceptions import ConfigError, PartialFailureError
 from gyb.reporting import resolve_report_options
@@ -27,7 +27,7 @@ _SHARED_RESTORE_DECORATORS: tuple[_OptionDecorator, ...] = (
         "--folder",
         "--local-folder",
         "folder",
-        type=click.Path(path_type=Path),
+        type=ExpandedPath(),
         default=None,
         help=(
             "Source folder containing GYB backup or .mbox/.eml files "
@@ -359,7 +359,7 @@ def restore_mbox_command(
     "--folder",
     "--local-folder",
     "folder",
-    type=click.Path(path_type=Path),
+    type=ExpandedPath(),
     default=None,
     help="Source folder containing GYB backup or .mbox/.eml files.",
 )

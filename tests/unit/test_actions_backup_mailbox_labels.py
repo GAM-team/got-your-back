@@ -767,3 +767,51 @@ class TestLabelsActionsAndCliWiringUnit:
         assert res_est.exit_code == 7, res_est.output
         assert "ERROR: Failed to estimate message 2222222222222222" in res_est.output
         assert "Failed: 1" in res_est.output
+
+    def test_use_admin_rejected_on_backup_and_tilde_expanded_on_folder(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # --use-admin on backup gives clear Groups-cannot-be-backed-up guidance (#573)
+        res_admin = cli_runner.invoke(
+            cli,
+            [
+                "backup",
+                "-e",
+                "team@example.com",
+                "--use-admin",
+                "admin@example.com",
+                "-f",
+                str(tmp_path / "bkp"),
+                "--no-update-check",
+            ],
+        )
+        assert res_admin.exit_code == 3, res_admin.output
+        assert "restore-group" in res_admin.output
+        assert "back up Google Groups" in res_admin.output
+
+        # Leading '~' in -f is expanded to user home dir (#574)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        fake = FakeGmailClient()
+
+        def _fake_builder(*_a: Any, **_kw: Any) -> FakeGmailClient:
+            return fake
+
+        monkeypatch.setattr("gyb.actions.backup.build_gmail_client", _fake_builder)
+        res_tilde = cli_runner.invoke(
+            cli,
+            [
+                "backup",
+                "-e",
+                "alice@example.com",
+                "-f",
+                "~/tilde-bkp",
+                "--no-update-check",
+            ],
+        )
+        assert res_tilde.exit_code == 0, res_tilde.output
+        assert (tmp_path / "tilde-bkp" / "msg-db.sqlite").is_file()

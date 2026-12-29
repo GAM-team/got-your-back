@@ -72,10 +72,14 @@ def test_load_client_secrets_installed_web_public_and_errors(isolated_env: Path)
     assert cs.client_secret == "sec"
     assert cs.auth_uri == GOOGLE_AUTH_URI
 
-    # Web public PKCE client without client_secret
-    _write_client_secrets(isolated_env, section="web", client_secret=None)
+    # Installed public PKCE client without client_secret works; 'web' client rejected
+    _write_client_secrets(isolated_env, section="installed", client_secret=None)
     pub = load_client_secrets(isolated_env)
     assert pub.client_secret is None
+
+    _write_client_secrets(isolated_env, section="web", client_secret="sec")
+    with pytest.raises(ConfigError, match="redirect_uri_mismatch"):
+        load_client_secrets(isolated_env)
 
     # Invalid JSON -> ConfigError
     (isolated_env / CLIENT_SECRETS_FILENAME).write_text("not-json", encoding="utf-8")
@@ -404,3 +408,167 @@ def test_revoke_oauth_token_posts_and_deletes_without_sleep(
 
     # Revoking when no token exists returns False
     assert revoke_oauth_token("alice@example.com", isolated_env, http=FakeHttp()) is False  # type: ignore[arg-type]
+
+
+def test_get_oauth_credentials_merges_existing_scopes_with_include_granted_scopes(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_client_secrets(isolated_env)
+    creds_cls: Any = Credentials
+    existing: Credentials = creds_cls(
+        token="valid-ro",
+        refresh_token="ref-ro",
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id="12345.apps.googleusercontent.com",
+        client_secret="secret-xyz",
+        scopes=[SCOPE_EMAIL, SCOPE_GMAIL_READONLY],
+        expiry=datetime(2099, 1, 1, 0, 0, 0),
+    )
+    save_token(isolated_env, "alice@example.com", existing)
+
+    class FakeHttp:
+        def request(self, uri: str, **kwargs: Any) -> tuple[dict[str, str], bytes]:
+            return (
+                {"status": "200"},
+                json.dumps(
+                    {
+                        "access_token": "merged-tok",
+                        "refresh_token": "merged-ref",
+                        "id_token": "fake-jwt",
+                        "expires_in": 3600,
+                        "scope": f"{SCOPE_EMAIL} {SCOPE_GMAIL_READONLY} {SCOPE_GMAIL_MODIFY}",
+                    }
+                ).encode(),
+            )
+
+    def _verify_alice(*_a: Any, **_kw: Any) -> dict[str, str]:
+        return {"iss": "https://accounts.google.com", "email": "alice@example.com"}
+
+    monkeypatch.setattr(google.oauth2.id_token, "verify_oauth2_token", _verify_alice)
+
+    printed: list[str] = []
+    creds: Any = get_oauth_credentials(
+        "alice@example.com",
+        [SCOPE_GMAIL_MODIFY],
+        config_dir=isolated_env,
+        http=FakeHttp(),  # type: ignore[arg-type]
+        headless=True,
+        interactive=True,
+        input_fn=lambda _p: "pasted-code",
+        output_fn=printed.append,
+    )
+    assert creds.token == "merged-tok"
+    full_out = "\n".join(printed)
+    assert "preserving existing granted scopes" in full_out
+    assert "include_granted_scopes=true" in full_out
+    assert urllib.parse.quote(SCOPE_GMAIL_READONLY, safe="") in full_out
+    assert urllib.parse.quote(SCOPE_GMAIL_MODIFY, safe="") in full_out
+
+
+def test_loopback_ignores_favicon_and_browser_false_falls_back_to_paste(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_client_secrets(isolated_env)
+    monkeypatch.delenv("SSH_TTY", raising=False)
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.delenv("SSH_CLIENT", raising=False)
+
+    class FakeHttp:
+        def request(self, uri: str, **kwargs: Any) -> tuple[dict[str, str], bytes]:
+            return (
+                {"status": "200"},
+                json.dumps(
+                    {
+                        "access_token": "ok-tok",
+                        "refresh_token": "ok-ref",
+                        "id_token": "jwt",
+                        "expires_in": 3600,
+                    }
+                ).encode(),
+            )
+
+    def _verify(*_a: Any, **_kw: Any) -> dict[str, str]:
+        return {"iss": "https://accounts.google.com", "email": "bob@example.com"}
+
+    monkeypatch.setattr(google.oauth2.id_token, "verify_oauth2_token", _verify)
+
+    # 1. Browser sends /favicon.ico and empty GET / before the real callback -> both ignored!
+    probe_statuses: list[int] = []
+
+    def simulate_browser_with_favicon(auth_url: str) -> bool:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(auth_url).query)
+        redirect_uri = qs["redirect_uri"][0]
+        state = qs["state"][0]
+
+        def _hit() -> None:
+            with urllib.request.urlopen(f"{redirect_uri}favicon.ico", timeout=5) as r1:
+                probe_statuses.append(r1.status)
+            with urllib.request.urlopen(redirect_uri, timeout=5) as r2:
+                probe_statuses.append(r2.status)
+            cb_url = f"{redirect_uri}?code=real-code&state={state}"
+            with urllib.request.urlopen(cb_url, timeout=5) as r3:
+                probe_statuses.append(r3.status)
+
+        threading.Thread(target=_hit, daemon=True).start()
+        return True
+
+    run_pkce_oauth_flow(
+        "bob@example.com",
+        [SCOPE_GMAIL_READONLY],
+        config_dir=isolated_env,
+        http=FakeHttp(),  # type: ignore[arg-type]
+        browser_opener=simulate_browser_with_favicon,
+        output_fn=lambda _s: None,
+    )
+    assert probe_statuses == [204, 204, 200]
+
+    # 2. browser_opener returning False falls back cleanly to paste prompt (#575)
+    fallback_out: list[str] = []
+    creds: Any = run_pkce_oauth_flow(
+        "bob@example.com",
+        [SCOPE_GMAIL_READONLY],
+        config_dir=isolated_env,
+        http=FakeHttp(),  # type: ignore[arg-type]
+        browser_opener=lambda _u: False,
+        input_fn=lambda _p: "fallback-code",
+        output_fn=fallback_out.append,
+    )
+    assert creds.token == "ok-tok"
+    assert any("Could not launch a web browser automatically" in line for line in fallback_out)
+
+
+def test_ssh_connection_headless_clock_skew_hint_and_global_headless_cli(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from click.testing import CliRunner
+
+    from gyb.auth.oauth import verify_authorized_email
+    from gyb.cli.main import cli
+
+    # 1. SSH_CONNECTION triggers headless on Linux without GUI
+    monkeypatch.delenv("SSH_TTY", raising=False)
+    monkeypatch.delenv("SSH_CLIENT", raising=False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.1 55555 10.0.0.2 22")
+    assert is_headless_environment(isolated_env) is True
+
+    # 2. Clock skew error in ID token verification gives NTP guidance
+    def _skew_err(*_a: Any, **_kw: Any) -> dict[str, str]:
+        raise ValueError("Token used too early, 1700000000 < 1700000100")
+
+    monkeypatch.setattr(google.oauth2.id_token, "verify_oauth2_token", _skew_err)
+    creds_cls: Any = Credentials
+    creds: Credentials = creds_cls(token="t", id_token="jwt")
+    with pytest.raises(AuthError, match="system clock"):
+        verify_authorized_email(creds, "u@example.com", http=MagicMock())
+
+    # 3. Global --headless flag works on non-auth subcommands like 'backup' (#575)
+    runner = CliRunner()
+    help_res = runner.invoke(cli, ["backup", "--help"])
+    assert help_res.exit_code == 0
+    assert "--headless" in help_res.output

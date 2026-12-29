@@ -98,8 +98,18 @@ class TestConstants:
         assert LabelType.USER.value == "user"
 
     def test_label_sets(self) -> None:
-        assert len(RESERVED_LABELS) == 20
-        assert {"inbox", "chat", "chats", "allmail", "muted"} <= RESERVED_LABELS
+        assert len(RESERVED_LABELS) >= 28
+        assert {
+            "inbox",
+            "chat",
+            "chats",
+            "allmail",
+            "muted",
+            "archiviert",
+            "archivados",
+            "snoozed",
+            "scheduled",
+        } <= RESERVED_LABELS
         assert len(SYSTEM_LABELS) == 13
         assert {"INBOX", "SPAM", "TRASH", "CATEGORY_PERSONAL", "CATEGORY_FORUMS"} <= SYSTEM_LABELS
 

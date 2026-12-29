@@ -6,7 +6,7 @@ from pathlib import Path
 
 import click
 
-from gyb.cli.common import common_options, get_global_options
+from gyb.cli.common import ExpandedPath, common_options, get_global_options
 from gyb.exceptions import PartialFailureError
 
 
@@ -19,7 +19,7 @@ from gyb.exceptions import PartialFailureError
     "--folder",
     "--local-folder",
     "folder",
-    type=click.Path(file_okay=False, path_type=Path),
+    type=ExpandedPath(file_okay=False),
     default=None,
     help="Local GYB backup directory (default: GYB-GMail-Backup-<email> if --email is set).",
 )
@@ -72,7 +72,7 @@ def reindex_command(
     "--folder",
     "--local-folder",
     "folder",
-    type=click.Path(file_okay=False, path_type=Path),
+    type=ExpandedPath(file_okay=False),
     default=None,
     help="Local GYB backup directory (default: GYB-GMail-Backup-<email> if --email is set).",
 )

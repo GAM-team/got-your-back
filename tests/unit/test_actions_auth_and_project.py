@@ -714,6 +714,138 @@ class TestProjectCreateAndDelete:
         assert res_all_fail.exit_code == 1, res_all_fail.output
         assert "Failed to delete GCP project(s)" in res_all_fail.output
 
+    def test_project_create_reuse_project_id_existing_sa_and_consumer_gmail_instructions(
+        self,
+        isolated_env: Path,
+    ) -> None:
+        client = MagicMock(spec=CloudSetupClient)
+        client.create_service_account.side_effect = ApiError(
+            "Service account gyb-sa already exists",
+            status_code=409,
+            reason="alreadyExists",
+        )
+        client.get_service_account.return_value = ServiceAccountInfo(
+            name="projects/my-existing-proj/serviceAccounts/gyb-sa@my-existing-proj.iam.gserviceaccount.com",
+            email="gyb-sa@my-existing-proj.iam.gserviceaccount.com",
+            unique_id="12345678901234567890",
+            project_id="my-existing-proj",
+        )
+        client.create_oauth_brand.side_effect = ApiError(
+            "consumer project",
+            status_code=400,
+            reason="failedPrecondition",
+        )
+
+        fake_http = MagicMock()
+        fake_http.request.return_value = (
+            MagicMock(status=400),
+            json.dumps({"error": "invalid_grant"}).encode(),
+        )
+        inputs = iter(["cid.apps.googleusercontent.com", "csec"])
+        lines: list[str] = []
+        opts = GlobalOptions(email="person@gmail.com", config_dir=isolated_env)
+
+        report = run_project_create(
+            opts,
+            ProjectCreateOptions(project_id="my-existing-proj"),
+            cloud_client=client,
+            http=fake_http,
+            is_tty=True,
+            sleeper=lambda _s: None,
+            input_fn=lambda _p: next(inputs),
+            output_fn=lines.append,
+        )
+        assert report.project_id == "my-existing-proj"
+        client.create_project.assert_not_called()
+        client.get_service_account.assert_called_once_with(
+            "my-existing-proj",
+            "gyb-sa@my-existing-proj.iam.gserviceaccount.com",
+        )
+        joined = "\n".join(lines)
+        assert "Configuring existing GCP project 'my-existing-proj'" in joined
+        assert "Google Auth Platform" in joined
+        assert "External" in joined
+        assert "Test users" in joined
+        assert "Desktop app" in joined
+
+    def test_project_create_warns_existing_gyb_projects_and_checks_config_dir_writable(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        # 1. Config dir pointing to an existing regular file fails upfront before any GCP call
+        not_a_dir = tmp_path / "regular-file"
+        not_a_dir.write_text("x", encoding="utf-8")
+        client = MagicMock(spec=CloudSetupClient)
+        with pytest.raises(ConfigError, match="not writable"):
+            run_project_create(
+                GlobalOptions(email="admin@example.com", config_dir=not_a_dir),
+                cloud_client=client,
+            )
+        client.create_project.assert_not_called()
+
+        # 2. Existing active gyb-project-* emits reuse warning (#572)
+        client.list_projects.return_value = [
+            {"projectId": "gyb-project-old-111-222", "lifecycleState": "ACTIVE"}
+        ]
+        client.create_project.return_value = {"name": "operations/pc.gyb-project-new-111-222"}
+        client.get_operation.return_value = {"done": True}
+        client.create_service_account.return_value = ServiceAccountInfo(
+            name="projects/gyb-project-new-111-222/serviceAccounts/gyb-sa@gyb-project-new-111-222.iam.gserviceaccount.com",
+            email="gyb-sa@gyb-project-new-111-222.iam.gserviceaccount.com",
+            unique_id="111",
+            project_id="gyb-project-new-111-222",
+        )
+        fake_http = MagicMock()
+        fake_http.request.return_value = (
+            MagicMock(status=400),
+            json.dumps({"error": "invalid_grant"}).encode(),
+        )
+        inputs = iter(["cid.apps.googleusercontent.com", "csec"])
+        lines: list[str] = []
+        run_project_create(
+            GlobalOptions(email="admin@example.com", config_dir=isolated_env),
+            cloud_client=client,
+            http=fake_http,
+            project_id="gyb-project-new-111-222",
+            is_tty=True,
+            sleeper=lambda _s: None,
+            input_fn=lambda _p: next(inputs),
+            output_fn=lines.append,
+        )
+        joined = "\n".join(lines)
+        assert "Found 1 existing GYB GCP project(s): gyb-project-old-111-222" in joined
+        assert "--project-id" in joined
+
+    def test_auth_status_displays_active_project_id_and_mismatch_warning(
+        self,
+        isolated_env: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        save_project_config(isolated_env, ProjectConfig(project_id="proj-from-toml"))
+        write_client_secrets_file(
+            isolated_env,
+            project_id="proj-from-secrets",
+            client_id="cid",
+            client_secret="csec",
+        )
+
+        def _no_adc(*_a: Any, **_kw: Any) -> Any:
+            err_cls: Any = google.auth.exceptions.DefaultCredentialsError
+            raise err_cls("none")
+
+        monkeypatch.setattr("gyb.actions.check_sa.load_adc_source_credentials", _no_adc)
+        lines: list[str] = []
+        run_auth_status(
+            GlobalOptions(config_dir=isolated_env),
+            cwd=isolated_env,
+            exe_dir=isolated_env,
+            output_fn=lines.append,
+        )
+        text = "\n".join(lines)
+        assert "Active GCP Project ID: proj-from-toml" in text
+        assert "differs from client_secrets.json project (proj-from-secrets)" in text
+
 
 class TestVersionTlsDiagnostics:
     """Unit tests for full --version output, BoringSSL/OpenSSL lines, and TLS probe."""

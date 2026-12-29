@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import click
 
-from gyb.actions import build_gmail_client, default_backup_folder, require_email
+from gyb.actions import build_gmail_client, default_backup_folder, reject_use_admin, require_email
 from gyb.api.concurrency import DEFAULT_MAX_INFLIGHT_BYTES, MAX_CONCURRENT_STREAMS, StreamItem
 from gyb.api.gmail import GmailClient
 from gyb.cli.output import ProgressReporter, format_bytes, print_error
@@ -145,8 +145,13 @@ def run_backup(
 ) -> BackupReport:
     """Execute an incremental Gmail backup and optional label refresh."""
     started_at = dt.datetime.now(dt.UTC).astimezone()
+    reject_use_admin(opts, command_name="backup")
     email = require_email(opts, command_name="backup")
-    folder = backup_opts.folder if backup_opts.folder is not None else default_backup_folder(email)
+    folder = (
+        backup_opts.folder.expanduser()
+        if backup_opts.folder is not None
+        else default_backup_folder(email)
+    )
     report_opts = backup_opts.report if backup_opts.report is not None else resolve_report_options()
     failures: list[MessageFailure] = []
     bytes_backed_up = 0

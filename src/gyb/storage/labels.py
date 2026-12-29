@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Sequence
 from collections.abc import Set as AbstractSet
@@ -14,6 +15,11 @@ from gyb.config.constants import RESERVED_LABELS, SYSTEM_LABELS
 from gyb.exceptions import StorageError
 from gyb.storage.labellang import LOCALIZED_SYSTEM_LABELS
 from gyb.storage.mbox import decode_rfc2047
+
+GMAIL_MAX_LABEL_NAME_LEN = 225
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_WHITESPACE_RUN_RE = re.compile(r"[ \t]+")
+_IGNORED_PSEUDO_LABELS: frozenset[str] = frozenset({"^OPENED", "OPENED"})
 
 
 @dataclass(slots=True, frozen=True)
@@ -167,11 +173,37 @@ def split_label_string(labels_str: str) -> list[str]:
     return tokens
 
 
+def sanitize_user_label_name(label: str, *, max_length: int = GMAIL_MAX_LABEL_NAME_LEN) -> str:
+    """Sanitize a user label name uniformly across Takeout, Vault, and SQLite sources.
+
+    - Strips ASCII control characters (replacing CR/LF/TAB with spaces)
+    - Trims whitespace around each ``/``-delimited path segment and drops empty segments
+      (eliminating leading/trailing slashes and consecutive ``//``)
+    - Enforces Gmail's 225-character label name limit without leaving a trailing ``/``
+    """
+    if not label:
+        return ""
+    cleaned = label.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    cleaned = _CONTROL_CHAR_RE.sub("", cleaned)
+    cleaned = _WHITESPACE_RUN_RE.sub(" ", cleaned).strip()
+    if not cleaned:
+        return ""
+
+    segments = [seg.strip() for seg in cleaned.split("/") if seg.strip()]
+    if not segments:
+        return ""
+    normalized = "/".join(segments)
+
+    if len(normalized) > max_length:
+        normalized = normalized[:max_length].rstrip("/").strip()
+    return normalized
+
+
 def compute_parent_labels(label: str) -> list[str]:
     """Return top-down parent labels for a nested Gmail label (``a/b/c`` -> ``['a', 'a/b']``)."""
     if "/" not in label:
         return []
-    parts = label.split("/")
+    parts = [part for part in label.split("/") if part]
     return ["/".join(parts[:idx]) for idx in range(1, len(parts))]
 
 
@@ -215,7 +247,7 @@ def normalize_restore_labels(
     """
     effective_system = SYSTEM_LABELS | {lbl.upper() for lbl in extra_system_labels}
     effective_reserved = RESERVED_LABELS | {lbl.lower() for lbl in extra_reserved_labels}
-    clean_prefix = label_prefix.strip().rstrip("/") if label_prefix else ""
+    clean_prefix = sanitize_user_label_name(label_prefix) if label_prefix else ""
 
     is_deleted = default_deleted
     candidates: list[str] = []
@@ -228,14 +260,17 @@ def normalize_restore_labels(
             token = item.strip()
             if not token:
                 continue
-            if token == "^OPENED":
+            token_upper = token.upper()
+            if token_upper in _IGNORED_PSEUDO_LABELS:
                 continue
-            if token == "^DELETED":
+            if token_upper == "^DELETED":
                 is_deleted = True
                 continue
             if token.startswith("^"):
                 token = token[1:].strip()
                 if not token:
+                    continue
+                if token.upper() in _IGNORED_PSEUDO_LABELS:
                     continue
 
             token = LOCALIZED_SYSTEM_LABELS.get(token.upper(), token)
@@ -246,14 +281,24 @@ def normalize_restore_labels(
                 token = "DRAFT"
             elif upper in effective_system:
                 token = upper
+            else:
+                token = sanitize_user_label_name(token)
+                if not token:
+                    continue
 
             if clean_prefix:
-                token = f"{clean_prefix}/{token}" if token.upper() != "UNREAD" else "UNREAD"
+                token = (
+                    sanitize_user_label_name(f"{clean_prefix}/{token}")
+                    if token.upper() != "UNREAD"
+                    else "UNREAD"
+                )
+                if not token:
+                    continue
 
             candidates.append(token)
 
     for extra_label in label_restored:
-        cleaned_extra = extra_label.strip()
+        cleaned_extra = sanitize_user_label_name(extra_label)
         if cleaned_extra:
             candidates.append(cleaned_extra)
 
@@ -271,10 +316,14 @@ def normalize_restore_labels(
                 final_labels.append(upper_mapped)
             continue
 
-        resolved = mapped
+        resolved = sanitize_user_label_name(mapped)
+        if not resolved:
+            continue
         base_label = resolved.split("/", 1)[0]
         if base_label.lower() in effective_reserved and base_label not in existing_user_labels:
-            resolved = f"_{resolved}"
+            resolved = sanitize_user_label_name(f"_{resolved}")
+            if not resolved:
+                continue
 
         if resolved not in seen_final:
             seen_final.add(resolved)
@@ -293,6 +342,7 @@ def normalize_restore_labels(
 
 
 __all__ = [
+    "GMAIL_MAX_LABEL_NAME_LEN",
     "NormalizedLabels",
     "clean_message_id_key",
     "compute_parent_labels",
@@ -301,5 +351,6 @@ __all__ = [
     "normalize_restore_labels",
     "parse_vault_csv_labels",
     "parse_vault_xml_labels",
+    "sanitize_user_label_name",
     "split_label_string",
 ]

@@ -140,6 +140,7 @@ class GlobalOptions:
     ca_file: Path | None = None
     enable_http2: bool = True
     no_update_check: bool = False
+    headless: bool = False
     debug: bool = False
     quiet: bool = False
 

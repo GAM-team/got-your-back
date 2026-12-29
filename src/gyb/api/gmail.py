@@ -52,11 +52,13 @@ GMAIL_AUTO_GZIP_FAST_LINK_BPS = 15.0 * 1024 * 1024  # 15 MiB/s (~120 Mbps per st
 GMAIL_AUTO_GZIP_FAST_LINK_CAP_BYTES = 256 * 1024  # 256 KiB cap when link >= 15 MiB/s
 GMAIL_AUTO_GZIP_INITIAL_CAP_BYTES = 4 * 1024 * 1024  # 4 MiB cap prior to throughput sample
 
-# Gmail v1 per-method AIMD weights normalized to messages.get = 1.0 (5 quota units)
+# Gmail v1 per-method AIMD weights & default bounds calibrated for Google's 2026
+# per-user quota (6,000 units/min on newer projects; AIMD still ramps up on 15,000-unit projects).
 GMAIL_GET_WEIGHT = 1.0
-GMAIL_IMPORT_WEIGHT = 5.0  # 25 quota units -> caps at 8 imports/s (200 units/s)
-GMAIL_BATCH_DELETE_WEIGHT = 10.0  # 50 quota units -> caps at 4 batchDeletes/s
-GMAIL_DEFAULT_INITIAL_RATE = 30.0
+GMAIL_IMPORT_WEIGHT = 5.0
+GMAIL_BATCH_DELETE_WEIGHT = 10.0
+GMAIL_DEFAULT_INITIAL_RATE = 10.0
+GMAIL_DEFAULT_MIN_RATE = 0.25
 GMAIL_DEFAULT_MAX_RATE = 40.0
 
 
@@ -233,6 +235,7 @@ class GmailClient:
             if limiter is not None
             else AdaptiveRateLimiter(
                 initial_rate=GMAIL_DEFAULT_INITIAL_RATE,
+                min_rate=GMAIL_DEFAULT_MIN_RATE,
                 max_rate=GMAIL_DEFAULT_MAX_RATE,
             )
         )
@@ -917,6 +920,7 @@ __all__ = [
     "GMAIL_DEFAULT_INITIAL_RATE",
     "GMAIL_DEFAULT_MAX_BYTES",
     "GMAIL_DEFAULT_MAX_RATE",
+    "GMAIL_DEFAULT_MIN_RATE",
     "GMAIL_GET_WEIGHT",
     "GMAIL_GZIP_MIN_BYTES",
     "GMAIL_IMPORT_WEIGHT",

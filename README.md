@@ -163,7 +163,7 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | `gyb auth revoke` | `gyb revoke` | Revoke stored 3LO OAuth token and remove local token & legacy `.cfg` files | *(global options only)* |
 | `gyb auth check-service-account` | `gyb check-service-account` | Verify Workspace Domain-Wide Delegation for `--email` across all required scopes | `--service-account-email` |
 | `gyb auth status` | — | Display active config dir, 3LO token state, ADC mode, and legacy file migration diagnostics | `-e/--email` *(optional)* |
-| `gyb project create` | `gyb create-project` | Create a GCP project, enable required APIs, configure a keyless service account, and save `config.toml` + `client_secrets.json` | `--force`, `--headless` |
+| `gyb project create` | `gyb create-project` | Create (or reuse via `--project-id`) a GCP project, enable required APIs, configure a keyless service account, and save `config.toml` + `client_secrets.json` | `--project-id`, `--force`, `--headless` |
 | `gyb project delete` | `gyb delete-projects` | Delete matching GYB GCP projects via Cloud Resource Manager | `--filter` / `-q` / `--search` (`current`, `gyb`, `all`, or project ID), `-y/--yes`, `--headless` |
 
 ---
@@ -185,6 +185,7 @@ Global options can be placed **before or after** any subcommand (e.g., `gyb -e u
 | `--ca-file` | `SSL_CERT_FILE` | Bundled `cacerts.pem` | Custom CA certificate bundle PEM file |
 | `--no-http2` | `MODERN_HTTPLIB2_ENABLE_HTTP2=0` | HTTP/2 enabled | Disable HTTP/2 multistreaming and fall back to sequential single-connection HTTP/1.1 |
 | `--no-update-check` | `GYB_NO_UPDATE_CHECK=1` | Enabled | Skip the non-blocking 2-second release check |
+| `--headless` | — | `false` | Disable browser launch during OAuth, print the full URL, and prompt for redirect URL or code |
 | `--debug` | — | `false` | Enable verbose debug output and API pretty-printing |
 | `--quiet` | — | `false` | Suppress progress output and update check notices |
 | `--version` | — | — | Print GYB, Python, `modern-httplib2`, TLS backend, and live Gmail TLS probe (add `--no-probe` to skip network probe) |

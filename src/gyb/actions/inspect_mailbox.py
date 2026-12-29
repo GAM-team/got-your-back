@@ -13,6 +13,7 @@ from gyb.actions import (
     build_drive_quota_client,
     build_gmail_client,
     default_backup_folder,
+    reject_use_admin,
     require_email,
 )
 from gyb.api.concurrency import MAX_CONCURRENT_STREAMS, StreamItem
@@ -84,6 +85,7 @@ def run_count(
     output_fn: Callable[[str], None] = click.echo,
 ) -> CountReport:
     """Count matching Gmail messages and print exact ``<email>,<count>`` CSV output."""
+    reject_use_admin(opts, command_name="count")
     email = require_email(opts, command_name="count")
     client = (
         gmail
@@ -114,9 +116,12 @@ def run_estimate(
     Always inspects any existing ``msg-db.sqlite`` in strictly read-only mode
     and never creates or mutates a database or folder.
     """
+    reject_use_admin(opts, command_name="estimate")
     email = require_email(opts, command_name="estimate")
     folder = (
-        estimate_opts.folder if estimate_opts.folder is not None else default_backup_folder(email)
+        estimate_opts.folder.expanduser()
+        if estimate_opts.folder is not None
+        else default_backup_folder(email)
     )
     client = (
         gmail
@@ -218,6 +223,7 @@ def run_quota(
     output_fn: Callable[[str], None] = click.echo,
 ) -> QuotaReport:
     """Query Google storage quota via Drive v2 and print a human-readable breakdown."""
+    reject_use_admin(opts, command_name="quota")
     email = require_email(opts, command_name="quota")
     client = drive if drive is not None else build_drive_quota_client(opts, target_email=email)
 

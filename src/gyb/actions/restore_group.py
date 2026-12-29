@@ -101,7 +101,12 @@ def _format_group_restore_summary(
 ) -> str:
     details: list[str] = []
     if skipped_already_restored:
-        details.append(f"{skipped_already_restored} already restored")
+        if restored == 0:
+            details.append(
+                f"{skipped_already_restored} already restored — pass --no-resume to re-import"
+            )
+        else:
+            details.append(f"{skipped_already_restored} already restored")
     if skipped_missing_files:
         details.append(f"{skipped_missing_files} missing file(s)")
     if skipped_oversized:
@@ -188,7 +193,7 @@ def _upload_single_group_message(
         return ("oversized", failure)
 
     try:
-        client.insert_message(group_email, raw_bytes, soft_errors=False)
+        resp = client.insert_message(group_email, raw_bytes, soft_errors=False)
     except PayloadTooLargeError as exc:
         err_msg = (
             f"Message ({format_bytes(len(raw_bytes))}) exceeds Groups Migration "
@@ -224,6 +229,18 @@ def _upload_single_group_message(
             _print_error_notice(format_failure_cli_detail(failure))
             return ("error", failure)
         raise
+
+    response_code = (
+        str(resp.get("responseCode", "")).strip().upper() if isinstance(resp, dict) else ""
+    )
+    if response_code != "SUCCESS":
+        err_msg = (
+            f"Groups Migration API returned non-SUCCESS responseCode "
+            f"({response_code or 'missing'}): {resp!r}"
+        )
+        failure = _build_failure("group_upload", err_msg, reason=response_code or "nonSuccess")
+        _print_error_notice(format_failure_cli_detail(failure))
+        return ("error", failure)
 
     resume_store.mark_restored(item_key)
     return ("restored", None)
@@ -323,7 +340,9 @@ def run_restore_group(
         else group_email
     )
     folder = (
-        group_opts.folder if group_opts.folder is not None else default_backup_folder(group_email)
+        group_opts.folder.expanduser()
+        if group_opts.folder is not None
+        else default_backup_folder(group_email)
     )
     if not folder.exists():
         raise ConfigError(f"Local folder does not exist: {folder}")
@@ -493,6 +512,8 @@ def run_restore_group(
 
     # Mbox / EML source
     mbox_files = list(iter_mbox_or_eml_files(folder))
+    if not mbox_files:
+        raise ConfigError(f"No .mbox, .mbx, or .eml files found in: {folder}")
     with RestoreResumeStore(resume_path) as resume_store:
         if group_opts.no_resume:
             resume_store.reset()

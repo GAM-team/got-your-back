@@ -27,13 +27,6 @@ def auth_group() -> None:
 
 @click.command("login", help="Authenticate a Gmail account via 3-legged OAuth 2.0 (S256 PKCE).")
 @click.option(
-    "--headless",
-    "headless",
-    is_flag=True,
-    default=False,
-    help="Disable browser launch, print the full OAuth URL, and prompt for redirect URL / code.",
-)
-@click.option(
     "--scopes",
     "scopes_preset",
     type=click.Choice(sorted(SCOPE_PRESETS), case_sensitive=False),
@@ -66,7 +59,6 @@ def auth_group() -> None:
 @click.pass_context
 def auth_login_command(
     ctx: click.Context,
-    headless: bool,
     scopes_preset: str,
     include_groups: bool,
     include_quota: bool,
@@ -77,7 +69,7 @@ def auth_login_command(
     run_auth_login(
         opts,
         AuthLoginOptions(
-            headless=headless,
+            headless=opts.headless,
             scopes_preset=scopes_preset.lower(),
             include_groups=include_groups,
             include_quota=include_quota,

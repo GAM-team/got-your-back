@@ -31,7 +31,7 @@ from gyb.api.groups import GroupsMigrationClient
 from gyb.cli.main import cli
 from gyb.config.constants import SYSTEM_LABELS, LabelType
 from gyb.config.settings import GlobalOptions
-from gyb.exceptions import ApiError, PayloadTooLargeError
+from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError
 from gyb.storage.base import NewBackupMessage
 from gyb.storage.resume import RestoreResumeStore, resolve_resume_db_path
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
@@ -82,6 +82,7 @@ class FakeGmailClient:
         self._next_msg = 1
         self.imported: list[dict[str, Any]] = []
         self.fail_duplicate_once: set[str] = set()
+        self.fail_invalid_labels: set[str] = set()
         self.single_hook: (
             Callable[[bytes, Sequence[str], bool, str | None], dict[str, Any] | None] | None
         ) = None
@@ -91,6 +92,8 @@ class FakeGmailClient:
         return list(self.labels.values())
 
     def create_label(self, name: str) -> GmailLabel:
+        if name in self.fail_invalid_labels:
+            raise ApiError(f"Invalid label name: {name}", status_code=400, reason="invalidArgument")
         if name in self.fail_duplicate_once:
             self.fail_duplicate_once.remove(name)
             # Simulate concurrent creation on server before raising 409
@@ -891,6 +894,153 @@ class TestMaintenanceUnit:
         )
         assert res_mbox.exit_code == 7, res_mbox.output
         assert "ERROR: Skipping message" in res_mbox.output
+
+    def test_restore_invalid_label_400_falls_back_to_underscore_prefix(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # Regression (#569): Gmail 400 Invalid label falls back to _{name} instead of aborting
+        mbox_dir = tmp_path / "invalid-label-mbox"
+        mbox_dir.mkdir()
+        (mbox_dir / "msg.eml").write_bytes(
+            _make_eml("Invalid Label Test", extra_headers="X-Gmail-Labels: Inbox,WeirdReserved")
+        )
+        fake = FakeGmailClient()
+        fake.fail_invalid_labels.add("WeirdReserved")
+
+        rep = run_restore_mbox(
+            _opts(isolated_env, email="u@example.com"),
+            RestoreOptions(folder=mbox_dir),
+            gmail=cast(GmailClient, fake),
+        )
+        assert rep.restored == 1
+        assert rep.skipped_errors == 0
+        id_to_name = {lbl.id: lbl.name for lbl in fake.labels.values()}
+        applied = {id_to_name[lid] for lid in fake.imported[0]["label_ids"]}
+        assert applied == {"INBOX", "_WeirdReserved"}
+        assert "retrying as '_WeirdReserved'" in capsys.readouterr().err
+
+    def test_restore_mbox_empty_folder_and_visibility_and_resume_hints(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+        cli_runner: CliRunner,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # 1. Empty folder raises explicit ConfigError (#573)
+        empty_dir = tmp_path / "no-mboxes"
+        empty_dir.mkdir()
+        with pytest.raises(ConfigError, match=r"No \.mbox, \.mbx, or \.eml files found"):
+            run_restore_mbox(
+                _opts(isolated_env, email="u@example.com"),
+                RestoreOptions(folder=empty_dir),
+                gmail=cast(GmailClient, FakeGmailClient()),
+            )
+
+        # 2. --vault and --strip-labels emit visibility notices, and re-run prints --no-resume hint
+        mbox_dir = tmp_path / "vis-mbox"
+        mbox_dir.mkdir()
+        (mbox_dir / "one.eml").write_bytes(_make_eml("Hidden Msg"))
+        fake = FakeGmailClient()
+        lines_vault: list[str] = []
+        rep_vault = run_restore_mbox(
+            _opts(isolated_env, email="u@example.com"),
+            RestoreOptions(folder=mbox_dir, vault=True),
+            gmail=cast(GmailClient, fake),
+            output_fn=lines_vault.append,
+        )
+        assert rep_vault.restored == 1
+        assert "--vault enabled" in "\n".join(lines_vault)
+
+        lines_strip: list[str] = []
+        rep_strip = run_restore_mbox(
+            _opts(isolated_env, email="u@example.com"),
+            RestoreOptions(folder=mbox_dir, strip_labels=True, no_resume=True),
+            gmail=cast(GmailClient, fake),
+            output_fn=lines_strip.append,
+        )
+        assert rep_strip.restored == 1
+        assert "--strip-labels" in "\n".join(lines_strip)
+        capsys.readouterr()
+
+        lines2: list[str] = []
+        rep2 = run_restore_mbox(
+            _opts(isolated_env, email="u@example.com"),
+            RestoreOptions(folder=mbox_dir),
+            gmail=cast(GmailClient, fake),
+            output_fn=lines2.append,
+        )
+        assert rep2.restored == 0
+        assert rep2.skipped_already_restored == 1
+        assert "--no-resume" in capsys.readouterr().err
+
+        # 3. CLI expands leading '~' on -f (#574)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+        def _fake_builder(*_a: Any, **_kw: Any) -> FakeGmailClient:
+            return fake
+
+        monkeypatch.setattr("gyb.actions.restore.build_gmail_client", _fake_builder)
+        res = cli_runner.invoke(
+            cli,
+            [
+                "restore-mbox",
+                "-e",
+                "u@example.com",
+                "-f",
+                "~/vis-mbox",
+                "--no-update-check",
+            ],
+        )
+        assert res.exit_code == 0, res.output
+        assert "1 already restored" in res.output
+
+    def test_restore_group_non_success_response_code_and_empty_folder(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        # 1. Empty folder raises ConfigError (#573)
+        empty_dir = tmp_path / "empty-grp"
+        empty_dir.mkdir()
+        with pytest.raises(ConfigError, match=r"No \.mbox, \.mbx, or \.eml files found"):
+            run_restore_group(
+                _opts(isolated_env, email="grp@example.com"),
+                RestoreGroupOptions(folder=empty_dir),
+                groups_client=cast(GroupsMigrationClient, FakeGroupsClient()),
+            )
+
+        # 2. Non-SUCCESS responseCode records failure and does NOT mark restored (#571)
+        mbox_dir = tmp_path / "grp-fail-code"
+        mbox_dir.mkdir()
+        (mbox_dir / "post.eml").write_bytes(_make_eml("Needs Retry"))
+        fake_groups = FakeGroupsClient()
+
+        def _fail_code(_gid: str, _raw: bytes) -> dict[str, Any]:
+            return {"responseCode": "ERROR"}
+
+        fake_groups.hook = _fail_code
+        rep1 = run_restore_group(
+            _opts(isolated_env, email="grp@example.com"),
+            RestoreGroupOptions(folder=mbox_dir),
+            groups_client=cast(GroupsMigrationClient, fake_groups),
+        )
+        assert rep1.restored == 0
+        assert rep1.skipped_errors == 1
+
+        # Next run retries because failed responseCode was NOT marked restored
+        fake_groups.hook = None
+        rep2 = run_restore_group(
+            _opts(isolated_env, email="grp@example.com"),
+            RestoreGroupOptions(folder=mbox_dir),
+            groups_client=cast(GroupsMigrationClient, fake_groups),
+        )
+        assert rep2.skipped_already_restored == 0
+        assert rep2.restored == 1
 
     def test_restore_compression_and_import_mode_cli_flag_validation(
         self,

@@ -27,6 +27,22 @@ def require_email(opts: GlobalOptions, *, command_name: str = "this command") ->
     return opts.email.strip()
 
 
+def reject_use_admin(opts: GlobalOptions, *, command_name: str) -> None:
+    """Reject ``--use-admin`` on commands that do not support admin-actor delegation."""
+    if opts.use_admin is None or not opts.use_admin.strip():
+        return
+    if command_name == "backup":
+        raise ConfigError(
+            "--use-admin is only supported for 'gyb restore-group'. "
+            "Google does not provide an API to back up Google Groups; "
+            "export the group via Google Takeout or Google Vault instead."
+        )
+    raise ConfigError(
+        f"--use-admin is only supported for 'gyb restore-group' (and 'gyb auth revoke'), "
+        f"not '{command_name}'."
+    )
+
+
 def default_backup_folder(email: str) -> Path:
     """Return the default GYB backup directory ``GYB-GMail-Backup-<email>``."""
     return Path(f"GYB-GMail-Backup-{email}")
@@ -87,6 +103,7 @@ def resolve_credentials(
         scopes,
         config_dir=opts.config_dir,
         http=http_obj,
+        headless=opts.headless,
     )
 
 
@@ -99,6 +116,7 @@ def build_gmail_client(
     max_streams: int = 16,
 ) -> GmailClient:
     """Resolve least-privilege Gmail credentials and construct a ``GmailClient``."""
+    reject_use_admin(opts, command_name=command_name)
     http = create_action_http(opts, max_streams=max_streams)
     scopes = scopes_for_command(command_name)
     creds = resolve_credentials(opts, scopes, target_email=target_email, http=http)
@@ -119,6 +137,7 @@ def build_drive_quota_client(
     limiter: AdaptiveRateLimiter | None = None,
 ) -> DriveQuotaClient:
     """Resolve ``drive.appdata`` credentials and construct a ``DriveQuotaClient``."""
+    reject_use_admin(opts, command_name="quota")
     http = create_action_http(opts)
     scopes = scopes_for_command("quota")
     creds = resolve_credentials(opts, scopes, target_email=target_email, http=http)
@@ -136,6 +155,7 @@ __all__ = [
     "build_gmail_client",
     "create_action_http",
     "default_backup_folder",
+    "reject_use_admin",
     "require_email",
     "resolve_credentials",
 ]

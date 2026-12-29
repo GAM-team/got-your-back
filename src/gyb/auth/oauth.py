@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import sys
+import time
 import urllib.parse
 import webbrowser
 import wsgiref.simple_server
@@ -93,10 +94,16 @@ def load_client_secrets(config_dir: Path) -> ClientSecrets:
     raw_dict = cast(dict[str, Any], raw)
     section = raw_dict.get("installed")
     if not isinstance(section, dict):
-        section = raw_dict.get("web")
-    if not isinstance(section, dict):
+        if isinstance(raw_dict.get("web"), dict):
+            raise ConfigError(
+                f"{secrets_path} contains a 'web' OAuth client, which causes "
+                "'Error 400: redirect_uri_mismatch' with GYB's loopback flow. "
+                "Create and download a 'Desktop app' ('installed') OAuth client under "
+                "Google Cloud Console -> Google Auth Platform -> Clients."
+            )
         raise ConfigError(
-            f"Invalid format in {secrets_path}: expected 'installed' or 'web' section."
+            f"Invalid format in {secrets_path}: expected top-level 'installed' "
+            "(Desktop app) OAuth client section."
         )
 
     cfg = cast(dict[str, Any], section)
@@ -169,7 +176,11 @@ def is_headless_environment(
     exe_dir = get_executable_dir()
     if exe_dir is not None and (exe_dir / NOBROWSER_FILENAME).is_file():
         return True
-    if os.environ.get("SSH_TTY"):
+    if (
+        os.environ.get("SSH_TTY")
+        or os.environ.get("SSH_CONNECTION")
+        or os.environ.get("SSH_CLIENT")
+    ):
         has_gui = bool(
             os.environ.get("DISPLAY")
             or os.environ.get("WAYLAND_DISPLAY")
@@ -191,6 +202,7 @@ def build_authorization_url(
     login_hint: str | None = None,
     access_type: str = "offline",
     prompt: str | None = "consent",
+    include_granted_scopes: bool = False,
 ) -> str:
     """Build the full direct Google OAuth 2.0 S256 PKCE authorization URL (no shortener)."""
     params: dict[str, str] = {
@@ -207,6 +219,8 @@ def build_authorization_url(
         params["prompt"] = prompt
     if login_hint:
         params["login_hint"] = login_hint
+    if include_granted_scopes:
+        params["include_granted_scopes"] = "true"
     return f"{auth_uri}?{urllib.parse.urlencode(params)}"
 
 
@@ -257,10 +271,14 @@ class _LoopbackCallbackApp:
     ) -> Iterable[bytes]:
         path = str(environ.get("PATH_INFO", "/"))
         query = str(environ.get("QUERY_STRING", ""))
-        self.last_request_uri = (
-            f"http://{LOOPBACK_HOST}{path}?{query}" if query else f"http://{LOOPBACK_HOST}{path}"
-        )
-        body = _SUCCESS_HTML.encode("utf-8")
+        # Ignore background browser probes (e.g. /favicon.ico or empty preconnect GET /)
+        # so they cannot prematurely terminate the loopback OAuth callback wait.
+        if path != "/" or not query:
+            start_response("204 No Content", [("Content-Length", "0")])
+            return [b""]
+
+        self.last_request_uri = f"http://{LOOPBACK_HOST}{path}?{query}"
+        body = _SUCCESS_HTML.encode()
         start_response(
             "200 OK",
             [
@@ -413,6 +431,13 @@ def verify_authorized_email(
             ),
         )
     except ValueError as exc:
+        msg = str(exc)
+        if "too early" in msg.lower() or "clock" in msg.lower():
+            raise AuthError(
+                f"Failed to verify OAuth ID token: {exc}. "
+                "Your system clock appears to be out of sync — synchronize your machine's "
+                "date/time via NTP and retry."
+            ) from exc
         raise AuthError(f"Failed to verify OAuth ID token: {exc}") from exc
 
     issuer = claims.get("iss")
@@ -444,6 +469,8 @@ def run_pkce_oauth_flow(
     headless: bool = False,
     client_secrets: ClientSecrets | None = None,
     access_type: str = "offline",
+    include_granted_scopes: bool = False,
+    loopback_timeout: float = 300.0,
     save: bool = True,
     verify_email: bool = True,
     browser_opener: Callable[[str], bool] = webbrowser.open,
@@ -474,6 +501,7 @@ def run_pkce_oauth_flow(
         auth_uri=secrets_obj.auth_uri,
         login_hint=actor_email,
         access_type=access_type,
+        include_granted_scopes=include_granted_scopes,
     )
 
     try:
@@ -490,11 +518,28 @@ def run_pkce_oauth_flow(
             code = parse_authorization_input(pasted, expected_state=state)
         else:
             output_fn(f"\nAuthorize {actor_email} by opening:\n\n  {auth_url}\n")
-            browser_opener(auth_url)
-            server.handle_request()
-            if app.last_request_uri is None:
-                raise AuthError("Loopback server did not receive an OAuth callback request.")
-            code = parse_authorization_input(app.last_request_uri, expected_state=state)
+            opened = browser_opener(auth_url)
+            if opened is False:
+                server.server_close()
+                output_fn(
+                    "Could not launch a web browser automatically. Open the URL above in a "
+                    "browser, then paste the full redirected http://127.0.0.1:... URL "
+                    "(or authorization code) below.\n"
+                )
+                pasted = input_fn("Enter redirected URL or verification code: ")
+                code = parse_authorization_input(pasted, expected_state=state)
+            else:
+                deadline = time.monotonic() + loopback_timeout
+                while app.last_request_uri is None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise AuthError(
+                            "Timed out waiting for OAuth browser callback on 127.0.0.1. "
+                            "Re-run with --headless if no browser is available on this machine."
+                        )
+                    server.timeout = min(remaining, 5.0)
+                    server.handle_request()
+                code = parse_authorization_input(app.last_request_uri, expected_state=state)
     finally:
         server.server_close()
 
@@ -545,6 +590,7 @@ def get_oauth_credentials(
     stored = load_token(config_dir, actor_email, auto_import_legacy=True)
 
     needs_reauth = stored is None
+    typed_stored_scopes: list[str] = []
     if stored is not None:
         stored_any: Any = stored
         stored_scopes = stored_any.scopes
@@ -579,12 +625,23 @@ def get_oauth_credentials(
             f"Run 'gyb auth login --email {actor_email}'."
         )
 
+    flow_scopes: Sequence[str] = required_scopes
+    include_granted_scopes = False
+    if typed_stored_scopes:
+        flow_scopes = list(dict.fromkeys((*typed_stored_scopes, *required_scopes)))
+        include_granted_scopes = True
+        output_fn(
+            f"Additional OAuth scope(s) required for {actor_email}; re-authorizing while "
+            "preserving existing granted scopes."
+        )
+
     return run_pkce_oauth_flow(
         actor_email,
-        required_scopes,
+        flow_scopes,
         config_dir=config_dir,
         http=http_obj,
         headless=headless,
+        include_granted_scopes=include_granted_scopes,
         browser_opener=browser_opener,
         input_fn=input_fn,
         output_fn=output_fn,

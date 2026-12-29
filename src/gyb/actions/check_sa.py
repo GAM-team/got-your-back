@@ -167,7 +167,7 @@ def run_auth_login(
     flow_kwargs: dict[str, Any] = {
         "config_dir": opts.config_dir,
         "http": http_obj,
-        "headless": effective_opts.headless,
+        "headless": effective_opts.headless or opts.headless,
         "input_fn": input_fn,
         "output_fn": output_fn,
     }
@@ -637,6 +637,18 @@ def run_auth_status(
     legacy_sa_email = legacy_sa[1] if legacy_sa is not None else None
 
     output_fn(f"Config Directory: {config_dir}")
+    active_project_id = project_cfg.project_id or secrets_project_id
+    if active_project_id:
+        output_fn(f"Active GCP Project ID: {active_project_id}")
+        if (
+            project_cfg.project_id
+            and secrets_project_id
+            and project_cfg.project_id != secrets_project_id
+        ):
+            output_fn(
+                f"  WARNING: config.toml project ({project_cfg.project_id}) differs from "
+                f"client_secrets.json project ({secrets_project_id})."
+            )
     secrets_state = "present" if secrets_present else "missing"
     if secrets_present and secrets_project_id:
         secrets_state = f"present (project: {secrets_project_id})"

@@ -348,3 +348,57 @@ def test_aimd_coalesces_rate_cut_across_concurrent_inflight_generation() -> None
     w_next = limiter.record_throttle(attempt=1, seen_generation=gen1)
     assert limiter.rate == pytest.approx(10.0)
     assert w_next >= 2.0
+
+
+def test_execute_with_retry_throttle_status_codes_triggers_aimd_cut() -> None:
+    # Default: 503 is retried as transient without cutting AIMD rate
+    clock_default = FakeClock()
+    lim_default = AdaptiveRateLimiter(
+        initial_rate=10.0,
+        min_rate=0.25,
+        max_rate=40.0,
+        clock=clock_default.monotonic,
+        sleeper=clock_default.sleep,
+        rng=random.Random(1),
+    )
+    calls1 = 0
+
+    def _flaky_503_a() -> str:
+        nonlocal calls1
+        calls1 += 1
+        if calls1 == 1:
+            raise make_http_error(503, reason="backendError")
+        return "ok"
+
+    assert execute_with_retry(_flaky_503_a, limiter=lim_default, max_retries=3) == "ok"
+    assert lim_default.rate >= 10.0
+
+    # With throttle_status_codes=(503,): 503 halves AIMD rate (Groups throttling #571)
+    clock_grp = FakeClock()
+    lim_grp = AdaptiveRateLimiter(
+        initial_rate=10.0,
+        min_rate=0.25,
+        max_rate=40.0,
+        clock=clock_grp.monotonic,
+        sleeper=clock_grp.sleep,
+        rng=random.Random(1),
+    )
+    calls2 = 0
+
+    def _flaky_503_b() -> str:
+        nonlocal calls2
+        calls2 += 1
+        if calls2 == 1:
+            raise make_http_error(503, reason="backendError")
+        return "ok"
+
+    assert (
+        execute_with_retry(
+            _flaky_503_b,
+            limiter=lim_grp,
+            max_retries=3,
+            throttle_status_codes=(503,),
+        )
+        == "ok"
+    )
+    assert lim_grp.rate < 6.0

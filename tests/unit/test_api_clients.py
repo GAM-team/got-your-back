@@ -20,7 +20,10 @@ from gyb.api.cloud_setup import (
 )
 from gyb.api.drive import DriveQuotaClient
 from gyb.api.gmail import (
+    GMAIL_DEFAULT_INITIAL_RATE,
     GMAIL_DEFAULT_MAX_BYTES,
+    GMAIL_DEFAULT_MAX_RATE,
+    GMAIL_DEFAULT_MIN_RATE,
     GMAIL_JSON_IMPORT_THRESHOLD_BYTES,
     GMAIL_MAX_MESSAGE_BYTES,
     GMAIL_MULTIPART_IMPORT_THRESHOLD_BYTES,
@@ -31,7 +34,10 @@ from gyb.api.gmail import (
     resolve_import_tier,
 )
 from gyb.api.groups import (
+    GROUPS_DEFAULT_INITIAL_RATE,
     GROUPS_DEFAULT_MAX_BYTES,
+    GROUPS_DEFAULT_MAX_RATE,
+    GROUPS_DEFAULT_MIN_RATE,
     GroupsMigrationClient,
     parse_discovery_size,
 )
@@ -140,7 +146,7 @@ def test_gmail_import_message_single_json_vs_resumable_and_deleted_flag() -> Non
     assert media.resumable() is True
     assert media.chunksize() == GMAIL_RESUMABLE_CHUNK_BYTES
 
-    # 5. Dynamic discovery maxSize (e.g. 1 TB or 2 KB) is respected and stated in error
+    # 5. Dynamic discovery maxSize (e.g. 1 TB or 10 KB) is respected and stated in error
     svc._rootDesc = {
         "resources": {
             "users": {
@@ -174,6 +180,7 @@ def test_gmail_import_message_single_json_vs_resumable_and_deleted_flag() -> Non
 
 
 def test_gmail_multipart_8bit_compression_and_adaptive_link_selection() -> None:
+    # 1. Direct binary multipart preserves arbitrary 8-bit bytes and avoids boundary collisions
     tricky_raw = (
         b"From: sender@example.com\r\n"
         b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
@@ -184,6 +191,7 @@ def test_gmail_multipart_8bit_compression_and_adaptive_link_selection() -> None:
     assert tricky_raw in mp_body
     assert b"\r\nContent-Transfer-Encoding: binary\r\n\r\n" in mp_body
 
+    # 2. Tier resolution across AUTO and explicit modes
     assert resolve_import_tier(4096, ImportMode.AUTO) == "json"
     assert resolve_import_tier(2 * 1024 * 1024, ImportMode.AUTO) == "multipart"
     assert resolve_import_tier(9 * 1024 * 1024, ImportMode.AUTO) == "resumable"
@@ -191,6 +199,7 @@ def test_gmail_multipart_8bit_compression_and_adaptive_link_selection() -> None:
     assert resolve_import_tier(9 * 1024 * 1024, ImportMode.JSON) == "json"
     assert resolve_import_tier(4096, ImportMode.RESUMABLE) == "resumable"
 
+    # 3. Real googleapiclient HttpRequest wire formatting + gzip + mTLS URI rewrite
     doc_path = Path(googleapiclient.__file__).parent / "discovery_cache/documents/gmail.v1.json"
     doc = json.loads(doc_path.read_text(encoding="utf-8"))
     doc["rootUrl"] = "https://gmail.mtls.googleapis.com/"
@@ -224,6 +233,7 @@ def test_gmail_multipart_8bit_compression_and_adaptive_link_selection() -> None:
     client = GmailClient(svc, limiter=_make_limiter())
     assert client.get_max_message_bytes() == GMAIL_DEFAULT_MAX_BYTES == GMAIL_MAX_MESSAGE_BYTES
 
+    # AUTO compresses >= 1 KiB JSON imports
     msg_4k = tricky_raw + (b"Hello world line!\r\n" * 240)
     client.import_message_single(msg_4k, ["INBOX"])
     _, uri0, body0, hdrs0 = captured_requests[0]
@@ -232,6 +242,7 @@ def test_gmail_multipart_8bit_compression_and_adaptive_link_selection() -> None:
     decoded_json = json.loads(gzip.decompress(body0).decode("utf-8"))
     assert base64.urlsafe_b64decode(decoded_json["raw"].encode("ascii")) == msg_4k
 
+    # Explicit MULTIPART + OFF sends uncompressed binary multipart/related to /upload/
     client.import_message_single(
         msg_4k,
         ["INBOX", "Label_7"],
@@ -246,6 +257,7 @@ def test_gmail_multipart_8bit_compression_and_adaptive_link_selection() -> None:
     assert "content-encoding" not in hdrs1
     assert msg_4k in body1
 
+    # Adaptive link speed: simulate ultra-fast link (50 MiB/s) -> >= 256 KiB skips gzip under AUTO
     for _ in range(10):
         client.record_upload_sample(
             uncompressed_bytes=50 * 1024 * 1024,
@@ -259,6 +271,7 @@ def test_gmail_multipart_8bit_compression_and_adaptive_link_selection() -> None:
         client.should_compress_upload(2 * 1024 * 1024, "multipart", UploadCompression.AUTO) is False
     )
 
+    # Simulate constrained link (1 MiB/s) -> 2 MiB multipart enables gzip under AUTO
     slow_client = GmailClient(svc, limiter=_make_limiter())
     slow_client.record_upload_sample(
         uncompressed_bytes=1024 * 1024,
@@ -538,3 +551,45 @@ def test_cloud_setup_client_keyless_sa_and_iam_bindings() -> None:
     brand = client.create_oauth_brand("gyb-project-123", support_email="admin@example.com")
     assert brand is not None
     assert "brands/1" in brand["name"]
+
+
+def test_gmail_and_groups_default_rate_limiter_bounds_and_groups_503_throttling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import googleapiclient.errors
+    import modern_httplib2
+
+    def _fake_service(*_a: Any, **_kw: Any) -> MagicMock:
+        return MagicMock()
+
+    monkeypatch.setattr("gyb.api.gmail.build_google_service", _fake_service)
+    monkeypatch.setattr("gyb.api.groups.build_google_service", _fake_service)
+
+    gmail = GmailClient.from_credentials(MagicMock(), http=MagicMock())
+    assert GMAIL_DEFAULT_INITIAL_RATE == 10.0
+    assert GMAIL_DEFAULT_MIN_RATE == 0.25
+    assert GMAIL_DEFAULT_MAX_RATE == 40.0
+    assert gmail.limiter.rate == pytest.approx(10.0)
+
+    groups_default = GroupsMigrationClient.from_credentials(MagicMock(), http=MagicMock())
+    assert GROUPS_DEFAULT_INITIAL_RATE == 2.0
+    assert GROUPS_DEFAULT_MIN_RATE == 0.25
+    assert GROUPS_DEFAULT_MAX_RATE == 10.0
+    assert groups_default._limiter.rate == pytest.approx(2.0)  # pyright: ignore[reportPrivateUsage]
+
+    # GroupsMigrationClient.insert_message treats HTTP 503 as a throttle signal (#571)
+    lim = _make_limiter()
+    start_rate = lim.rate
+    svc = MagicMock()
+    err_503 = googleapiclient.errors.HttpError(
+        modern_httplib2.Response({"status": "503"}),
+        b'{"error": {"code": 503, "message": "Backend Error"}}',
+    )
+    svc.archive.return_value.insert.return_value.execute.side_effect = [
+        err_503,
+        {"responseCode": "SUCCESS"},
+    ]
+    groups = GroupsMigrationClient(svc, limiter=lim)
+    resp = groups.insert_message("team@example.com", b"From: a@b.com\r\n\r\nhi")
+    assert resp == {"responseCode": "SUCCESS"}
+    assert lim.rate < start_rate

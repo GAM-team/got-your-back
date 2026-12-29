@@ -1,0 +1,129 @@
+name: Refresh Localized & Reserved Gmail Labels
+
+on:
+  schedule:
+    # Run monthly on the 1st at 06:15 UTC
+    - cron: '15 6 1 * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run without opening a PR or modifying files'
+        type: boolean
+        default: false
+      languages:
+        description: 'Optional comma-separated BCP-47 subset (blank = all Gmail languages)'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+
+concurrency:
+  group: refresh-labellang-v2
+  cancel-in-progress: false
+
+jobs:
+  refresh-labellang:
+    name: Refresh Gmail System & Reserved Labels
+    if: github.repository_owner == 'GAM-team'
+    runs-on: ubuntu-latest
+    env:
+      BASE_BRANCH: v2
+      PR_BRANCH: chore/refresh-labellang-v2
+    steps:
+      - name: Checkout v2 branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASE_BRANCH }}
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Sync dependencies
+        run: uv sync --locked --dev --python 3.11
+
+      - name: Authenticate via WIF (fallback when GYB_LABELLANG_TOKEN_JSON is not set)
+        if: secrets.GYB_LABELLANG_TOKEN_JSON == '' && vars.GYB_WIF_PROVIDER != '' && vars.GYB_WIF_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GYB_WIF_PROVIDER }}
+          service_account: ${{ vars.GYB_WIF_SERVICE_ACCOUNT }}
+          create_credentials_file: true
+          export_environment_variables: true
+
+      - name: Scan Gmail languages via API + IMAP XOAUTH2
+        env:
+          GYB_LABELLANG_EMAIL: ${{ vars.GYB_LABELLANG_EMAIL }}
+          GYB_LABELLANG_TOKEN_JSON: ${{ secrets.GYB_LABELLANG_TOKEN_JSON }}
+          GYB_NO_UPDATE_CHECK: "1"
+        run: |
+          if [[ -z "${GYB_LABELLANG_EMAIL:-}" ]]; then
+            echo "ERROR: Set repository variable GYB_LABELLANG_EMAIL to the dedicated test mailbox."
+            exit 1
+          fi
+
+          args=(-e "${GYB_LABELLANG_EMAIL}")
+          if [[ -z "${GYB_LABELLANG_TOKEN_JSON:-}" ]]; then
+            args+=(--service-account)
+          fi
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          if [[ -n "${{ inputs.languages }}" ]]; then
+            args+=(--languages "${{ inputs.languages }}")
+          fi
+
+          uv run python scripts/refresh_labellang.py "${args[@]}"
+
+      - name: Format generated files and check for diff
+        id: diff
+        run: |
+          uv run ruff format src/gyb/storage/labellang.py src/gyb/config/constants.py
+          if git diff --quiet src/gyb/storage/labellang.py src/gyb/config/constants.py; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No new localized or reserved Gmail labels discovered."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat src/gyb/storage/labellang.py src/gyb/config/constants.py
+          fi
+
+      - name: Verify lint, type checks, and test suite
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          uv run ruff check src tests scripts
+          uv run ruff format --check src tests scripts
+          uv run mypy --strict src tests
+          uv run pyright
+          uv run pytest tests/unit tests/integration -q
+
+      - name: Create or update label refresh PR
+        if: steps.diff.outputs.changed == 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$PR_BRANCH"
+          git add src/gyb/storage/labellang.py src/gyb/config/constants.py
+          git commit -m "chore(labels): refresh localized and reserved Gmail labels"
+          git push --force-with-lease origin "$PR_BRANCH"
+
+          existing_pr="$(gh pr list --base "$BASE_BRANCH" --head "$PR_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [[ -z "$existing_pr" ]]; then
+            gh pr create \
+              --base "$BASE_BRANCH" \
+              --head "$PR_BRANCH" \
+              --title "chore(labels): refresh localized and reserved Gmail labels" \
+              --body "Automated monthly refresh of \`LOCALIZED_SYSTEM_LABELS\` and \`RESERVED_LABELS\` via \`scripts/refresh_labellang.py\` (additive only; historical Takeout translations preserved)."
+          else
+            echo "Updated existing open PR #${existing_pr}."
+          fi

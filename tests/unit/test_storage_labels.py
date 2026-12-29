@@ -9,6 +9,7 @@ import pytest
 from gyb.config.constants import SYSTEM_LABELS
 from gyb.storage.labellang import LOCALIZED_SYSTEM_LABELS
 from gyb.storage.labels import (
+    GMAIL_MAX_LABEL_NAME_LEN,
     clean_message_id_key,
     compute_parent_labels,
     expand_label_hierarchy,
@@ -16,6 +17,7 @@ from gyb.storage.labels import (
     normalize_restore_labels,
     parse_vault_csv_labels,
     parse_vault_xml_labels,
+    sanitize_user_label_name,
     split_label_string,
 )
 from gyb.storage.mbox import MboxReader
@@ -24,10 +26,10 @@ SAMPLES_DIR = Path(__file__).resolve().parents[2] / "samples"
 
 
 def test_localized_system_labels_completeness_and_validity() -> None:
-    # 73 languages deduplicated to 431 unique localized keys
-    assert len(LOCALIZED_SYSTEM_LABELS) == 431
+    # 73+ languages + Takeout Category/UNREAD entries (additive monthly refreshes may grow this)
+    assert len(LOCALIZED_SYSTEM_LABELS) >= 443
     assert all(canonical in SYSTEM_LABELS for canonical in LOCALIZED_SYSTEM_LABELS.values())
-    # Spot-check diverse languages
+    # Spot-check diverse languages + Takeout Category/localized UNREAD entries (#569)
     assert LOCALIZED_SYSTEM_LABELS["POSTEINGANG"] == "INBOX"
     assert LOCALIZED_SYSTEM_LABELS["CORBEILLE"] == "TRASH"
     assert LOCALIZED_SYSTEM_LABELS["受信トレイ"] == "INBOX"
@@ -36,6 +38,9 @@ def test_localized_system_labels_completeness_and_validity() -> None:
     assert LOCALIZED_SYSTEM_LABELS["DORUČENÁ POŠTA"] == "INBOX"
     assert LOCALIZED_SYSTEM_LABELS["RECIBIDOS"] == "INBOX"
     assert LOCALIZED_SYSTEM_LABELS["INKASSIE"] == "INBOX"
+    assert LOCALIZED_SYSTEM_LABELS["CATEGORY PERSONAL"] == "CATEGORY_PERSONAL"
+    assert LOCALIZED_SYSTEM_LABELS["DA LEGGERE"] == "UNREAD"
+    assert LOCALIZED_SYSTEM_LABELS["NO LEÍDOS"] == "UNREAD"
 
 
 def test_vault_export_sample_xml_and_csv_mapping() -> None:
@@ -171,3 +176,31 @@ def test_parse_vault_errors_on_missing_files(tmp_path: Path) -> None:
         parse_vault_xml_labels(tmp_path / "missing.xml")
     with pytest.raises(Exception, match="not found"):
         parse_vault_csv_labels(tmp_path / "missing.csv")
+
+
+def test_unified_takeout_and_vault_label_sanitization_and_pseudo_labels() -> None:
+    # Direct sanitization helper cleans control chars, empty slash segments, and >225-char names
+    assert sanitize_user_label_name(" / Work\x00 // \n / 2025 / ") == "Work/2025"
+    assert sanitize_user_label_name("///\x07\t///") == ""
+    oversized = "A/" + ("x" * 300)
+    sanitized = sanitize_user_label_name(oversized)
+    assert len(sanitized) <= GMAIL_MAX_LABEL_NAME_LEN
+    assert sanitized.startswith("A/")
+
+    # Takeout X-Gmail-Labels and Vault metadata both pass through normalize_restore_labels
+    takeout_res = normalize_restore_labels(
+        "Opened,Category Personal,Da leggere,Archiviert, / Team // / Q1 / ,Snoozed"
+    )
+    assert "Opened" not in takeout_res.labels
+    assert "CATEGORY_PERSONAL" in takeout_res.labels
+    assert "UNREAD" in takeout_res.labels
+    assert "_Archiviert" in takeout_res.labels
+    assert "_Snoozed" in takeout_res.labels
+    assert "Team/Q1" in takeout_res.labels
+    assert takeout_res.parent_labels == ("Team",)
+
+    vault_res = normalize_restore_labels("^OPENED,^CATEGORY_UPDATES, / Team // / Q1 / ,Archivados")
+    assert "^OPENED" not in vault_res.labels
+    assert "CATEGORY_UPDATES" in vault_res.labels
+    assert "Team/Q1" in vault_res.labels
+    assert "_Archivados" in vault_res.labels

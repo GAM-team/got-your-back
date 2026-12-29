@@ -65,7 +65,15 @@ RESERVED_LABELS: frozenset[str] = frozenset(
         "drafts",
         "archive",
         "archived",
+        "archiviert",
+        "archivados",
+        "archivés",
+        "archiviati",
+        "gearchiveerd",
+        "arquivados",
         "muted",
+        "snoozed",
+        "scheduled",
     }
 )
 

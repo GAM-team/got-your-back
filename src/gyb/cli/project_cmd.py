@@ -29,31 +29,31 @@ def project_group() -> None:
     help="Create a GCP project, enable required APIs, and configure a keyless service account.",
 )
 @click.option(
+    "--project-id",
+    "project_id",
+    type=str,
+    default=None,
+    help="Reuse and configure an existing GCP project ID instead of creating a new project.",
+)
+@click.option(
     "--force",
     "force",
     is_flag=True,
     default=False,
     help="Overwrite an existing client_secrets.json file.",
 )
-@click.option(
-    "--headless",
-    "headless",
-    is_flag=True,
-    default=False,
-    help="Disable browser launch during bootstrap OAuth and prompt for redirect URL / code.",
-)
 @common_options
 @click.pass_context
 def project_create_command(
     ctx: click.Context,
+    project_id: str | None,
     force: bool,
-    headless: bool,
 ) -> None:
-    """Create a GYB GCP project with keyless ADC service account configuration."""
+    """Create or configure a GYB GCP project with keyless ADC service account setup."""
     opts = get_global_options(ctx)
     run_project_create(
         opts,
-        ProjectCreateOptions(force=force, headless=headless),
+        ProjectCreateOptions(force=force, headless=opts.headless, project_id=project_id),
     )
 
 
@@ -81,20 +81,12 @@ def project_create_command(
     default=False,
     help="Skip interactive confirmation prompt before deleting projects.",
 )
-@click.option(
-    "--headless",
-    "headless",
-    is_flag=True,
-    default=False,
-    help="Disable browser launch during bootstrap OAuth and prompt for redirect URL / code.",
-)
 @common_options
 @click.pass_context
 def project_delete_command(
     ctx: click.Context,
     project_filter: str,
     yes: bool,
-    headless: bool,
 ) -> None:
     """Delete matching GYB GCP projects."""
     opts = get_global_options(ctx)
@@ -103,7 +95,7 @@ def project_delete_command(
         ProjectDeleteOptions(
             project_filter=project_filter,
             yes=yes,
-            headless=headless,
+            headless=opts.headless,
         ),
     )
     if report.failed_project_ids:

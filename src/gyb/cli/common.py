@@ -122,6 +122,7 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
 
     no_http2 = bool(_get_recorded(store, "no_http2"))
     no_update_check = bool(_get_recorded(store, "no_update_check"))
+    headless = bool(_get_recorded(store, "headless"))
     debug = bool(_get_recorded(store, "debug"))
     quiet = bool(_get_recorded(store, "quiet"))
 
@@ -136,6 +137,7 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
         ca_file=ca_file,
         enable_http2=(not no_http2) and (not is_env_http2_disabled()),
         no_update_check=no_update_check,
+        headless=headless,
         debug=debug,
         quiet=quiet,
     )
@@ -264,6 +266,18 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         help="Skip the startup check for newer GYB releases.",
     ),
     click.option(
+        "--headless",
+        "headless",
+        is_flag=True,
+        default=None,
+        expose_value=False,
+        callback=_record_option,
+        help=(
+            "Disable browser launch during OAuth, print the full authorization URL, "
+            "and prompt for the redirect URL or verification code."
+        ),
+    ),
+    click.option(
         "--debug",
         "debug",
         is_flag=True,
@@ -321,18 +335,37 @@ def common_options(func: F) -> F:
     return cast(F, decorated)
 
 
+class ExpandedPath(click.Path):
+    """``click.Path`` subclass that consistently expands leading ``~`` to the user home dir."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("path_type", Path)
+        super().__init__(**kwargs)
+
+    def convert(
+        self,
+        value: Any,
+        param: click.Parameter | None,
+        ctx: click.Context | None,
+    ) -> Any:
+        converted = super().convert(value, param, ctx)
+        if isinstance(converted, Path):
+            return converted.expanduser()
+        return converted
+
+
 _REPORT_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
     click.option(
         "--report-file",
         "report_file",
-        type=click.Path(dir_okay=False, path_type=Path),
+        type=ExpandedPath(dir_okay=False),
         default=None,
         help="Write the HTML run report to this exact file path.",
     ),
     click.option(
         "--report-location",
         "report_location",
-        type=click.Path(file_okay=False, path_type=Path),
+        type=ExpandedPath(file_okay=False),
         default=None,
         help=(
             "Directory where the timestamped HTML run report is saved "
@@ -358,6 +391,7 @@ def report_options(func: F) -> F:
 
 
 __all__ = [
+    "ExpandedPath",
     "build_global_options",
     "common_options",
     "finalize_global_options",

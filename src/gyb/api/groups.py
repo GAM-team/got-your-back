@@ -21,8 +21,11 @@ from gyb.config.settings import load_extra_api_args
 
 GROUPS_API_NAME = "groupsmigration"
 GROUPS_API_VERSION = "v1"
-GROUPS_DEFAULT_MAX_BYTES = 25 * 1024 * 1024  # 25 MiB
+GROUPS_DEFAULT_MAX_BYTES = 25 * 1024 * 1024  # 25 MiB (26,214,400 bytes)
 GROUPS_RESUMABLE_CHUNK_BYTES = 4 * 1024 * 1024  # 4 MiB
+GROUPS_DEFAULT_INITIAL_RATE = 2.0
+GROUPS_DEFAULT_MIN_RATE = 0.25
+GROUPS_DEFAULT_MAX_RATE = 10.0
 
 _SIZE_RE = re.compile(r"^\s*(\d+)\s*([a-zA-Z]*)\s*$")
 _UNIT_MULTIPLIERS: dict[str, int] = {
@@ -110,7 +113,13 @@ class GroupsMigrationClient:
         )
         return cls(
             service,
-            limiter=limiter if limiter is not None else AdaptiveRateLimiter(initial_rate=10.0),
+            limiter=limiter
+            if limiter is not None
+            else AdaptiveRateLimiter(
+                initial_rate=GROUPS_DEFAULT_INITIAL_RATE,
+                min_rate=GROUPS_DEFAULT_MIN_RATE,
+                max_rate=GROUPS_DEFAULT_MAX_RATE,
+            ),
             extra_args=extra_args,
             max_retries=max_retries,
         )
@@ -163,6 +172,8 @@ class GroupsMigrationClient:
             limiter=self._limiter,
             max_retries=self._max_retries,
             soft_errors=soft_errors,
+            # Groups Migration frequently signals rate limits with HTTP 503.
+            throttle_status_codes=(503,),
         )
 
 

@@ -15,7 +15,7 @@ from typing import Any, TextIO, cast
 
 import click
 
-from gyb.actions import build_gmail_client, default_backup_folder, require_email
+from gyb.actions import build_gmail_client, default_backup_folder, reject_use_admin, require_email
 from gyb.api.concurrency import MAX_CONCURRENT_STREAMS, StreamItem
 from gyb.api.gmail import (
     GMAIL_DEFAULT_MAX_BYTES,
@@ -40,8 +40,10 @@ from gyb.reporting import (
 )
 from gyb.storage.labels import (
     clean_message_id_key,
+    compute_parent_labels,
     load_vault_metadata_maps,
     normalize_restore_labels,
+    sanitize_user_label_name,
 )
 from gyb.storage.mbox import MboxMessage, MboxReader, iter_mbox_or_eml_files
 from gyb.storage.mime import clean_message_headers
@@ -132,7 +134,12 @@ def _format_restore_summary(
 ) -> str:
     details: list[str] = []
     if skipped_already_restored:
-        details.append(f"{skipped_already_restored} already restored")
+        if restored == 0:
+            details.append(
+                f"{skipped_already_restored} already restored — pass --no-resume to re-import"
+            )
+        else:
+            details.append(f"{skipped_already_restored} already restored")
     if skipped_missing_files:
         details.append(f"{skipped_missing_files} missing file(s)")
     if skipped_errors:
@@ -196,7 +203,7 @@ class _TargetLabelCache:
                 self._user_by_lower[lbl.name.lower()] = lbl
                 self._existing_user_names.add(lbl.name)
 
-    def _ensure_user_label(self, name: str) -> GmailLabel:
+    def _ensure_user_label(self, name: str, *, allow_fallback: bool = True) -> GmailLabel:
         lower_key = name.lower()
         existing = self._user_by_lower.get(lower_key)
         if existing is not None:
@@ -208,13 +215,31 @@ class _TargetLabelCache:
             is_dup = exc.status_code == 409 or (
                 exc.reason is not None and exc.reason.lower() in {"duplicate", "alreadyexists"}
             )
-            if not is_dup:
-                raise
-            self._refresh_from_server()
-            resolved = self._user_by_lower.get(lower_key)
-            if resolved is None:
-                raise
-            return resolved
+            if is_dup:
+                self._refresh_from_server()
+                resolved = self._user_by_lower.get(lower_key)
+                if resolved is None:
+                    raise
+                return resolved
+
+            is_invalid_label = exc.status_code == 400 and (
+                (exc.reason is not None and exc.reason.lower() in {"invalidargument", "badrequest"})
+                or "invalid label" in str(exc).lower()
+            )
+            if allow_fallback and is_invalid_label and not name.startswith("_"):
+                fallback_name = sanitize_user_label_name(f"_{name}")
+                if fallback_name and fallback_name.lower() != lower_key:
+                    sys.stderr.write(
+                        f"WARNING: Gmail rejected label {name!r} ({exc}); "
+                        f"retrying as {fallback_name!r}.\n"
+                    )
+                    sys.stderr.flush()
+                    for parent in compute_parent_labels(fallback_name):
+                        self._ensure_user_label(parent, allow_fallback=False)
+                    created = self._ensure_user_label(fallback_name, allow_fallback=False)
+                    self._user_by_lower[lower_key] = created
+                    return created
+            raise
 
         self._user_by_lower[lower_key] = created
         self._existing_user_names.add(created.name)
@@ -580,9 +605,10 @@ def run_restore(
 ) -> RestoreReport:
     """Restore messages from a GYB SQLite backup folder into a Gmail mailbox."""
     started_at = dt.datetime.now(dt.UTC).astimezone()
+    reject_use_admin(opts, command_name="restore")
     email_addr = require_email(opts, command_name="restore")
     folder = (
-        restore_opts.folder
+        restore_opts.folder.expanduser()
         if restore_opts.folder is not None
         else default_backup_folder(email_addr)
     )
@@ -652,7 +678,19 @@ def run_restore(
         total_examined = 0
         skipped_already_restored = 0
         skipped_missing_files = 0
+        vault_deleted_count = 0
         missing_failures: list[MessageFailure] = []
+
+        if restore_opts.vault:
+            emit(
+                "Note: --vault enabled (deleted=True) — restored messages are hidden from "
+                "Gmail search/All Mail and visible only in Google Vault."
+            )
+        elif restore_opts.strip_labels and not restore_opts.label_restored:
+            emit(
+                "Note: --strip-labels removes INBOX and all other labels — restored messages "
+                "will appear in 'All Mail' (not Inbox)."
+            )
 
         for msg in repo.iter_messages_for_restore():
             total_examined += 1
@@ -690,6 +728,8 @@ def run_restore(
                 )
 
             label_ids, is_deleted = label_cache.resolve(msg.labels, restore_opts)
+            if is_deleted and not restore_opts.vault:
+                vault_deleted_count += 1
             # Gmail's users.messages.import rejects body["threadId"] ("threadId not allowed");
             # Gmail threads imported messages automatically from RFC 2822 headers.
             uploader.enqueue(
@@ -704,6 +744,11 @@ def run_restore(
             )
 
         uploader.flush()
+        if vault_deleted_count:
+            emit(
+                f"Note: {vault_deleted_count} message(s) carried Vault '^DELETED' metadata "
+                "and were imported with deleted=True (hidden from Gmail UI, visible only in Vault)."
+            )
         prog.finish(
             _format_restore_summary(
                 email_addr,
@@ -766,9 +811,10 @@ def run_restore_mbox(
 ) -> RestoreReport:
     """Restore messages from ``.mbox``, ``.mbx``, and ``.eml`` files (including Vault & Takeout)."""
     started_at = dt.datetime.now(dt.UTC).astimezone()
+    reject_use_admin(opts, command_name="restore-mbox")
     email_addr = require_email(opts, command_name="restore-mbox")
     folder = (
-        restore_opts.folder
+        restore_opts.folder.expanduser()
         if restore_opts.folder is not None
         else default_backup_folder(email_addr)
     )
@@ -801,6 +847,8 @@ def run_restore_mbox(
         xml_labels, csv_labels = load_vault_metadata_maps(folder)
 
     mbox_files = list(iter_mbox_or_eml_files(folder))
+    if not mbox_files:
+        raise ConfigError(f"No .mbox, .mbx, or .eml files found in: {folder}")
     resume_root = folder if folder.is_dir() else folder.parent
     resume_path = resolve_resume_db_path(
         resume_root,
@@ -835,6 +883,18 @@ def run_restore_mbox(
 
         total_examined = 0
         skipped_already_restored = 0
+        vault_deleted_count = 0
+
+        if restore_opts.vault:
+            emit(
+                "Note: --vault enabled (deleted=True) — restored messages are hidden from "
+                "Gmail search/All Mail and visible only in Google Vault."
+            )
+        elif restore_opts.strip_labels and not restore_opts.label_restored:
+            emit(
+                "Note: --strip-labels removes INBOX and all other labels — restored messages "
+                "will appear in 'All Mail' (not Inbox)."
+            )
 
         for mbox_file in mbox_files:
             emit(f"Restoring from {mbox_file}")
@@ -877,6 +937,8 @@ def run_restore_mbox(
                         )
 
                     label_ids, is_deleted = label_cache.resolve(raw_labels_str, restore_opts)
+                    if is_deleted and not restore_opts.vault:
+                        vault_deleted_count += 1
                     active_pct[0] = int(reader.progress_fraction * 100)
                     source_desc = (
                         str(mbox_file)
@@ -897,6 +959,11 @@ def run_restore_mbox(
 
                 uploader.flush()
 
+        if vault_deleted_count:
+            emit(
+                f"Note: {vault_deleted_count} message(s) carried Vault '^DELETED' metadata "
+                "and were imported with deleted=True (hidden from Gmail UI, visible only in Vault)."
+            )
         prog.finish(
             _format_restore_summary(
                 email_addr,

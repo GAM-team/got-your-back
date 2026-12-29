@@ -72,6 +72,7 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "GESENDET": "SENT",
         "MARKIERT": "STARRED",
         "PAPIERKORB": "TRASH",
+        "UNGELESEN": "UNREAD",
         "WICHTIG": "IMPORTANT",
         # et (10/73)
         "POSTKAST": "INBOX",
@@ -85,13 +86,20 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "BIN": "TRASH",
         "DRAFTS": "DRAFT",
         "SENT MAIL": "SENT",
-        # en (12/73)
+        # en (12/73) & Google Takeout English category labels
+        "CATEGORY PERSONAL": "CATEGORY_PERSONAL",
+        "CATEGORY SOCIAL": "CATEGORY_SOCIAL",
+        "CATEGORY PROMOTIONS": "CATEGORY_PROMOTIONS",
+        "CATEGORY UPDATES": "CATEGORY_UPDATES",
+        "CATEGORY FORUMS": "CATEGORY_FORUMS",
         # es (13/73)
         "RECIBIDOS": "INBOX",
         "BORRADORES": "DRAFT",
         "DESTACADOS": "STARRED",
         "ENVIADOS": "SENT",
         "IMPORTANTES": "IMPORTANT",
+        "NO LEÍDOS": "UNREAD",
+        "NO LEIDOS": "UNREAD",
         "PAPELERA": "TRASH",
         # es-419 (14/73)
         # eu (15/73)
@@ -112,6 +120,8 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "BROUILLONS": "DRAFT",
         "CORBEILLE": "TRASH",
         "MESSAGES ENVOYÉS": "SENT",
+        "NON LU": "UNREAD",
+        "NON LUS": "UNREAD",
         "SUIVIS": "STARRED",
         # fr-CA (18/73)
         "FAVORIS": "STARRED",
@@ -141,6 +151,7 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "POSTA IN ARRIVO": "INBOX",
         "BOZZE": "DRAFT",
         "CESTINO": "TRASH",
+        "DA LEGGERE": "UNREAD",
         "IMPORTANTI": "IMPORTANT",
         "POSTA INVIATA": "SENT",
         "SPECIALI": "STARRED",
@@ -196,6 +207,7 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "BELANGRIJK": "IMPORTANT",
         "CONCEPTEN": "DRAFT",
         "MET STER": "STARRED",
+        "ONGELEZEN": "UNREAD",
         "PRULLENBAK": "TRASH",
         "VERZONDEN BERICHTEN": "SENT",
         # pl (31/73)

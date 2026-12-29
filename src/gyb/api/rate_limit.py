@@ -310,6 +310,7 @@ def execute_with_retry(
     soft_errors: Literal[False] = False,
     retry_status_codes: Collection[int] = (),
     retry_reasons: Collection[str] = (),
+    throttle_status_codes: Collection[int] = (),
     throw_reasons: Collection[str] = (),
 ) -> T: ...
 
@@ -324,6 +325,7 @@ def execute_with_retry(
     soft_errors: Literal[True],
     retry_status_codes: Collection[int] = (),
     retry_reasons: Collection[str] = (),
+    throttle_status_codes: Collection[int] = (),
     throw_reasons: Collection[str] = (),
 ) -> T | None: ...
 
@@ -338,6 +340,7 @@ def execute_with_retry(
     soft_errors: bool,
     retry_status_codes: Collection[int] = (),
     retry_reasons: Collection[str] = (),
+    throttle_status_codes: Collection[int] = (),
     throw_reasons: Collection[str] = (),
 ) -> T | None: ...
 
@@ -351,6 +354,7 @@ def execute_with_retry(
     soft_errors: bool = False,
     retry_status_codes: Collection[int] = (),
     retry_reasons: Collection[str] = (),
+    throttle_status_codes: Collection[int] = (),
     throw_reasons: Collection[str] = (),
 ) -> T | None:
     """Execute a Google API callable with AIMD pacing and equal-jitter exponential backoff."""
@@ -374,7 +378,7 @@ def execute_with_retry(
                     reason=info.reason,
                 ) from exc
 
-            if is_throttle_error(info):
+            if is_throttle_error(info) or info.status_code in throttle_status_codes:
                 if attempt < max_retries:
                     wait_s = limiter.record_throttle(
                         attempt,

@@ -16,7 +16,7 @@ from gyb.actions.inspect_mailbox import (
 )
 from gyb.actions.purge import PurgeOptions, run_purge
 from gyb.api.concurrency import MAX_CONCURRENT_STREAMS
-from gyb.cli.common import common_options, get_global_options
+from gyb.cli.common import ExpandedPath, common_options, get_global_options
 from gyb.exceptions import PartialFailureError
 
 
@@ -58,7 +58,7 @@ def count_command(
     "--folder",
     "--local-folder",
     "folder",
-    type=click.Path(file_okay=False, path_type=Path),
+    type=ExpandedPath(file_okay=False),
     default=None,
     help="Existing backup directory to inspect read-only (default: GYB-GMail-Backup-<email>).",
 )
