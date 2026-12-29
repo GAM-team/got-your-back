@@ -71,19 +71,6 @@ def _get_modern_httplib2_version() -> str:
         return str(raw) if raw else "unknown"
 
 
-def detect_ssl_library(openssl_version: str | None = None) -> str:
-    """Identify the active TLS backend (BoringSSL, LibreSSL, OpenSSL, or Unknown)."""
-    banner = (openssl_version if openssl_version is not None else ssl.OPENSSL_VERSION).strip()
-    lower = banner.lower()
-    if "boringssl" in lower:
-        return "BoringSSL"
-    if "libressl" in lower:
-        return "LibreSSL"
-    if "openssl" in lower:
-        return "OpenSSL"
-    return banner.split()[0] if banner else "Unknown"
-
-
 def build_user_agent() -> str:
     """Build the GYB User-Agent string with Python, SSL, and modern-httplib2 versions."""
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
@@ -342,15 +329,13 @@ def create_http(
 
 @dataclass(slots=True, frozen=True)
 class TlsProbeResult:
-    """Negotiated TLS protocol, cipher, and SSL backend diagnostics."""
+    """Negotiated TLS protocol and cipher diagnostics."""
 
     host: str
     port: int
     tls_version: str | None
     cipher_name: str | None
     cipher_bits: int | None
-    openssl_version: str
-    ssl_library: str
     mtls_enabled: bool
 
 
@@ -395,7 +380,6 @@ def probe_tls_connection(
 
     cipher_name: str | None = cipher_info[0] if cipher_info else None
     cipher_bits: int | None = cipher_info[2] if cipher_info else None
-    openssl_banner = ssl.OPENSSL_VERSION
 
     return TlsProbeResult(
         host=target_host,
@@ -403,8 +387,6 @@ def probe_tls_connection(
         tls_version=negotiated_version,
         cipher_name=cipher_name,
         cipher_bits=cipher_bits,
-        openssl_version=openssl_banner,
-        ssl_library=detect_ssl_library(openssl_banner),
         mtls_enabled=mtls_active,
     )
 
@@ -509,7 +491,6 @@ __all__ = [
     "build_google_service",
     "build_user_agent",
     "create_http",
-    "detect_ssl_library",
     "get_mtls_cert_paths",
     "get_mtls_client_options",
     "is_env_http2_disabled",

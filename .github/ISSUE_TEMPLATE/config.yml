@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: GYB Discussion Forum (Google Group)
+    url: https://groups.google.com/g/got-your-back
+    about: Ask "How do I..." questions, discuss Google Workspace workflows, or get community support.
+  - name: GYB 1.9x to 2.0 Migration Guide
+    url: https://github.com/GAM-team/got-your-back/blob/main/MIGRATING.md
+    about: Side-by-side 1.98 -> 2.0 command mapping, SQLite upgrades, and keyless ADC setup.

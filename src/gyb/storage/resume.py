@@ -40,6 +40,16 @@ def resolve_resume_db_path(
     return base_config / "resume" / f"{folder_hash}-{filename}"
 
 
+def mbox_resume_keys(root: Path, file_path: Path, index_1based: int) -> tuple[str, tuple[str, ...]]:
+    """Compute canonical relative POSIX MD5 resume key and legacy 1.9x absolute keys."""
+    rel_posix = file_path.name if root.is_file() else file_path.relative_to(root).as_posix()
+    rel_key = hashlib.md5(f"{rel_posix}-{index_1based}".encode()).hexdigest()[:25]
+    legacy_raw = hashlib.md5(f"{file_path}-{index_1based}".encode()).hexdigest()[:25]
+    legacy_resolved = hashlib.md5(f"{file_path.resolve()}-{index_1based}".encode()).hexdigest()[:25]
+    legacy_keys = tuple(dict.fromkeys((legacy_raw, legacy_resolved)))
+    return rel_key, legacy_keys
+
+
 class RestoreResumeStore:
     """SQLite store tracking restored item keys for resumable restores."""
 
@@ -137,33 +147,22 @@ class RestoreResumeStore:
         rows = self._conn.execute("SELECT item_key FROM restored_items").fetchall()
         return {str(row[0]) for row in rows}
 
-    def is_restored(self, item_key: str) -> bool:
-        """Return ``True`` if ``item_key`` has already been restored."""
-        row = self._conn.execute(
-            "SELECT 1 FROM restored_items WHERE item_key = ?",
-            (item_key,),
-        ).fetchone()
-        return row is not None
-
     def mark_restored(
         self,
         item_key: str,
         gmail_id: str | None = None,
-        *,
-        commit: bool = True,
     ) -> None:
         """Record ``item_key`` (and optional restored ``gmail_id``) as completed."""
         now_ms = int(time.time() * 1000)
-        self._conn.execute(
-            """
-            INSERT OR REPLACE INTO restored_items (
-                item_key, restored_gmail_id, restored_at_ms
-            ) VALUES (?, ?, ?)
-            """,
-            (item_key, gmail_id, now_ms),
-        )
-        if commit:
-            self._conn.commit()
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO restored_items (
+                    item_key, restored_gmail_id, restored_at_ms
+                ) VALUES (?, ?, ?)
+                """,
+                (item_key, gmail_id, now_ms),
+            )
 
     def mark_restored_batch(self, items: Sequence[tuple[str, str | None]]) -> None:
         """Record a batch of ``(item_key, gmail_id)`` entries in a single transaction."""
@@ -180,18 +179,10 @@ class RestoreResumeStore:
                 [(key, gid, now_ms) for key, gid in items],
             )
 
-    def commit(self) -> None:
-        """Flush any uncommitted ``mark_restored(..., commit=False)`` writes."""
-        self._conn.commit()
-
-    def count(self) -> int:
-        """Return the total number of restored items tracked."""
-        row = self._conn.execute("SELECT COUNT(*) FROM restored_items").fetchone()
-        return int(row[0]) if row is not None else 0
-
 
 __all__ = [
     "RESUME_SCHEMA_VERSION",
     "RestoreResumeStore",
+    "mbox_resume_keys",
     "resolve_resume_db_path",
 ]

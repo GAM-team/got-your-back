@@ -51,12 +51,8 @@ class EstimateOptions:
     search: str = "-is:chat"
     spam_trash: bool = False
     max_streams: int = DEFAULT_ESTIMATE_MAX_STREAMS
-    read_only: bool = False
-    batch_size: int | None = None
 
     def __post_init__(self) -> None:
-        if self.batch_size is not None:
-            object.__setattr__(self, "max_streams", self.batch_size)
         if not (1 <= self.max_streams <= MAX_CONCURRENT_STREAMS):
             raise ConfigError(
                 f"--max-streams must be between 1 and {MAX_CONCURRENT_STREAMS}, "

@@ -124,10 +124,6 @@ class GroupsMigrationClient:
             max_retries=max_retries,
         )
 
-    @property
-    def service(self) -> Any:
-        return self._service
-
     def get_max_message_bytes(self) -> int:
         """Return ``archive.insert`` ``mediaUpload.maxSize`` from discovery, or 25 MiB."""
         root_desc: Any = getattr(self._service, "_rootDesc", None)
@@ -148,9 +144,7 @@ class GroupsMigrationClient:
         self,
         group_id: str,
         raw_bytes: bytes,
-        *,
-        soft_errors: bool = False,
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any]:
         """Upload an RFC 822 message into a Workspace Group archive via resumable upload."""
         max_bytes = self.get_max_message_bytes()
         self._limiter.acquire_upload_gate(len(raw_bytes), max_bytes=max_bytes)
@@ -171,7 +165,6 @@ class GroupsMigrationClient:
             _upload,
             limiter=self._limiter,
             max_retries=self._max_retries,
-            soft_errors=soft_errors,
             # Groups Migration frequently signals rate limits with HTTP 503.
             throttle_status_codes=(503,),
         )

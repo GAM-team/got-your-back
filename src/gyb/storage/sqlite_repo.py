@@ -329,30 +329,6 @@ class SqliteBackupRepository(BackupRepository):
                 f"or use restore to import into another account."
             )
 
-    def has_gmail_id(self, gmail_id: str) -> bool:
-        if self._is_legacy_ro:
-            if not self._legacy_has_uids:
-                return False
-            row = self._conn.execute(
-                """
-                SELECT m.message_filename
-                FROM uids u
-                JOIN messages m ON m.message_num = u.message_num
-                WHERE u.uid = ?
-                """,
-                (gmail_id,),
-            ).fetchone()
-        else:
-            row = self._conn.execute(
-                "SELECT rel_path FROM messages WHERE gmail_id = ?",
-                (gmail_id,),
-            ).fetchone()
-
-        if row is None or row[0] is None:
-            return False
-        rel_path = normalize_rel_path(str(row[0]))
-        return (self.folder / rel_path).is_file()
-
     def existing_gmail_ids(self, candidates: Iterable[str]) -> set[str]:
         candidate_list = list(dict.fromkeys(candidates))
         if not candidate_list:

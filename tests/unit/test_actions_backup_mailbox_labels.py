@@ -257,8 +257,8 @@ class TestSharedActionHelpers:
             calls.append("oauth")
             return "oauth-creds"
 
-        monkeypatch.setattr("gyb.actions.get_adc_credentials", fake_adc)
-        monkeypatch.setattr("gyb.actions.get_oauth_credentials", fake_oauth)
+        monkeypatch.setattr("gyb.actions._common.get_adc_credentials", fake_adc)
+        monkeypatch.setattr("gyb.actions._common.get_oauth_credentials", fake_oauth)
 
         # Explicit ADC
         captured_adc_scopes: list[tuple[str, ...]] = []
@@ -268,7 +268,7 @@ class TestSharedActionHelpers:
             captured_adc_scopes.append(tuple(scopes))
             return "adc-creds"
 
-        monkeypatch.setattr("gyb.actions.get_adc_credentials", fake_adc_capture)
+        monkeypatch.setattr("gyb.actions._common.get_adc_credentials", fake_adc_capture)
 
         res_adc = resolve_credentials(
             GlobalOptions(email="u@e.com", auth_mode=AuthMode.ADC, config_dir=isolated_env),
@@ -337,7 +337,7 @@ class TestBackupActionUnit:
         lines: list[str] = []
         report = run_backup(
             opts,
-            BackupOptions(folder=folder, batch_size=5),
+            BackupOptions(folder=folder, max_streams=5),
             gmail=fake,  # type: ignore[arg-type]
             output_fn=lines.append,
         )
@@ -358,7 +358,7 @@ class TestBackupActionUnit:
 
         report2 = run_backup(
             opts,
-            BackupOptions(folder=folder, batch_size=5, fast_incremental=False),
+            BackupOptions(folder=folder, max_streams=5, fast_incremental=False),
             gmail=fake,  # type: ignore[arg-type]
             output_fn=lines.append,
         )
@@ -374,7 +374,7 @@ class TestBackupActionUnit:
         fake.messages["aaaaaaaaaaaaaaaa"]["labelIds"] = ["SENT"]
         report3 = run_backup(
             opts,
-            BackupOptions(folder=folder, batch_size=5, fast_incremental=True),
+            BackupOptions(folder=folder, max_streams=5, fast_incremental=True),
             gmail=fake,  # type: ignore[arg-type]
             output_fn=lines.append,
         )
@@ -394,7 +394,7 @@ class TestBackupActionUnit:
         opts = GlobalOptions(email="alice@example.com", config_dir=tmp_path / "cfg")
         report = run_backup(
             opts,
-            BackupOptions(folder=folder, batch_size=10, memory_limit_mb=1),
+            BackupOptions(folder=folder, max_streams=10, memory_limit_mb=1),
             gmail=fake,  # type: ignore[arg-type]
             output_fn=lambda _: None,
         )

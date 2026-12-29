@@ -14,7 +14,7 @@ OPTIONS:
    -p      Profile update (true, false). Should script add gyb command to environment. Default is true.
    -u      Admin user email address to use with GYB. Default is to prompt.
    -r      Regular user email address. Used to test service account access to user data. Default is to prompt.
-   -v      Version to install (latest, prerelease, draft, 3.8, etc). Default is latest.
+   -v      Version to install (latest, prerelease, draft, 2.2026.1229.1430, etc). Default is latest.
 EOF
 }
 
@@ -123,6 +123,10 @@ case $myos in
       this_macos_ver=$osversion
     fi
     echo_green "You are running MacOS ${this_macos_ver} on ${myarch}"
+    if ! version_gt "$this_macos_ver" "15.0"; then
+      echo_red "ERROR: Pre-built GYB macOS binaries require macOS 15 (Sequoia) or newer (oldest Apple-supported release). Looks like you're running macOS ${this_macos_ver}. Please install GYB from Python source (Python 3.11+) instead. Exiting."
+      exit 1
+    fi
     case $myarch in
       arm64|aarch64) gybfile="macos-aarch64.tar.xz";;
       *)
@@ -139,7 +143,9 @@ esac
 if [ "$gybversion" == "latest" -o "$gybversion" == "prerelease" -o "$gybversion" == "draft" ]; then
   release_url="https://api.github.com/repos/GAM-team/got-your-back/releases"
 else
-  release_url="https://api.github.com/repos/GAM-team/got-your-back/releases/tags/v$gybversion"
+  normalized_ver="${gybversion#v}"
+  normalized_ver="${normalized_ver#V}"
+  release_url="https://api.github.com/repos/GAM-team/got-your-back/releases/tags/v${normalized_ver}"
 fi
 
 if [ -z ${GHCLIENT+x} ]; then
@@ -149,7 +155,7 @@ else
 fi
 
 echo_yellow "Checking GitHub URL $release_url for $gybversion GYB release ($check_type)..."
-release_json=$(curl -s $GHCLIENT $release_url 2>&1 /dev/null)
+release_json=$(curl -s $GHCLIENT "$release_url")
 
 echo_yellow "Getting file and download URL..."
 # Python is sadly the nearest to universal way to safely handle JSON with Bash
@@ -343,7 +349,8 @@ while $project_created; do
       fi
       ;;
      [Nn]*)
-       echo -e "\nYou can authorize a service account later by running:\n\ngyb auth check-service-account -e $regularuser -s\n"
+       example_user="${regularuser:-<user@yourdomain.com>}"
+       echo -e "\nYou can authorize a service account later by running:\n\ngyb auth check-service-account -e ${example_user} -s\n"
        break
        ;;
      *)

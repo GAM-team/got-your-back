@@ -18,8 +18,6 @@ from gyb.cli import (
     common_options,
     format_bytes,
     get_global_options,
-    register_command,
-    register_commands,
 )
 from gyb.config import AuthMode, GlobalOptions, TlsVersion
 from gyb.exceptions import AccountMismatchError, MissingClientSecretsError
@@ -85,7 +83,7 @@ class TestSharedOptionsMerging:
             captured.append(opts)
             click.echo(f"search={search}")
 
-        register_command(probe_cmd)
+        cli.add_command(probe_cmd)
 
         ca_file = tmp_path / "ca.pem"
         ca_file.write_text("pem", encoding="utf-8")
@@ -183,7 +181,7 @@ class TestSharedOptionsMerging:
         def check_cmd(ctx: click.Context) -> None:
             captured.append(get_global_options(ctx))
 
-        register_commands([check_cmd])
+        cli.add_command(check_cmd)
 
         # Root CLI flag must beat envvar even when subcommand also binds envvar
         res = cli_runner.invoke(
@@ -216,7 +214,7 @@ class TestSharedOptionsMerging:
         def noop_cmd() -> None:
             pass
 
-        register_command(noop_cmd)
+        cli.add_command(noop_cmd)
 
         conflict_auth = cli_runner.invoke(
             cli, ["-s", "noop", "--auth-mode", "oauth", "--no-update-check"]
@@ -257,7 +255,7 @@ class TestSharedOptionsMerging:
         def run_cmd() -> None:
             click.echo("ok")
 
-        register_command(run_cmd)
+        cli.add_command(run_cmd)
         result = cli_runner.invoke(cli, ["run", "--no-update-check"])
         assert result.exit_code == 0
         assert calls == [True]
@@ -286,7 +284,7 @@ class TestErrorAndInterruptHandling:
         def fail_cmd() -> None:
             raise exc
 
-        register_command(fail_cmd)
+        cli.add_command(fail_cmd)
         result = cli_runner.invoke(cli, ["fail", "--no-update-check"])
         assert result.exit_code == expected_code
         assert f"ERROR: {exc}" in result.output
@@ -302,7 +300,7 @@ class TestErrorAndInterruptHandling:
         def interrupt_cmd() -> None:
             raise KeyboardInterrupt
 
-        register_command(interrupt_cmd)
+        cli.add_command(interrupt_cmd)
         result = cli_runner.invoke(cli, ["interrupt", "--no-update-check"])
         assert result.exit_code == 4
 

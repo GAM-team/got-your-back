@@ -20,20 +20,14 @@ def test_fresh_resume_store_lifecycle(tmp_path: Path) -> None:
     assert db_path == tmp_path / "target@example.com-restored.sqlite"
 
     with RestoreResumeStore(db_path) as store:
-        assert store.count() == 0
         assert store.completed_keys() == set()
-        assert store.is_restored("1") is False
 
         store.mark_restored("1", "gmail_id_1")
         store.mark_restored_batch([("2", "gmail_id_2"), ("3", None)])
-        assert store.count() == 3
-        assert store.is_restored("1") is True
-        assert store.is_restored("3") is True
         assert store.completed_keys() == {"1", "2", "3"}
 
         # --no-resume resets cleanly
         store.reset()
-        assert store.count() == 0
         assert store.completed_keys() == set()
 
     conn = sqlite3.connect(db_path)
@@ -68,9 +62,8 @@ def test_auto_upgrade_legacy_19x_resume_db(
     with RestoreResumeStore(db_path) as store:
         expected = {str(k) for k in sample_keys}
         assert store.completed_keys() == expected
-        assert store.count() == len(expected)
         store.mark_restored("new-key", "gid-99")
-        assert store.is_restored("new-key") is True
+        assert "new-key" in store.completed_keys()
 
     conn = sqlite3.connect(db_path)
     try:
@@ -102,7 +95,7 @@ def test_read_only_source_places_resume_db_in_config_dir(tmp_path: Path) -> None
     # Source folder remains completely untouched when opening the resume store
     with RestoreResumeStore(ro_path) as store:
         store.mark_restored("42", "gid42")
-        assert store.is_restored("42") is True
+        assert "42" in store.completed_keys()
     assert list(source_folder.iterdir()) == []
 
 

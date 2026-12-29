@@ -12,14 +12,15 @@ import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, TextIO
+from typing import BinaryIO
 
 import click
 
 from gyb.actions import default_backup_folder
-from gyb.cli.output import ProgressReporter, format_bytes
+from gyb.cli.output import ProgressReporter, print_error
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ConfigError, StorageError
+from gyb.formatting import format_bytes
 from gyb.reporting import (
     MessageFailure,
     ReportOptions,
@@ -280,12 +281,6 @@ class _AtomicMboxWriter:
             self._current_final = None
 
 
-def _print_error_notice(message: str, *, stream: TextIO | None = None) -> None:
-    target = sys.stderr if stream is None else stream
-    target.write(f"ERROR: {message}\n")
-    target.flush()
-
-
 def _resolve_folder(opts: GlobalOptions, explicit_folder: Path | None) -> Path:
     if explicit_folder is not None:
         return explicit_folder.expanduser()
@@ -373,30 +368,15 @@ def run_export_mbox(
                     continue
 
                 eml_path = folder / msg.rel_path
-                if not eml_path.is_file():
-                    skipped_missing_files += 1
-                    err_msg = f"file {eml_path} does not exist for message {msg.id}; skipping."
-                    failures.append(
-                        MessageFailure(
-                            category="missing_file",
-                            location=str(eml_path),
-                            error_response=err_msg,
-                            likely_cause=diagnose_failure(
-                                category="missing_file",
-                                error_message=err_msg,
-                            ),
-                            message_id=msg.rfc822_msgid,
-                            size_bytes=msg.size_bytes,
-                        )
-                    )
-                    _print_error_notice(err_msg)
-                    continue
-
                 try:
                     raw_bytes = repo.read_raw_message(msg)
                 except StorageError as exc:
                     skipped_missing_files += 1
-                    err_msg = str(exc)
+                    err_msg = (
+                        f"file {eml_path} does not exist for message {msg.id}; skipping."
+                        if "not found" in str(exc).lower()
+                        else str(exc)
+                    )
                     failures.append(
                         MessageFailure(
                             category="missing_file",
@@ -410,7 +390,7 @@ def run_export_mbox(
                             size_bytes=msg.size_bytes,
                         )
                     )
-                    _print_error_notice(err_msg)
+                    print_error(err_msg)
                     continue
 
                 record = format_message_for_mbox(
@@ -484,7 +464,7 @@ def run_export_mbox(
             report_opts,
         )
     except OSError as exc:
-        _print_error_notice(f"Failed to write HTML run report: {exc}")
+        print_error(f"Failed to write HTML run report: {exc}")
 
     if report_path is not None and not opts.quiet:
         output_fn(f"HTML report written to: {report_path}")

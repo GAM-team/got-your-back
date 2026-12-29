@@ -10,21 +10,21 @@ from pathlib import Path
 from typing import Any, cast
 
 import click
-import google.auth
 import google.auth.exceptions
-import google.auth.iam
 import google_auth_httplib2
 from google.oauth2 import service_account
 from google.oauth2.credentials import Credentials
 
 from gyb.actions import create_action_http, is_readonly_scope_enabled, require_email
 from gyb.api.rate_limit import AdaptiveRateLimiter, execute_with_retry
-from gyb.api.transport import GybHttp, build_google_service, is_mtls_enabled
+from gyb.api.transport import GybHttp, build_google_service
 from gyb.auth.adc import (
     ADC_IAM_SCOPES,
+    create_delegated_credentials,
     detect_legacy_service_account_file,
     format_legacy_migration_message,
     load_adc_source_credentials,
+    resolve_service_account_email,
 )
 from gyb.auth.oauth import (
     CLIENT_SECRETS_FILENAME,
@@ -41,8 +41,6 @@ from gyb.auth.scopes import (
     scopes_for_preset,
 )
 from gyb.auth.store import (
-    DEFAULT_OAUTH_TOKEN_URI,
-    MTLS_OAUTH_TOKEN_URI,
     legacy_cfg_path,
     load_token,
     token_file_path,
@@ -55,7 +53,6 @@ from gyb.exceptions import (
     DelegationCheckFailedError,
     LegacyServiceAccountFileError,
     TokenRefreshError,
-    TransportError,
 )
 
 ADMIN_DWD_BASE_URL = "https://admin.google.com/ac/owl/domainwidedelegation"
@@ -108,7 +105,6 @@ class CheckServiceAccountReport:
     client_id: str
     results: tuple[ScopeCheckResult, ...]
     all_passed: bool
-    dwd_url: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -242,48 +238,6 @@ def run_auth_revoke(
     return AuthRevokeReport(email=actor_email, revoked=revoked)
 
 
-def _refresh_adc_creds(credentials: Any, auth_request: Any) -> None:
-    try:
-        credentials.refresh(auth_request)
-    except google.auth.exceptions.RefreshError as exc:
-        raise TokenRefreshError(f"Failed to refresh ADC credentials: {exc}") from exc
-    except google.auth.exceptions.TransportError as exc:
-        raise TransportError(f"Network error while refreshing ADC credentials: {exc}") from exc
-
-
-def _resolve_sa_email_from_source(
-    source_creds: Any,
-    *,
-    explicit_sa_email: str | None,
-    config_dir: Path,
-    auth_request: Any,
-    allow_refresh: bool = True,
-) -> str | None:
-    if explicit_sa_email and explicit_sa_email.strip():
-        return explicit_sa_email.strip()
-
-    raw_sa = getattr(source_creds, "service_account_email", None)
-    if isinstance(raw_sa, str):
-        stripped = raw_sa.strip()
-        if stripped and stripped.lower() != "default":
-            return stripped
-        if stripped.lower() == "default" and allow_refresh:
-            _refresh_adc_creds(source_creds, auth_request)
-            refreshed_sa = getattr(source_creds, "service_account_email", None)
-            if (
-                isinstance(refreshed_sa, str)
-                and refreshed_sa.strip()
-                and refreshed_sa.strip().lower() != "default"
-            ):
-                return refreshed_sa.strip()
-
-    project_cfg = load_project_config(config_dir)
-    if project_cfg.service_account_email:
-        return project_cfg.service_account_email
-
-    return None
-
-
 def _read_gac_client_id() -> str | None:
     gac_path_raw = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
     if not gac_path_raw:
@@ -356,56 +310,6 @@ def _resolve_sa_client_id(
     return "unknown-service-account"
 
 
-def _create_delegated_credentials(
-    source_creds: Any,
-    *,
-    sa_email: str | None,
-    target_email: str,
-    scopes: list[str],
-    auth_request: Any,
-) -> service_account.Credentials:
-    if isinstance(source_creds, service_account.Credentials):
-        sa_any: Any = source_creds
-        delegated = cast(
-            service_account.Credentials,
-            sa_any.with_scopes(scopes).with_subject(target_email),
-        )
-        _refresh_adc_creds(delegated, auth_request)
-        return delegated
-
-    if not sa_email:
-        raise AuthError(
-            "Application Default Credentials do not include a service account email. "
-            "Specify --service-account-email <sa@project.iam.gserviceaccount.com> "
-            "or set GYB_SERVICE_ACCOUNT_EMAIL (or configure [project].service_account_email "
-            "in config.toml)."
-        )
-
-    if not getattr(source_creds, "valid", False) or not getattr(source_creds, "token", None):
-        _refresh_adc_creds(source_creds, auth_request)
-
-    signer_cls: Any = google.auth.iam.Signer
-    iam_signer = signer_cls(
-        request=auth_request,
-        credentials=source_creds,
-        service_account_email=sa_email,
-    )
-    token_uri = MTLS_OAUTH_TOKEN_URI if is_mtls_enabled() else DEFAULT_OAUTH_TOKEN_URI
-    sa_cls: Any = service_account.Credentials
-    delegated = cast(
-        service_account.Credentials,
-        sa_cls(
-            signer=iam_signer,
-            service_account_email=sa_email,
-            token_uri=token_uri,
-            scopes=scopes,
-            subject=target_email,
-        ),
-    )
-    _refresh_adc_creds(delegated, auth_request)
-    return delegated
-
-
 def run_check_service_account(
     opts: GlobalOptions,
     *,
@@ -442,7 +346,7 @@ def run_check_service_account(
             "Workload Identity Federation, GOOGLE_APPLICATION_CREDENTIALS, or 'gyb project create'."
         ) from exc
 
-    sa_email = _resolve_sa_email_from_source(
+    sa_email = resolve_service_account_email(
         source_creds,
         explicit_sa_email=opts.service_account_email,
         config_dir=opts.config_dir,
@@ -484,7 +388,7 @@ def run_check_service_account(
         passed = False
         detail: str | None = None
         try:
-            delegated = _create_delegated_credentials(
+            delegated = create_delegated_credentials(
                 source_creds,
                 sa_email=sa_email,
                 target_email=target_email,
@@ -531,7 +435,6 @@ def run_check_service_account(
             client_id=client_id,
             results=tuple(results),
             all_passed=True,
-            dwd_url=None,
         )
 
     dwd_url = build_dwd_admin_url(client_id, all_scopes)
@@ -615,7 +518,7 @@ def run_auth_status(
             auth_request=status_auth_req,
         )
         adc_type = _classify_adc_credentials(source_creds)
-        adc_sa_email = _resolve_sa_email_from_source(
+        adc_sa_email = resolve_service_account_email(
             source_creds,
             explicit_sa_email=opts.service_account_email,
             config_dir=config_dir,

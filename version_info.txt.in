@@ -8,7 +8,7 @@ VSVersionInfo(
     # Set not needed items to zero 0.
     filevers={VERSION_TUPLE},
     prodvers={VERSION_TUPLE},
-    # Contains a bitmask that specifies the valid bits 'flags'r
+    # Contains a bitmask that specifies the valid bits 'flags'
     mask=0x3f,
     # Contains a bitmask that specifies the Boolean attributes of the file.
     flags=0x0,
@@ -32,7 +32,7 @@ VSVersionInfo(
         [StringStruct('CompanyName', 'GAM-team'),
         StringStruct('FileDescription', 'Gmail backup tool'),
         StringStruct('FileVersion', '{VERSION}'),
-        StringStruct('LegalCopyright', 'Copyright (c) 2025 GAM team'),
+        StringStruct('LegalCopyright', 'Copyright (c) 2026 GAM-team'),
         StringStruct('OriginalFilename', 'gyb.exe'),
         StringStruct('ProductName', 'GYB'),
         StringStruct('ProductVersion', '{VERSION}')])

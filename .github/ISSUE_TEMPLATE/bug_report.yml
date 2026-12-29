@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report a bug or product defect in Got Your Back (GYB) 2.x
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue tracker is for reporting product defects. For **"How do I..."** questions or setup help, please start on the [GYB Google Group](https://groups.google.com/g/got-your-back) and open an issue here if a bug is confirmed.
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-flight checklist
+      options:
+        - label: I have upgraded to the latest GYB release from https://github.com/GAM-team/got-your-back/releases and confirmed the issue still reproduces.
+          required: true
+        - label: I have checked README.md / MIGRATING.md and redacted any private tokens, secrets, or sensitive email addresses below.
+          required: true
+
+  - type: textarea
+    id: version
+    attributes:
+      label: Output of `gyb --version`
+      description: Paste the full output of `gyb --version` (and `gyb auth status` if auth-related).
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Command run and steps to reproduce
+      description: Include the exact GYB command (with sensitive domains/emails redacted if needed).
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior / errors
+      description: Paste exact error output, exit code, relevant details from the HTML run report, or redacted `--debug --log-file` excerpts.
+    validations:
+      required: true

@@ -109,8 +109,6 @@ def test_store_messages_atomic_write_and_disk_check(tmp_path: Path) -> None:
         assert eml2.is_file()
         assert eml1.read_bytes() == raw1
 
-        assert repo.has_gmail_id("18f1000000000001") is True
-        assert repo.has_gmail_id("nonexistent") is False
         assert repo.existing_gmail_ids(["18f1000000000001", "18f1000000000002", "missing"]) == {
             "18f1000000000001",
             "18f1000000000002",
@@ -125,9 +123,8 @@ def test_store_messages_atomic_write_and_disk_check(tmp_path: Path) -> None:
         assert msgs[1].labels == ("INBOX", "Work/Projects")
         assert repo.read_raw_message(msgs[1]) == raw1
 
-        # Manual deletion of .eml causes has_gmail_id / existing_gmail_ids to return False
+        # Manual deletion of .eml causes existing_gmail_ids to exclude it
         eml1.unlink()
-        assert repo.has_gmail_id("18f1000000000001") is False
         assert repo.existing_gmail_ids(["18f1000000000001", "18f1000000000002"]) == {
             "18f1000000000002"
         }
@@ -146,7 +143,7 @@ def test_store_messages_atomic_write_and_disk_check(tmp_path: Path) -> None:
         )
         assert re_stored == 1
         assert repo.count_messages() == 2
-        assert repo.has_gmail_id("18f1000000000001") is True
+        assert "18f1000000000001" in repo.existing_gmail_ids(["18f1000000000001"])
         msgs_after = list(repo.iter_messages_for_restore())
         assert msgs_after[1].thread_id == "t1-updated"
         assert msgs_after[1].labels == ("STARRED",)
@@ -273,7 +270,7 @@ def test_reindex_populates_metadata_indexes_untracked_and_detects_corruption(
         assert report2.corrupt_hashes == ("2019/4/16/16a281f4eb2462ec.eml",)
         assert report2.removed_missing == 0
         assert report2.total_db_messages == 13
-        assert repo.has_gmail_id("abcdef1234567890") is True
+        assert "abcdef1234567890" in repo.existing_gmail_ids(["abcdef1234567890"])
 
         # Regression (#566): stored sha256/size_bytes must NOT be overwritten with corrupt bytes,
         # so a subsequent --verify-hashes run still detects the exact same mismatch.
@@ -302,8 +299,6 @@ def test_read_only_mode_on_unmigrated_v6_writes_zero_bytes(tmp_path: Path) -> No
     with SqliteBackupRepository(work, read_only=True) as repo:
         assert repo.account_email == "gyb-travis-1@pdl.jaylee.us"
         assert repo.count_messages() == 11
-        assert repo.has_gmail_id("16a281f4eb2462ec") is True
-        assert repo.has_gmail_id("missing") is False
         assert repo.existing_gmail_ids(["16a281f4eb2462ec", "16a2813ba1bcfd42", "nope"]) == {
             "16a281f4eb2462ec",
             "16a2813ba1bcfd42",
@@ -388,7 +383,7 @@ def test_network_storage_delete_journal_wal_fallback_retry_and_manifest(
     with RestoreResumeStore(net_dir / "u@example.com-restored.sqlite", network_storage=True) as rs:
         assert rs.journal_mode == "delete"
         rs.mark_restored("k1", "g1")
-        assert rs.count() == 1
+        assert len(rs.completed_keys()) == 1
 
     # 2. Automatic WAL -> DELETE fallback when filesystem rejects WAL (#579)
     class _WalRejectingConn:

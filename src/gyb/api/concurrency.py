@@ -49,38 +49,6 @@ def is_fatal_api_error(err: ApiError) -> bool:
     return bool(err.status_code == 403 and err.reason not in THROTTLE_REASONS)
 
 
-def chunk_items_by_bounds(
-    items: Sequence[StreamItem[TInput, TMeta]],
-    *,
-    max_items: int,
-    max_bytes: int = DEFAULT_MAX_INFLIGHT_BYTES,
-) -> list[list[StreamItem[TInput, TMeta]]]:
-    """Partition ``items`` respecting both ``max_items`` and ``max_bytes``."""
-    if not (1 <= max_items <= MAX_CONCURRENT_STREAMS):
-        raise ValueError(f"max_items must be between 1 and {MAX_CONCURRENT_STREAMS}")
-    if max_bytes <= 0:
-        raise ValueError("max_bytes must be positive")
-
-    chunks: list[list[StreamItem[TInput, TMeta]]] = []
-    current: list[StreamItem[TInput, TMeta]] = []
-    current_bytes = 0
-
-    for item in items:
-        item_bytes = max(0, item.estimated_bytes)
-        exceeds_count = len(current) >= max_items
-        exceeds_bytes = bool(current) and (current_bytes + item_bytes > max_bytes)
-        if exceeds_count or exceeds_bytes:
-            chunks.append(current)
-            current = []
-            current_bytes = 0
-        current.append(item)
-        current_bytes += item_bytes
-
-    if current:
-        chunks.append(current)
-    return chunks
-
-
 def execute_streams(
     items: Iterable[StreamItem[TInput, TMeta]],
     worker_fn: Callable[[StreamItem[TInput, TMeta]], TOut],
@@ -259,7 +227,6 @@ __all__ = [
     "MAX_CONCURRENT_STREAMS",
     "StreamItem",
     "StreamResult",
-    "chunk_items_by_bounds",
     "execute_streams",
     "is_fatal_api_error",
 ]

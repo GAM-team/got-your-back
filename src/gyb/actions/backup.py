@@ -45,12 +45,9 @@ class BackupOptions:
     fast_incremental: bool = False
     max_streams: int = DEFAULT_BACKUP_MAX_STREAMS
     memory_limit_mb: int = 0
-    batch_size: int | None = None
     report: ReportOptions | None = None
 
     def __post_init__(self) -> None:
-        if self.batch_size is not None:
-            object.__setattr__(self, "max_streams", self.batch_size)
         if not (1 <= self.max_streams <= MAX_CONCURRENT_STREAMS):
             raise ConfigError(
                 f"--max-streams must be between 1 and {MAX_CONCURRENT_STREAMS}, "

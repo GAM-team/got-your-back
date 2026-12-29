@@ -195,10 +195,6 @@ class MboxReader:
             self._closed = True
 
     @property
-    def file_size(self) -> int:
-        return self._file_size
-
-    @property
     def progress_fraction(self) -> float:
         """Approximate read progress in ``[0.0, 1.0]`` based on byte offset."""
         if self._file_size <= 0:

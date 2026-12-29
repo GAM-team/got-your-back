@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import Any, cast
 
 from gyb import __version__
-from gyb.cli.output import format_bytes
 from gyb.config.paths import is_frozen
 from gyb.exceptions import ConfigError
+from gyb.formatting import format_bytes
 from gyb.storage.mbox import decode_rfc2047
 
 _UNSAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._@-]+")
@@ -180,10 +180,14 @@ def extract_message_summary_headers(
     raw_bytes: bytes,
 ) -> tuple[str | None, str | None, str | None, str | None]:
     """Extract ``(message_id, subject, sender, date)`` safely from raw RFC 5322 bytes."""
-    end_idx = raw_bytes.find(_HEADER_BOUNDARY_CRLF)
-    if end_idx == -1:
-        end_idx = raw_bytes.find(_HEADER_BOUNDARY_LF)
-    header_block = raw_bytes[:end_idx] if end_idx != -1 else raw_bytes[:65536]
+    crlf_idx = raw_bytes.find(_HEADER_BOUNDARY_CRLF)
+    lf_idx = raw_bytes.find(_HEADER_BOUNDARY_LF)
+    if crlf_idx != -1 and (lf_idx == -1 or crlf_idx < lf_idx):
+        header_block = raw_bytes[:crlf_idx]
+    elif lf_idx != -1:
+        header_block = raw_bytes[:lf_idx]
+    else:
+        header_block = raw_bytes[:65536]
 
     wanted: dict[str, str | None] = {
         "message-id": None,
@@ -282,8 +286,9 @@ def diagnose_failure(
             return (
                 "The message exceeds Google's email header size limits (32,768 bytes per "
                 "individual header such as Bcc:/To:, or 512 KB total across all headers — see "
-                "support.google.com/a?p=header-limits). Trim oversized or excessive headers in the "
-                "source file before retrying."
+                "support.google.com/a?p=header-limits). Re-run with '--cleanup' to automatically "
+                "remove oversized Bcc: headers or truncate oversized individual headers, or trim "
+                "excessive headers in the source file before retrying."
             )
         if "invalid label" in msg_lower:
             return (
@@ -783,11 +788,6 @@ def format_failure_cli_detail(failure: MessageFailure) -> str:
     return f"{failure.location}{meta_suffix}: {failure.error_response}"
 
 
-def summarize_failure_counts(failures: Sequence[MessageFailure]) -> dict[str, int]:
-    """Count failures grouped by category."""
-    return dict(Counter(f.category for f in failures))
-
-
 __all__ = [
     "MessageFailure",
     "ReportOptions",
@@ -803,6 +803,5 @@ __all__ = [
     "is_env_report_disabled",
     "render_html_report",
     "resolve_report_options",
-    "summarize_failure_counts",
     "write_html_report",
 ]

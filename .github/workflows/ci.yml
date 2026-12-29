@@ -67,9 +67,7 @@ jobs:
             python-version: "3.13"
           - os: ubuntu-latest
             python-version: "3.14"
-          - os: macos-26
-            python-version: "3.14"
-          - os: xcode-27
+          - os: macos-15
             python-version: "3.14"
           - os: windows-latest
             python-version: "3.14"

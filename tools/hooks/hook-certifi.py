@@ -1,23 +1,4 @@
-# ------------------------------------------------------------------
-# Copyright (c) 2020 PyInstaller Development Team.
-#
-# This file is distributed under the terms of the GNU General Public
-# License (version 2.0 or later).
-#
-# The full license is available in LICENSE, distributed with
-# this software.
-#
-# SPDX-License-Identifier: GPL-2.0-or-later
-# ------------------------------------------------------------------
+# SPDX-License-Identifier: Apache-2.0
+# Override PyInstaller's default certifi hook: GYB bundles its own minimal cacerts.pem.
 
-# Certifi is a carefully curated collection of Root Certificates for
-# validating the trustworthiness of SSL certificates while verifying
-# the identity of TLS hosts.
-
-# It has been extracted from the Requests project.
-
-# WE ARE EXPLICITELY DISABLING THIS SINCE GAM HAS IT'S
-# OWN MINIMAL CA FILE OF GOOGLE REQUIRED CAs
-#from PyInstaller.utils.hooks import collect_data_files
-
-#datas = collect_data_files('certifi')
+datas: list[tuple[str, str]] = []

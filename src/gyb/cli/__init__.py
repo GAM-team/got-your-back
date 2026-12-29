@@ -18,8 +18,6 @@ if TYPE_CHECKING:
         cli,
         entrypoint,
         get_version_info,
-        register_command,
-        register_commands,
     )
 
 _LAZY_MAIN_EXPORTS: frozenset[str] = frozenset(
@@ -28,8 +26,6 @@ _LAZY_MAIN_EXPORTS: frozenset[str] = frozenset(
         "cli",
         "entrypoint",
         "get_version_info",
-        "register_command",
-        "register_commands",
     }
 )
 
@@ -54,6 +50,4 @@ __all__ = [
     "get_global_options",
     "get_version_info",
     "print_error",
-    "register_command",
-    "register_commands",
 ]

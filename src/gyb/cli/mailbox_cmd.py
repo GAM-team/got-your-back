@@ -92,6 +92,7 @@ def count_command(
     "read_only",
     is_flag=True,
     default=False,
+    expose_value=False,
     help="Inspect existing backup database strictly read-only (always enforced for estimate).",
 )
 @common_options
@@ -102,7 +103,6 @@ def estimate_command(
     search: str,
     spam_trash: bool,
     max_streams: int,
-    read_only: bool,
 ) -> None:
     """Estimate download size for messages not yet present in the local backup folder."""
     opts = get_global_options(ctx)
@@ -113,7 +113,6 @@ def estimate_command(
             search=search,
             spam_trash=spam_trash,
             max_streams=max_streams,
-            read_only=read_only,
         ),
     )
     if report.failed:

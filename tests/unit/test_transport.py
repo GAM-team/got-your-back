@@ -30,7 +30,6 @@ from gyb.api.transport import (
     build_google_service,
     build_user_agent,
     create_http,
-    detect_ssl_library,
     is_http2_enabled,
     is_mtls_enabled,
     probe_tls_connection,
@@ -43,14 +42,6 @@ from gyb.exceptions import ApiError, TransportError
 def test_modern_httplib2_auto_activated() -> None:
     assert "httplib2" in sys.modules
     assert sys.modules["httplib2"].Http is modern_httplib2.Http
-
-
-def test_detect_ssl_library() -> None:
-    assert detect_ssl_library("BoringSSL 0.0.0") == "BoringSSL"
-    assert detect_ssl_library("OpenSSL 3.3.1 4 Jun 2024") == "OpenSSL"
-    assert detect_ssl_library("LibreSSL 3.9.2") == "LibreSSL"
-    assert detect_ssl_library("CustomTLS 1.0") == "CustomTLS"
-    assert detect_ssl_library("") == "Unknown"
 
 
 def test_build_user_agent_contains_expected_metadata() -> None:

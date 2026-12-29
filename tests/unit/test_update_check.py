@@ -17,7 +17,6 @@ from gyb.update_check import (
     NO_UPDATE_CHECK_FILENAME,
     check_for_update,
     is_newer_version,
-    parse_version,
     should_skip_update_check,
 )
 
@@ -25,26 +24,13 @@ from gyb.update_check import (
 class TestVersionParsing:
     """Verify semantic version tuple parsing and comparison."""
 
-    @pytest.mark.parametrize(
-        ("raw", "expected"),
-        [
-            ("2.0.0", (2, 0, 0)),
-            ("v2.0.1", (2, 0, 1)),
-            ("V1.98", (1, 98, 0)),
-            ("1.100", (1, 100, 0)),
-            ("2.1.0-beta.1", (2, 1, 0)),
-            ("not-a-version", None),
-            ("", None),
-        ],
-    )
-    def test_parse_version(self, raw: str, expected: tuple[int, ...] | None) -> None:
-        assert parse_version(raw) == expected
-
     def test_is_newer_version_avoids_string_comparison_bugs(self) -> None:
         assert is_newer_version("1.100", "1.98") is True
         assert is_newer_version("v2.0.1", "2.0.0") is True
         assert is_newer_version("2.0.0", "v2.0") is False
         assert is_newer_version("1.98", "2.0.0") is False
+        assert is_newer_version("v2.2026.1229.1930", "2.2026.1229.1400") is True
+        assert is_newer_version("v2.2027.0105.0007", "2.2026.1229.2359") is True
         assert is_newer_version("invalid", "2.0.0") is False
 
 

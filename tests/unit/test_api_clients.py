@@ -6,7 +6,7 @@ import base64
 import gzip
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from unittest.mock import MagicMock
 
 import googleapiclient
@@ -25,7 +25,6 @@ from gyb.api.gmail import (
     GMAIL_DEFAULT_MAX_RATE,
     GMAIL_DEFAULT_MIN_RATE,
     GMAIL_JSON_IMPORT_THRESHOLD_BYTES,
-    GMAIL_MAX_MESSAGE_BYTES,
     GMAIL_MULTIPART_IMPORT_THRESHOLD_BYTES,
     GMAIL_RESUMABLE_CHUNK_BYTES,
     GmailClient,
@@ -43,7 +42,7 @@ from gyb.api.groups import (
 )
 from gyb.api.rate_limit import AdaptiveRateLimiter
 from gyb.config.constants import ImportMode, LabelType, UploadCompression
-from gyb.exceptions import ApiError, PayloadTooLargeError
+from gyb.exceptions import PayloadTooLargeError
 
 
 def _make_limiter() -> AdaptiveRateLimiter:
@@ -110,7 +109,6 @@ def test_gmail_import_message_single_json_vs_resumable_and_deleted_flag() -> Non
         raw_8bit,
         ["INBOX", "Label_1"],
         deleted=False,
-        preserve_thread_id="thr-9",
     )
     assert resp == {"id": "restored-1"}
     call0 = import_calls[0]
@@ -118,7 +116,7 @@ def test_gmail_import_message_single_json_vs_resumable_and_deleted_flag() -> Non
     assert "deleted" not in call0  # CRITICAL: only pass deleted=True when deleted is True!
     assert call0["neverMarkSpam"] is True
     assert call0["body"]["labelIds"] == ["INBOX", "Label_1"]
-    assert call0["body"]["threadId"] == "thr-9"
+    assert "threadId" not in call0["body"]
     assert base64.urlsafe_b64decode(call0["body"]["raw"].encode("ascii")) == raw_8bit
 
     # 2. Small message with deleted=True -> deleted=True passed
@@ -231,7 +229,7 @@ def test_gmail_multipart_8bit_compression_and_adaptive_link_selection() -> None:
     discovery_mod: Any = googleapiclient.discovery
     svc: Any = discovery_mod.build_from_document(doc, http=_FakeHttp())
     client = GmailClient(svc, limiter=_make_limiter())
-    assert client.get_max_message_bytes() == GMAIL_DEFAULT_MAX_BYTES == GMAIL_MAX_MESSAGE_BYTES
+    assert client.get_max_message_bytes() == GMAIL_DEFAULT_MAX_BYTES
 
     # AUTO compresses >= 1 KiB JSON imports
     msg_4k = tricky_raw + (b"Hello world line!\r\n" * 240)
@@ -296,26 +294,7 @@ def test_gmail_multistream_get_import_delete_and_labels() -> None:
         msg_id = kw["id"]
         return MagicMock(execute=MagicMock(return_value={"id": msg_id, "labelIds": ["INBOX"]}))
 
-    import_seen_threads: list[str | None] = []
-
     def _fake_import(**kw: Any) -> MagicMock:
-        raw_body = kw.get("body")
-        body: dict[str, Any] = cast(dict[str, Any], raw_body) if isinstance(raw_body, dict) else {}
-        tid_val = body.get("threadId")
-        tid: str | None = tid_val if isinstance(tid_val, str) else None
-        import_seen_threads.append(tid)
-        if tid == "cross-account-bad-tid":
-
-            def _raise_bad_thread() -> Any:
-                raise ApiError("Invalid threadId value", status_code=400, reason="invalidArgument")
-
-            return MagicMock(execute=_raise_bad_thread)
-        if tid == "disallowed-tid":
-
-            def _raise_not_allowed_thread() -> Any:
-                raise ApiError("threadId not allowed", status_code=400, reason="invalidArgument")
-
-            return MagicMock(execute=_raise_not_allowed_thread)
         return MagicMock(execute=MagicMock(return_value={"id": "imported-ok"}), _kw=kw)
 
     svc.users.return_value.messages.return_value.get.side_effect = _fake_get
@@ -341,19 +320,16 @@ def test_gmail_multistream_get_import_delete_and_labels() -> None:
     min_res = client.get_messages_minimal(["m1"], max_streams=4)
     assert len(min_res.succeeded) == 1
 
-    # import_messages streams < 1 MiB, >= 1 MiB resumable, and retries rejected threadId
+    # import_messages streams < 1 MiB JSON and >= 1 MiB multipart/resumable
     imp_res = client.import_messages(
         [
-            GmailImportSpec("s1", b"small", ("INBOX",), preserve_thread_id="cross-account-bad-tid"),
-            GmailImportSpec("s2", b"small2", ("INBOX",), preserve_thread_id="disallowed-tid"),
+            GmailImportSpec("s1", b"small", ("INBOX",)),
+            GmailImportSpec("s2", b"small2", ("INBOX",)),
             GmailImportSpec("b1", b"Z" * GMAIL_JSON_IMPORT_THRESHOLD_BYTES, ("INBOX",)),
         ],
         max_streams=4,
     )
     assert [spec.item_id for spec, _ in imp_res.succeeded] == ["s1", "s2", "b1"]
-    assert "cross-account-bad-tid" in import_seen_threads
-    assert "disallowed-tid" in import_seen_threads
-    assert None in import_seen_threads
 
     # Sequential fallback when enable_http2=False (--no-http2)
     h1_client = GmailClient(svc, limiter=_make_limiter(), enable_http2=False)
@@ -495,7 +471,6 @@ def test_cloud_setup_client_keyless_sa_and_iam_bindings() -> None:
     assert client.get_operation("operations/pc.1")["done"] is True
     assert client.list_projects("id:gyb-project-*") == [{"projectId": "gyb-project-123"}]
     assert client.search_organizations("example.com") == [{"name": "organizations/123"}]
-    assert client.list_enabled_services("gyb-project-123") == ["gmail.googleapis.com"]
     assert client.enable_service("gyb-project-123", "iamcredentials.googleapis.com")["done"] is True
 
     sa = client.create_service_account("gyb-project-123", "gyb")

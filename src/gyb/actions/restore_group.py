@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
-import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TextIO
+from typing import Literal
 
 import click
 
@@ -17,17 +16,13 @@ from gyb.actions import (
     require_email,
     resolve_credentials,
 )
-from gyb.actions.restore import (
-    DEFAULT_RESTORE_CLEANUP_FROM,
-    default_cleanup_date,
-    mbox_resume_keys,
-)
 from gyb.api.groups import GroupsMigrationClient
 from gyb.api.rate_limit import AdaptiveRateLimiter
 from gyb.auth.scopes import scopes_for_command
-from gyb.cli.output import ProgressReporter, format_bytes
+from gyb.cli.output import ProgressReporter, print_error
 from gyb.config.settings import GlobalOptions
-from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError
+from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError, StorageError
+from gyb.formatting import format_bytes
 from gyb.reporting import (
     MessageFailure,
     ReportOptions,
@@ -40,8 +35,13 @@ from gyb.reporting import (
     write_html_report,
 )
 from gyb.storage.mbox import MboxReader, iter_mbox_or_eml_files
-from gyb.storage.mime import add_subject_prefix, clean_message_headers
-from gyb.storage.resume import RestoreResumeStore, resolve_resume_db_path
+from gyb.storage.mime import (
+    DEFAULT_RESTORE_CLEANUP_FROM,
+    add_subject_prefix,
+    clean_message_headers,
+    default_cleanup_date,
+)
+from gyb.storage.resume import RestoreResumeStore, mbox_resume_keys, resolve_resume_db_path
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 
 
@@ -82,13 +82,6 @@ class RestoreGroupReport:
 
 def _noop_emit(_msg: str) -> None:
     return None
-
-
-def _print_error_notice(message: str, *, stream: TextIO | None = None) -> None:
-    """Always emit per-message group restore errors to stderr even under ``--quiet``."""
-    target = sys.stderr if stream is None else stream
-    target.write(f"ERROR: {message}\n")
-    target.flush()
 
 
 def _format_group_restore_summary(
@@ -190,11 +183,11 @@ def _upload_single_group_message(
             f"limit of {format_bytes(max_bytes)}; skipping."
         )
         failure = _build_failure("oversized", err_msg, status_code=413, reason="payloadTooLarge")
-        _print_error_notice(format_failure_cli_detail(failure))
+        print_error(format_failure_cli_detail(failure))
         return ("oversized", failure)
 
     try:
-        resp = client.insert_message(group_email, raw_bytes, soft_errors=False)
+        resp = client.insert_message(group_email, raw_bytes)
     except PayloadTooLargeError as exc:
         err_msg = (
             f"Message ({format_bytes(len(raw_bytes))}) exceeds Groups Migration "
@@ -206,7 +199,7 @@ def _upload_single_group_message(
             status_code=exc.status_code,
             reason=exc.reason,
         )
-        _print_error_notice(format_failure_cli_detail(failure))
+        print_error(format_failure_cli_detail(failure))
         return ("oversized", failure)
     except ApiError as exc:
         if exc.status_code == 413:
@@ -217,7 +210,7 @@ def _upload_single_group_message(
                 status_code=exc.status_code,
                 reason=exc.reason,
             )
-            _print_error_notice(format_failure_cli_detail(failure))
+            print_error(format_failure_cli_detail(failure))
             return ("oversized", failure)
         if exc.status_code == 400:
             err_msg = f"Skipping group message after API error: {exc}"
@@ -227,20 +220,18 @@ def _upload_single_group_message(
                 status_code=exc.status_code,
                 reason=exc.reason,
             )
-            _print_error_notice(format_failure_cli_detail(failure))
+            print_error(format_failure_cli_detail(failure))
             return ("error", failure)
         raise
 
-    response_code = (
-        str(resp.get("responseCode", "")).strip().upper() if isinstance(resp, dict) else ""
-    )
+    response_code = str(resp.get("responseCode", "")).strip().upper()
     if response_code != "SUCCESS":
         err_msg = (
             f"Groups Migration API returned non-SUCCESS responseCode "
             f"({response_code or 'missing'}): {resp!r}"
         )
         failure = _build_failure("group_upload", err_msg, reason=response_code or "nonSuccess")
-        _print_error_notice(format_failure_cli_detail(failure))
+        print_error(format_failure_cli_detail(failure))
         return ("error", failure)
 
     resume_store.mark_restored(item_key)
@@ -321,7 +312,7 @@ def _write_group_html_report(
             report_opts,
         )
     except OSError as exc:
-        _print_error_notice(f"Failed to write HTML report: {exc}")
+        print_error(f"Failed to write HTML report: {exc}")
         return None
 
 
@@ -416,9 +407,15 @@ def run_restore_group(
                     continue
 
                 eml_path = folder / msg.rel_path
-                if not eml_path.is_file():
+                try:
+                    raw_bytes = repo.read_raw_message(msg)
+                except StorageError as exc:
                     skipped_missing_files += 1
-                    err_msg = f"file {eml_path} does not exist for message {msg.id}; skipping."
+                    err_msg = (
+                        f"file {eml_path} does not exist for message {msg.id}; skipping."
+                        if "not found" in str(exc).lower()
+                        else str(exc)
+                    )
                     failures.append(
                         MessageFailure(
                             category="missing_file",
@@ -432,10 +429,8 @@ def run_restore_group(
                             size_bytes=msg.size_bytes,
                         )
                     )
-                    _print_error_notice(err_msg)
+                    print_error(err_msg)
                     continue
-
-                raw_bytes = repo.read_raw_message(msg)
                 if group_opts.cleanup:
                     raw_bytes = clean_message_headers(
                         raw_bytes,

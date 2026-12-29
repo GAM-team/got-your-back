@@ -262,7 +262,11 @@ def run_upgrade_db(
     if state.kind == "empty":
         init_conn = sqlite3.connect(db_path)
         try:
-            initialize_v200_schema(init_conn, account_email=opts.email)
+            initialize_v200_schema(
+                init_conn,
+                account_email=opts.email,
+                network_storage=opts.network_storage,
+            )
         finally:
             init_conn.close()
         emit(f"Initialized empty database {db_path} to schema {target_schema}.")

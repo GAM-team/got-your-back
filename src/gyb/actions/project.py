@@ -625,12 +625,14 @@ def run_project_create(
     client.grant_service_account_token_creator(sa_info.name, f"user:{admin_email}")
 
     # 5. Persist project_id, service_account_email, and service_account_client_id to config.toml
+    existing_project_cfg = load_project_config(opts.config_dir)
     config_path = save_project_config(
         opts.config_dir,
         ProjectConfig(
             project_id=target_project_id,
             service_account_email=sa_info.email or None,
             service_account_client_id=sa_info.unique_id or None,
+            adc_readonly=existing_project_cfg.adc_readonly,
         ),
     )
 

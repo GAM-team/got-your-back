@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from gyb.api.cloud_setup import (
-    BOOTSTRAP_CLIENT_ID,
-    BOOTSTRAP_CLIENT_SECRET,
     REQUIRED_PROJECT_APIS,
     SERVICE_ACCOUNT_TOKEN_CREATOR_ROLE,
     CloudSetupClient,
@@ -15,20 +13,18 @@ from gyb.api.concurrency import (
     MAX_CONCURRENT_STREAMS,
     StreamItem,
     StreamResult,
-    chunk_items_by_bounds,
     execute_streams,
     is_fatal_api_error,
 )
 from gyb.api.drive import DriveQuotaClient, QuotaReport, ServiceQuotaUsage
 from gyb.api.gmail import (
     GMAIL_BATCH_DELETE_MAX_IDS,
+    GMAIL_DEFAULT_MAX_BYTES,
     GMAIL_JSON_IMPORT_THRESHOLD_BYTES,
-    GMAIL_MAX_MESSAGE_BYTES,
     GMAIL_RESUMABLE_CHUNK_BYTES,
     GmailClient,
     GmailImportSpec,
     GmailLabel,
-    is_invalid_thread_error,
 )
 from gyb.api.groups import (
     GROUPS_DEFAULT_MAX_BYTES,
@@ -60,7 +56,6 @@ from gyb.api.transport import (
     build_google_service,
     build_user_agent,
     create_http,
-    detect_ssl_library,
     get_mtls_cert_paths,
     get_mtls_client_options,
     is_env_http2_disabled,
@@ -71,14 +66,12 @@ from gyb.api.transport import (
 )
 
 __all__ = [
-    "BOOTSTRAP_CLIENT_ID",
-    "BOOTSTRAP_CLIENT_SECRET",
     "DEFAULT_MAX_INFLIGHT_BYTES",
     "DEFAULT_TLS_PROBE_HOST",
     "DEFAULT_TLS_PROBE_MTLS_HOST",
     "GMAIL_BATCH_DELETE_MAX_IDS",
+    "GMAIL_DEFAULT_MAX_BYTES",
     "GMAIL_JSON_IMPORT_THRESHOLD_BYTES",
-    "GMAIL_MAX_MESSAGE_BYTES",
     "GMAIL_RESUMABLE_CHUNK_BYTES",
     "GROUPS_DEFAULT_MAX_BYTES",
     "GROUPS_RESUMABLE_CHUNK_BYTES",
@@ -110,9 +103,7 @@ __all__ = [
     "apply_mtls_to_service",
     "build_google_service",
     "build_user_agent",
-    "chunk_items_by_bounds",
     "create_http",
-    "detect_ssl_library",
     "execute_streams",
     "execute_with_retry",
     "extract_http_error_info",
@@ -121,7 +112,6 @@ __all__ = [
     "is_env_http2_disabled",
     "is_fatal_api_error",
     "is_http2_enabled",
-    "is_invalid_thread_error",
     "is_mtls_enabled",
     "is_throttle_error",
     "is_transient_http_error",

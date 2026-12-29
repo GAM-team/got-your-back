@@ -95,7 +95,8 @@ def format_legacy_migration_message(
     )
 
 
-def _refresh_credentials(credentials: Any, auth_request: Any) -> None:
+def refresh_adc_credentials(credentials: Any, auth_request: Any) -> None:
+    """Refresh ADC credentials, wrapping google-auth errors into GYB exceptions."""
     try:
         credentials.refresh(auth_request)
     except google.auth.exceptions.RefreshError as exc:
@@ -104,13 +105,15 @@ def _refresh_credentials(credentials: Any, auth_request: Any) -> None:
         raise TransportError(f"Network error while refreshing ADC credentials: {exc}") from exc
 
 
-def _resolve_service_account_email(
+def resolve_service_account_email(
     source_creds: Any,
     *,
     explicit_sa_email: str | None,
     config_dir: Path,
     auth_request: Any,
+    allow_refresh: bool = True,
 ) -> str | None:
+    """Resolve the service account email from CLI override, ADC credentials, or ``config.toml``."""
     if explicit_sa_email and explicit_sa_email.strip():
         return explicit_sa_email.strip()
 
@@ -119,9 +122,9 @@ def _resolve_service_account_email(
         stripped = raw_sa.strip()
         if stripped and stripped.lower() != "default":
             return stripped
-        if stripped.lower() == "default":
+        if stripped.lower() == "default" and allow_refresh:
             # GCE / Cloud Run metadata credentials populate the actual email upon refresh.
-            _refresh_credentials(source_creds, auth_request)
+            refresh_adc_credentials(source_creds, auth_request)
             refreshed_sa = getattr(source_creds, "service_account_email", None)
             if (
                 isinstance(refreshed_sa, str)
@@ -135,6 +138,60 @@ def _resolve_service_account_email(
         return project_cfg.service_account_email
 
     return None
+
+
+def create_delegated_credentials(
+    source_creds: Any,
+    *,
+    sa_email: str | None,
+    target_email: str,
+    scopes: Sequence[str],
+    auth_request: Any,
+) -> service_account.Credentials:
+    """Create and refresh Domain-Wide Delegation credentials from ADC ``source_creds``."""
+    scope_list = list(scopes)
+    # Case A: Native service account JSON (e.g. GOOGLE_APPLICATION_CREDENTIALS)
+    if isinstance(source_creds, service_account.Credentials):
+        sa_any: Any = source_creds
+        delegated = cast(
+            service_account.Credentials,
+            sa_any.with_scopes(scope_list).with_subject(target_email),
+        )
+        refresh_adc_credentials(delegated, auth_request)
+        return delegated
+
+    # Case B: Keyless WIF (external_account), GCE/Cloud Run metadata, Impersonated, or User ADC
+    if not sa_email:
+        raise AuthError(
+            "Application Default Credentials do not include a service account email. "
+            "Specify --service-account-email <sa@project.iam.gserviceaccount.com> "
+            "or set GYB_SERVICE_ACCOUNT_EMAIL (or configure [project].service_account_email "
+            "in config.toml)."
+        )
+
+    if not getattr(source_creds, "valid", False) or not getattr(source_creds, "token", None):
+        refresh_adc_credentials(source_creds, auth_request)
+
+    signer_cls: Any = google.auth.iam.Signer
+    iam_signer = signer_cls(
+        request=auth_request,
+        credentials=source_creds,
+        service_account_email=sa_email,
+    )
+    token_uri = MTLS_OAUTH_TOKEN_URI if is_mtls_enabled() else DEFAULT_OAUTH_TOKEN_URI
+    sa_cls: Any = service_account.Credentials
+    delegated = cast(
+        service_account.Credentials,
+        sa_cls(
+            signer=iam_signer,
+            service_account_email=sa_email,
+            token_uri=token_uri,
+            scopes=scope_list,
+            subject=target_email,
+        ),
+    )
+    refresh_adc_credentials(delegated, auth_request)
+    return delegated
 
 
 def load_adc_source_credentials(
@@ -244,61 +301,33 @@ def get_adc_credentials(
             "Workload Identity Federation, GOOGLE_APPLICATION_CREDENTIALS, or 'gyb project create'."
         ) from exc
 
-    # Case A: Native service account JSON (e.g. GOOGLE_APPLICATION_CREDENTIALS)
-    if isinstance(source_creds, service_account.Credentials):
-        sa_any: Any = source_creds
-        delegated = cast(
-            service_account.Credentials,
-            sa_any.with_scopes(list(scopes)).with_subject(target_email),
+    sa_email = (
+        None
+        if isinstance(source_creds, service_account.Credentials)
+        else resolve_service_account_email(
+            source_creds,
+            explicit_sa_email=service_account_email,
+            config_dir=config_dir,
+            auth_request=auth_request,
         )
-        _refresh_credentials(delegated, auth_request)
-        return delegated
-
-    # Case B: Keyless WIF (external_account), GCE/Cloud Run metadata, Impersonated, or User ADC
-    sa_email = _resolve_service_account_email(
+    )
+    return create_delegated_credentials(
         source_creds,
-        explicit_sa_email=service_account_email,
-        config_dir=config_dir,
+        sa_email=sa_email,
+        target_email=target_email,
+        scopes=scopes,
         auth_request=auth_request,
     )
-    if sa_email is None:
-        raise AuthError(
-            "Application Default Credentials do not include a service account email. "
-            "Specify --service-account-email <sa@project.iam.gserviceaccount.com> "
-            "or set GYB_SERVICE_ACCOUNT_EMAIL (or configure [project].service_account_email "
-            "in config.toml)."
-        )
-
-    if not getattr(source_creds, "valid", False) or not getattr(source_creds, "token", None):
-        _refresh_credentials(source_creds, auth_request)
-
-    signer_cls: Any = google.auth.iam.Signer
-    iam_signer = signer_cls(
-        request=auth_request,
-        credentials=source_creds,
-        service_account_email=sa_email,
-    )
-    token_uri = MTLS_OAUTH_TOKEN_URI if is_mtls_enabled() else DEFAULT_OAUTH_TOKEN_URI
-    sa_cls: Any = service_account.Credentials
-    delegated = cast(
-        service_account.Credentials,
-        sa_cls(
-            signer=iam_signer,
-            service_account_email=sa_email,
-            token_uri=token_uri,
-            scopes=list(scopes),
-            subject=target_email,
-        ),
-    )
-    _refresh_credentials(delegated, auth_request)
-    return delegated
 
 
 __all__ = [
     "ADC_IAM_SCOPES",
     "LEGACY_SA_FILENAME",
+    "create_delegated_credentials",
     "detect_legacy_service_account_file",
     "format_legacy_migration_message",
     "get_adc_credentials",
     "load_adc_source_credentials",
+    "refresh_adc_credentials",
+    "resolve_service_account_email",
 ]

@@ -25,10 +25,6 @@ REQUIRED_PROJECT_APIS: tuple[str, ...] = (
     "vault.googleapis.com",
 )
 
-# Embedded bootstrap OAuth client used solely for `gyb project create` / `delete`
-BOOTSTRAP_CLIENT_ID = "297408095146-fug707qsjv4ikron0hugpevbrjhkmsk7.apps.googleusercontent.com"
-BOOTSTRAP_CLIENT_SECRET = "qM3dP8f_4qedwzWQE1VR4zzU"
-
 SERVICE_ACCOUNT_TOKEN_CREATOR_ROLE = "roles/iam.serviceAccountTokenCreator"
 
 
@@ -252,45 +248,6 @@ class CloudSetupClient:
 
     # --- Service Usage v1 ---
 
-    def list_enabled_services(self, project_id: str) -> list[str]:
-        """List short service names (e.g. ``'gmail.googleapis.com'``) enabled on a project."""
-        su = self._get_serviceusage()
-        parent = f"projects/{project_id}"
-        enabled: list[str] = []
-        page_token: str | None = None
-
-        while True:
-            kwargs: dict[str, Any] = {
-                "parent": parent,
-                "filter": "state:ENABLED",
-                "fields": "nextPageToken,services(name)",
-            }
-            if page_token:
-                kwargs["pageToken"] = page_token
-
-            def _do_list_su(kw: dict[str, Any] = kwargs) -> dict[str, Any]:
-                return cast(dict[str, Any], su.services().list(**kw).execute())
-
-            response = execute_with_retry(
-                _do_list_su,
-                limiter=self._limiter,
-                max_retries=self._max_retries,
-            )
-            services = response.get("services")
-            if isinstance(services, list):
-                for entry in cast(list[object], services):
-                    if isinstance(entry, dict):
-                        full_name = str(cast(dict[str, Any], entry).get("name", ""))
-                        short = full_name.rsplit("/", 1)[-1]
-                        if short:
-                            enabled.append(short)
-            next_token = response.get("nextPageToken")
-            if not isinstance(next_token, str) or not next_token:
-                break
-            page_token = next_token
-
-        return enabled
-
     def enable_service(self, project_id: str, api_name: str) -> dict[str, Any]:
         """Enable a Google API service on ``project_id``."""
         su = self._get_serviceusage()
@@ -455,8 +412,6 @@ class CloudSetupClient:
 
 
 __all__ = [
-    "BOOTSTRAP_CLIENT_ID",
-    "BOOTSTRAP_CLIENT_SECRET",
     "REQUIRED_PROJECT_APIS",
     "SERVICE_ACCOUNT_TOKEN_CREATOR_ROLE",
     "CloudSetupClient",

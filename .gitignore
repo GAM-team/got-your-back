@@ -1,79 +1,42 @@
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
-
-# C extensions
 *.so
 
 # Distribution / packaging
-.Python
-env/
-bin/
 build/
-develop-eggs/
 dist/
-eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
 *.egg-info/
-.installed.cfg
-*.egg
+version_info.txt
 
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.coverage
-.cache
+# Virtual environments & caches
+.venv/
+.cache/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.venv/
-nosetests.xml
+htmlcov/
+.coverage
 coverage.xml
 
-# Translations
-*.mo
-
-# Mr Developer
-.mr.developer.cfg
-.project
-.pydevproject
-
-# Rope
-.ropeproject
-
-# Django stuff:
-*.log
-*.pot
-
-# Sphinx documentation
-docs/_build/
-
-# Project specific
+# GYB local runtime, reports, and secrets
 *.cfg
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite.v1.bak
+gyb-report-*.html
 nobrowser.txt
-GYB-GMail-Backup-*/
 lastcheck.txt
 noupdatecheck.txt
+GYB-GMail-Backup-*/
 /gyb/
 oauth2service.json
 client_secrets.json
-*.sqlite
-
-# Prevents committing private key.
 privatekey.p12
 
-# builds
+# Release archives & installers
 *.zip
 *.exe
-*.msi
 *.tar.xz
-*.wixobj
-*.wixpdb

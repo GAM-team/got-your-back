@@ -32,10 +32,10 @@ from gyb.api.transport import (
     create_http,
     is_http2_enabled,
 )
-from gyb.cli.output import format_bytes
 from gyb.config.constants import ImportMode, LabelType, UploadCompression
 from gyb.config.settings import load_extra_api_args
 from gyb.exceptions import ApiError, PayloadTooLargeError
+from gyb.formatting import format_bytes
 
 GMAIL_API_NAME = "gmail"
 GMAIL_API_VERSION = "v1"
@@ -44,7 +44,6 @@ GMAIL_JSON_IMPORT_THRESHOLD_BYTES = 1024 * 1024  # 1 MiB
 GMAIL_MULTIPART_IMPORT_THRESHOLD_BYTES = 8 * 1024 * 1024  # 8 MiB
 GMAIL_RESUMABLE_CHUNK_BYTES = 4 * 1024 * 1024  # 4 MiB
 GMAIL_DEFAULT_MAX_BYTES = 150 * 1024 * 1024  # 150 MiB (matches Gmail v1 discovery maxSize)
-GMAIL_MAX_MESSAGE_BYTES = GMAIL_DEFAULT_MAX_BYTES
 GMAIL_BATCH_DELETE_MAX_IDS = 1000
 
 GMAIL_GZIP_MIN_BYTES = 1024  # 1 KiB minimum before auto-gzipping
@@ -60,16 +59,6 @@ GMAIL_BATCH_DELETE_WEIGHT = 10.0
 GMAIL_DEFAULT_INITIAL_RATE = 10.0
 GMAIL_DEFAULT_MIN_RATE = 0.25
 GMAIL_DEFAULT_MAX_RATE = 40.0
-
-
-def is_invalid_thread_error(err: ApiError) -> bool:
-    """Return True when Gmail rejects a ``threadId`` on ``messages.import``."""
-    if err.status_code != 400:
-        return False
-    lowered = str(err).lower()
-    return "thread" in lowered and (
-        "invalid" in lowered or "not found" in lowered or "not allowed" in lowered
-    )
 
 
 ImportTier = Literal["json", "multipart", "resumable"]
@@ -164,7 +153,6 @@ class GmailImportSpec:
     raw_bytes: bytes
     label_ids: tuple[str, ...]
     deleted: bool = False
-    preserve_thread_id: str | None = None
     source_desc: str | None = None
 
 
@@ -249,24 +237,12 @@ class GmailClient:
         )
 
     @property
-    def service(self) -> Any:
-        return self._service
-
-    @property
     def limiter(self) -> AdaptiveRateLimiter:
         return self._limiter
 
     @property
     def enable_http2(self) -> bool:
         return self._enable_http2
-
-    @property
-    def import_mode(self) -> ImportMode:
-        return self._import_mode
-
-    @property
-    def upload_compression(self) -> UploadCompression:
-        return self._upload_compression
 
     def configure_import(
         self,
@@ -279,12 +255,6 @@ class GmailClient:
             self._import_mode = import_mode
         if upload_compression is not None:
             self._upload_compression = upload_compression
-
-    @property
-    def observed_upload_bps(self) -> float | None:
-        """Exponential moving average of effective upload throughput in bytes/second."""
-        with self._telemetry_lock:
-            return self._ema_upload_bps
 
     @property
     def upload_wire_stats(self) -> tuple[int, int, int]:
@@ -544,13 +514,10 @@ class GmailClient:
         label_ids: Sequence[str],
         *,
         raw_b64: str | None = None,
-        preserve_thread_id: str | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"labelIds": list(label_ids)}
         if raw_b64 is not None:
             body["raw"] = raw_b64
-        if preserve_thread_id is not None:
-            body["threadId"] = preserve_thread_id
         return body
 
     def import_message_single(
@@ -559,11 +526,9 @@ class GmailClient:
         label_ids: Sequence[str],
         *,
         deleted: bool = False,
-        preserve_thread_id: str | None = None,
-        soft_errors: bool = False,
         import_mode: ImportMode | None = None,
         upload_compression: UploadCompression | None = None,
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any]:
         """Import a single RFC 822 message into Gmail using adaptive 3-tier framing.
 
         Under ``ImportMode.AUTO``:
@@ -578,8 +543,6 @@ class GmailClient:
         raw_len = len(raw_bytes)
         max_bytes = self.get_max_message_bytes()
         if raw_len > max_bytes:
-            if soft_errors:
-                return None
             raise PayloadTooLargeError(
                 f"Message ({format_bytes(raw_len)}; {raw_len:,} bytes) exceeds Gmail API "
                 f"import limit of {format_bytes(max_bytes)} ({max_bytes:,} bytes).",
@@ -593,11 +556,7 @@ class GmailClient:
 
         if tier == "json":
             raw_b64 = base64.urlsafe_b64encode(raw_bytes).decode("ascii")
-            body = self._build_import_body(
-                label_ids,
-                raw_b64=raw_b64,
-                preserve_thread_id=preserve_thread_id,
-            )
+            body = self._build_import_body(label_ids, raw_b64=raw_b64)
             params = self._params(
                 userId=self._user_id,
                 body=body,
@@ -642,11 +601,10 @@ class GmailClient:
                 limiter=self._limiter,
                 weight=GMAIL_IMPORT_WEIGHT,
                 max_retries=self._max_retries,
-                soft_errors=soft_errors,
             )
 
         if tier == "multipart":
-            meta_body = self._build_import_body(label_ids, preserve_thread_id=preserve_thread_id)
+            meta_body = self._build_import_body(label_ids)
             ctype, mp_bytes = build_multipart_related(meta_body, raw_bytes)
             uncomp_len = len(mp_bytes)
             wire_payload = gzip_compress_fast(mp_bytes) if use_gzip else mp_bytes
@@ -696,10 +654,9 @@ class GmailClient:
                 limiter=self._limiter,
                 weight=GMAIL_IMPORT_WEIGHT,
                 max_retries=self._max_retries,
-                soft_errors=soft_errors,
             )
 
-        body = self._build_import_body(label_ids, preserve_thread_id=preserve_thread_id)
+        body = self._build_import_body(label_ids)
 
         def _upload() -> dict[str, Any]:
             media = googleapiclient.http.MediaIoBaseUpload(
@@ -733,7 +690,6 @@ class GmailClient:
             limiter=self._limiter,
             weight=GMAIL_IMPORT_WEIGHT,
             max_retries=self._max_retries,
-            soft_errors=soft_errors,
         )
 
     def import_messages(
@@ -752,11 +708,7 @@ class GmailClient:
             Callable[[StreamItem[GmailImportSpec, GmailImportSpec], ApiError], None] | None
         ) = None,
     ) -> StreamResult[GmailImportSpec, dict[str, Any]]:
-        """Import ``specs`` concurrently over HTTP/2 streams across adaptive upload tiers.
-
-        Automatically falls back once without ``preserve_thread_id`` when a target
-        mailbox rejects an unknown cross-account ``threadId``.
-        """
+        """Import ``specs`` concurrently over HTTP/2 streams across adaptive upload tiers."""
         if not specs:
             return StreamResult()
 
@@ -780,28 +732,12 @@ class GmailClient:
             item: StreamItem[GmailImportSpec, GmailImportSpec],
         ) -> dict[str, Any]:
             spec = item.payload
-            try:
-                resp = self.import_message_single(
-                    spec.raw_bytes,
-                    spec.label_ids,
-                    deleted=spec.deleted,
-                    preserve_thread_id=spec.preserve_thread_id,
-                    soft_errors=False,
-                    **extra_kw,
-                )
-            except ApiError as exc:
-                if spec.preserve_thread_id is not None and is_invalid_thread_error(exc):
-                    resp = self.import_message_single(
-                        spec.raw_bytes,
-                        spec.label_ids,
-                        deleted=spec.deleted,
-                        preserve_thread_id=None,
-                        soft_errors=False,
-                        **extra_kw,
-                    )
-                else:
-                    raise
-            return resp if isinstance(resp, dict) else {}
+            return self.import_message_single(
+                spec.raw_bytes,
+                spec.label_ids,
+                deleted=spec.deleted,
+                **extra_kw,
+            )
 
         return execute_streams(
             items,
@@ -925,7 +861,6 @@ __all__ = [
     "GMAIL_GZIP_MIN_BYTES",
     "GMAIL_IMPORT_WEIGHT",
     "GMAIL_JSON_IMPORT_THRESHOLD_BYTES",
-    "GMAIL_MAX_MESSAGE_BYTES",
     "GMAIL_MULTIPART_IMPORT_THRESHOLD_BYTES",
     "GMAIL_RESUMABLE_CHUNK_BYTES",
     "GmailClient",
@@ -934,6 +869,5 @@ __all__ = [
     "ImportTier",
     "build_multipart_related",
     "gzip_compress_fast",
-    "is_invalid_thread_error",
     "resolve_import_tier",
 ]

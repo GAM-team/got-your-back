@@ -196,9 +196,7 @@ class TestE2ERestoreGybFormat:
             label_ids: Any,
             *,
             deleted: bool = False,
-            preserve_thread_id: str | None = None,
-            soft_errors: bool = False,
-        ) -> dict[str, Any] | None:
+        ) -> dict[str, Any]:
             nonlocal imported_so_far
             if imported_so_far >= 5:
                 raise KeyboardInterrupt("Simulated Ctrl-C after 5 messages")
@@ -207,8 +205,6 @@ class TestE2ERestoreGybFormat:
                 raw_bytes,
                 label_ids,
                 deleted=deleted,
-                preserve_thread_id=preserve_thread_id,
-                soft_errors=soft_errors,
             )
             imported_so_far += 1
             return resp
@@ -660,7 +656,7 @@ class TestE2EMaintenanceCommands:
 
         with SqliteBackupRepository(work, read_only=True) as repo:
             assert repo.count_messages() == 12
-            assert repo.has_gmail_id("a1b2c3d4e5f60718") is True
+            assert "a1b2c3d4e5f60718" in repo.existing_gmail_ids(["a1b2c3d4e5f60718"])
             all_msgs = list(repo.iter_messages_for_restore())
             for m in all_msgs:
                 assert m.rfc822_msgid is not None

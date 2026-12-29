@@ -10,36 +10,10 @@ import pytest
 from gyb.api.concurrency import (
     MAX_CONCURRENT_STREAMS,
     StreamItem,
-    chunk_items_by_bounds,
     execute_streams,
     is_fatal_api_error,
 )
 from gyb.exceptions import ApiError, TransportError
-
-
-def test_chunk_items_by_bounds_respects_count_and_bytes() -> None:
-    items = [
-        StreamItem(item_id="1", payload="r1", metadata="m1", estimated_bytes=400),
-        StreamItem(item_id="2", payload="r2", metadata="m2", estimated_bytes=400),
-        StreamItem(item_id="3", payload="r3", metadata="m3", estimated_bytes=400),  # byte split
-        StreamItem(item_id="4", payload="r4", metadata="m4", estimated_bytes=100),
-        StreamItem(item_id="5", payload="r5", metadata="m5", estimated_bytes=100),
-        StreamItem(item_id="6", payload="r6", metadata="m6", estimated_bytes=100),  # count split
-        StreamItem(item_id="7", payload="r7", metadata="m7", estimated_bytes=2000),  # > max
-    ]
-
-    chunks = chunk_items_by_bounds(items, max_items=3, max_bytes=1000)
-    assert [[it.item_id for it in chunk] for chunk in chunks] == [
-        ["1", "2"],
-        ["3", "4", "5"],
-        ["6"],
-        ["7"],
-    ]
-
-    with pytest.raises(ValueError, match="max_items"):
-        chunk_items_by_bounds(items, max_items=MAX_CONCURRENT_STREAMS + 1)
-    with pytest.raises(ValueError, match="max_bytes"):
-        chunk_items_by_bounds(items, max_items=5, max_bytes=0)
 
 
 def test_execute_streams_multiplexes_concurrently_and_preserves_order() -> None:

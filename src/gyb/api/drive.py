@@ -100,10 +100,6 @@ class DriveQuotaClient:
             max_retries=max_retries,
         )
 
-    @property
-    def service(self) -> Any:
-        return self._service
-
     def get_storage_quota(self) -> QuotaReport:
         """Query Drive v2 ``about.get`` and return a typed ``QuotaReport``."""
         params: dict[str, Any] = dict(self._extra_args)

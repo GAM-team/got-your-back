@@ -6,7 +6,7 @@ import platform
 import ssl
 import struct
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
@@ -203,17 +203,6 @@ def cli(
         click.echo(ctx.get_help())
 
 
-def register_command(command: click.Command, *, name: str | None = None) -> None:
-    """Register a subcommand (or subgroup) on the root ``gyb`` CLI."""
-    cli.add_command(command, name=name)
-
-
-def register_commands(commands: Iterable[click.Command]) -> None:
-    """Register multiple subcommands on the root ``gyb`` CLI."""
-    for command in commands:
-        cli.add_command(command)
-
-
 def _register_builtin_commands() -> None:
     """Attach built-in GYB 2.0 subcommands and legacy top-level aliases."""
     cli.add_command(backup_command, name="backup")
@@ -254,6 +243,4 @@ __all__ = [
     "entrypoint",
     "format_tls_probe_line",
     "get_version_info",
-    "register_command",
-    "register_commands",
 ]

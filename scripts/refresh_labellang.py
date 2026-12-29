@@ -671,7 +671,6 @@ def run_refresh(
     labellang_new, added_localized = merge_labellang_source(labellang_orig, discovered_by_lang)
     labellang_changed = labellang_new != labellang_orig
 
-    constants_orig = constants_path.read_text(encoding="utf-8")
     constants_new, added_reserved = merge_reserved_labels_source(
         constants_orig, sorted(confirmed_reserved)
     )

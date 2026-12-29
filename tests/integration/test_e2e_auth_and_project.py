@@ -60,7 +60,7 @@ def mock_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[MockGoogleServer]:
             f"{server.base_url}/v1/projects/-/serviceAccounts/{{}}:signBlob",
         )
         monkeypatch.setattr(
-            "gyb.actions.check_sa.DEFAULT_OAUTH_TOKEN_URI",
+            "gyb.auth.adc.DEFAULT_OAUTH_TOKEN_URI",
             f"{server.base_url}/token",
         )
         monkeypatch.setattr(

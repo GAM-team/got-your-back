@@ -149,7 +149,7 @@ class TestReportingCore:
                     "status_code": 400,
                     "error_message": "The size of the Bcc header value (76666 bytes) exceeds 32768",
                 },
-                "32,768 bytes per individual header",
+                "--cleanup",
             ),
             (
                 {
@@ -214,6 +214,22 @@ class TestReportingCore:
     ) -> None:
         result = diagnose_failure(**kwargs)
         assert expected_snippet.lower() in result.lower()
+
+    def test_extract_message_summary_headers_picks_earliest_blank_line(self) -> None:
+        raw = (
+            b"From: real@example.com\n"
+            b"Subject: Real Header\n"
+            b"\n"
+            b"Message-ID: <fake-in-body@example.com>\r\n"
+            b"Date: Mon, 01 Jan 2024 00:00:00 +0000\r\n"
+            b"\r\n"
+            b"Body text\r\n"
+        )
+        msg_id, subject, sender, date_hdr = extract_message_summary_headers(raw)
+        assert sender == "real@example.com"
+        assert subject == "Real Header"
+        assert msg_id is None
+        assert date_hdr is None
 
     def test_render_html_report_escapes_untrusted_content(self, tmp_path: Path) -> None:
         now = dt.datetime(2026, 12, 29, 9, 0, 0, tzinfo=dt.UTC)

@@ -646,15 +646,13 @@ class TestProjectCreateAndDelete:
             )
         assert miss_exc.value.exit_code == 14
 
-    def test_required_project_apis_unified_with_project_apis_txt(self) -> None:
+    def test_required_project_apis_unified_single_source_of_truth(self) -> None:
         assert PROJECT_REQUIRED_APIS == REQUIRED_PROJECT_APIS
-        repo_root = Path(__file__).resolve().parents[2]
-        txt_apis = tuple(
-            line.strip()
-            for line in (repo_root / "project-apis.txt").read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        )
-        assert txt_apis == REQUIRED_PROJECT_APIS
+        assert "gmail.googleapis.com" in REQUIRED_PROJECT_APIS
+        assert "iamcredentials.googleapis.com" in REQUIRED_PROJECT_APIS
+        assert "groupsmigration.googleapis.com" in REQUIRED_PROJECT_APIS
+        assert "drive.googleapis.com" in REQUIRED_PROJECT_APIS
+        assert len(REQUIRED_PROJECT_APIS) == 7
 
     def test_project_delete_tracks_failures_and_cli_exits_nonzero(
         self,
@@ -871,7 +869,10 @@ class TestProjectCreateAndDelete:
         isolated_env: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from gyb.actions import _should_use_adc, build_gmail_client  # pyright: ignore[reportPrivateUsage]
+        from gyb.actions._common import (
+            _should_use_adc,  # pyright: ignore[reportPrivateUsage]
+            build_gmail_client,
+        )
         from gyb.auth.scopes import (
             DWD_READONLY_CHECK_SCOPES,
             SCOPE_GMAIL_INSERT,
@@ -928,7 +929,7 @@ class TestProjectCreateAndDelete:
 
         oa2.tokeninfo.side_effect = _tokeninfo
         monkeypatch.setattr("gyb.actions.check_sa.load_adc_source_credentials", _fake_load_adc)
-        monkeypatch.setattr("gyb.actions.check_sa._create_delegated_credentials", _fake_delegated)
+        monkeypatch.setattr("gyb.actions.check_sa.create_delegated_credentials", _fake_delegated)
 
         lines: list[str] = []
         rep = run_check_service_account(
@@ -961,8 +962,6 @@ class TestVersionTlsDiagnostics:
                 tls_version="TLSv1.3",
                 cipher_name="TLS_AES_256_GCM_SHA384",
                 cipher_bits=256,
-                openssl_version="BoringSSL 0.0.0",
-                ssl_library="BoringSSL",
                 mtls_enabled=False,
             )
 

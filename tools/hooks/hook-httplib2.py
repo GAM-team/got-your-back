@@ -1,19 +1,4 @@
-# ------------------------------------------------------------------
-# Copyright (c) 2020 PyInstaller Development Team.
-#
-# This file is distributed under the terms of the GNU General Public
-# License (version 2.0 or later).
-#
-# The full license is available in LICENSE, distributed with
-# this software.
-#
-# SPDX-License-Identifier: GPL-2.0-or-later
-# ------------------------------------------------------------------
+# SPDX-License-Identifier: Apache-2.0
+# Override PyInstaller's default httplib2 hook: GYB bundles its own minimal cacerts.pem.
 
-# This is needed to bundle cacerts.txt that comes with httplib2 module
-
-# WE DON'T NEED httplib2/cacerts.txt since we get our own
-
-#from PyInstaller.utils.hooks import collect_data_files
-
-#datas = collect_data_files('httplib2')
+datas: list[tuple[str, str]] = []

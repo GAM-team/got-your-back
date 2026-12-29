@@ -13,8 +13,8 @@ from gyb.cli.common import ExpandedPath, common_options, get_global_options, rep
 from gyb.config.constants import ImportMode, UploadCompression
 from gyb.exceptions import ConfigError, PartialFailureError
 from gyb.reporting import resolve_report_options
+from gyb.storage.mime import DEFAULT_RESTORE_CLEANUP_FROM
 
-DEFAULT_RESTORE_CLEANUP_FROM = "GYB Restore <gyb-restore@gyb-restore.local>"
 DEFAULT_RESTORE_CLI_STREAMS = 8
 
 F = TypeVar("F", bound=Callable[..., Any])

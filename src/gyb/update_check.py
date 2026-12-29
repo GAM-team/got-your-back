@@ -52,12 +52,6 @@ def _prerelease_sort_key(tag: str) -> tuple[tuple[int, int, str], ...]:
     return tuple(key_parts)
 
 
-def parse_version(version_str: str) -> tuple[int, ...] | None:
-    """Parse a semantic version string (e.g. ``v2.0.1`` or ``1.100``) into an int tuple."""
-    parsed = _parse_semver(version_str)
-    return None if parsed is None else parsed[0]
-
-
 def is_newer_version(latest: str, current: str) -> bool:
     """Return True if ``latest`` represents a strictly newer version than ``current``.
 
@@ -240,6 +234,5 @@ __all__ = [
     "check_for_update",
     "default_http_fetcher",
     "is_newer_version",
-    "parse_version",
     "should_skip_update_check",
 ]

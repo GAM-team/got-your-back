@@ -5,13 +5,11 @@ folders (``gyb restore-mbox``).
 from __future__ import annotations
 
 import datetime as dt
-import email.utils
-import hashlib
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TextIO, cast
+from typing import Any, cast
 
 import click
 
@@ -23,10 +21,11 @@ from gyb.api.gmail import (
     GmailImportSpec,
     GmailLabel,
 )
-from gyb.cli.output import ProgressReporter, format_bytes
+from gyb.cli.output import ProgressReporter, print_error
 from gyb.config.constants import SYSTEM_LABELS, ImportMode, LabelType, UploadCompression
 from gyb.config.settings import GlobalOptions
-from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError
+from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError, StorageError
+from gyb.formatting import format_bytes
 from gyb.reporting import (
     MessageFailure,
     ReportOptions,
@@ -46,11 +45,14 @@ from gyb.storage.labels import (
     sanitize_user_label_name,
 )
 from gyb.storage.mbox import MboxMessage, MboxReader, iter_mbox_or_eml_files
-from gyb.storage.mime import clean_message_headers
-from gyb.storage.resume import RestoreResumeStore, resolve_resume_db_path
+from gyb.storage.mime import (
+    DEFAULT_RESTORE_CLEANUP_FROM,
+    clean_message_headers,
+    default_cleanup_date,
+)
+from gyb.storage.resume import RestoreResumeStore, mbox_resume_keys, resolve_resume_db_path
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 
-DEFAULT_RESTORE_CLEANUP_FROM = "GYB Restore <gyb-restore@gyb-restore.local>"
 DEFAULT_RESTORE_MAX_STREAMS = 8
 DEFAULT_RESTORE_MAX_INFLIGHT_BYTES = 32 * 1024 * 1024  # 32 MiB default restore stream buffer
 
@@ -59,11 +61,6 @@ def _resolve_restore_inflight_bytes(memory_limit_mb: int) -> int:
     return (
         memory_limit_mb * 1024 * 1024 if memory_limit_mb > 0 else DEFAULT_RESTORE_MAX_INFLIGHT_BYTES
     )
-
-
-def default_cleanup_date() -> str:
-    """Return the current local datetime formatted as an RFC 2822 ``Date`` header."""
-    return email.utils.formatdate(localtime=True)
 
 
 @dataclass(slots=True, frozen=True)
@@ -87,12 +84,7 @@ class RestoreOptions:
     import_mode: ImportMode = ImportMode.AUTO
     upload_compression: UploadCompression = UploadCompression.AUTO
     read_only: bool = False
-    batch_size: int | None = None
     report: ReportOptions | None = None
-
-    def __post_init__(self) -> None:
-        if self.batch_size is not None:
-            object.__setattr__(self, "max_streams", self.batch_size)
 
 
 @dataclass(slots=True, frozen=True)
@@ -117,13 +109,6 @@ class RestoreReport:
 
 def _noop_emit(_msg: str) -> None:
     return None
-
-
-def _print_error_notice(message: str, *, stream: TextIO | None = None) -> None:
-    """Always emit per-message restore errors to stderr even under ``--quiet``."""
-    target = sys.stderr if stream is None else stream
-    target.write(f"ERROR: {message}\n")
-    target.flush()
 
 
 def _format_restore_summary(
@@ -342,7 +327,6 @@ class _RestoreUploader:
         *,
         max_streams: int,
         enable_http2: bool = True,
-        quiet: bool,
         network_storage: bool = False,
         max_inflight_bytes: int = DEFAULT_RESTORE_MAX_INFLIGHT_BYTES,
         import_mode: ImportMode = ImportMode.AUTO,
@@ -358,7 +342,6 @@ class _RestoreUploader:
         # Commit incrementally per completion on local WAL (loss <= 0-1 items on crash),
         # or in small batches on network storage to avoid lock thrashing over SMB/NFS.
         self._resume_commit_interval = 8 if network_storage else 1
-        self._quiet = quiet
         self._max_inflight_bytes = max_inflight_bytes
         self._on_progress = on_progress
         configure_fn = getattr(client, "configure_import", None)
@@ -465,7 +448,7 @@ class _RestoreUploader:
                 self._sequenced_failures.append(
                     (self._seq_by_item.get(spec.item_id, self._enqueue_seq), failure)
                 )
-                _print_error_notice(
+                print_error(
                     f"Skipping message {format_failure_cli_detail(failure)}",
                 )
                 return
@@ -483,16 +466,6 @@ class _RestoreUploader:
         finally:
             if completed_records:
                 self._resume.mark_restored_batch(completed_records)
-
-
-def mbox_resume_keys(root: Path, file_path: Path, index_1based: int) -> tuple[str, tuple[str, ...]]:
-    """Compute canonical relative POSIX MD5 resume key and legacy 1.97 absolute keys."""
-    rel_posix = file_path.name if root.is_file() else file_path.relative_to(root).as_posix()
-    rel_key = hashlib.md5(f"{rel_posix}-{index_1based}".encode()).hexdigest()[:25]
-    legacy_raw = hashlib.md5(f"{file_path}-{index_1based}".encode()).hexdigest()[:25]
-    legacy_resolved = hashlib.md5(f"{file_path.resolve()}-{index_1based}".encode()).hexdigest()[:25]
-    legacy_keys = tuple(dict.fromkeys((legacy_raw, legacy_resolved)))
-    return rel_key, legacy_keys
 
 
 def _resolve_mbox_raw_labels(
@@ -643,7 +616,7 @@ def _write_restore_html_report(
             report_opts,
         )
     except OSError as exc:
-        _print_error_notice(f"Failed to write HTML report: {exc}")
+        print_error(f"Failed to write HTML report: {exc}")
         return None
 
 
@@ -725,7 +698,6 @@ def run_restore(
             resume_store,
             max_streams=restore_opts.max_streams,
             enable_http2=effective_h2,
-            quiet=opts.quiet,
             network_storage=opts.network_storage,
             max_inflight_bytes=inflight_bytes,
             import_mode=restore_opts.import_mode,
@@ -759,9 +731,15 @@ def run_restore(
                 continue
 
             eml_path = folder / msg.rel_path
-            if not eml_path.is_file():
+            try:
+                raw_bytes = repo.read_raw_message(msg)
+            except StorageError as exc:
                 skipped_missing_files += 1
-                err_msg = f"file {eml_path} does not exist for message {msg.id}; skipping."
+                err_msg = (
+                    f"file {eml_path} does not exist for message {msg.id}; skipping."
+                    if "not found" in str(exc).lower()
+                    else str(exc)
+                )
                 missing_failures.append(
                     MessageFailure(
                         category="missing_file",
@@ -775,10 +753,8 @@ def run_restore(
                         size_bytes=msg.size_bytes,
                     )
                 )
-                _print_error_notice(err_msg)
+                print_error(err_msg)
                 continue
-
-            raw_bytes = repo.read_raw_message(msg)
             if deduper is not None:
                 candidate_msgid = msg.rfc822_msgid
                 if not candidate_msgid:
@@ -808,7 +784,6 @@ def run_restore(
                     raw_bytes=raw_bytes,
                     label_ids=label_ids,
                     deleted=is_deleted,
-                    preserve_thread_id=None,
                     source_desc=str(eml_path),
                 )
             )
@@ -939,21 +914,22 @@ def run_restore_mbox(
         deduper = _TargetMessageIdDeduper(client) if restore_opts.dedupe else None
         effective_h2 = bool(opts.enable_http2 and getattr(client, "enable_http2", True))
         inflight_bytes = _resolve_restore_inflight_bytes(restore_opts.memory_limit_mb)
-        active_file_label = [""]
-        active_pct = [0]
+        active_file_label = ""
+        active_pct = 0
+
+        def _on_mbox_progress(done: int) -> None:
+            prog.update(f"restored {done} message(s) from {active_file_label} ({active_pct}%)")
+
         uploader = _RestoreUploader(
             client,
             resume_store,
             max_streams=restore_opts.max_streams,
             enable_http2=effective_h2,
-            quiet=opts.quiet,
             network_storage=opts.network_storage,
             max_inflight_bytes=inflight_bytes,
             import_mode=restore_opts.import_mode,
             upload_compression=restore_opts.upload_compression,
-            on_progress=lambda done: prog.update(
-                f"restored {done} message(s) from {active_file_label[0]} ({active_pct[0]}%)"
-            ),
+            on_progress=_on_mbox_progress,
         )
 
         total_examined = 0
@@ -974,7 +950,7 @@ def run_restore_mbox(
 
         for mbox_file in mbox_files:
             emit(f"Restoring from {mbox_file}")
-            active_file_label[0] = mbox_file.name
+            active_file_label = mbox_file.name
             with MboxReader(mbox_file) as reader:
                 idx = 1
                 while True:
@@ -1026,7 +1002,7 @@ def run_restore_mbox(
                     label_ids, is_deleted = label_cache.resolve(raw_labels_str, restore_opts)
                     if is_deleted and not restore_opts.vault:
                         vault_deleted_count += 1
-                    active_pct[0] = int(reader.progress_fraction * 100)
+                    active_pct = int(reader.progress_fraction * 100)
                     source_desc = (
                         str(mbox_file)
                         if mbox_file.suffix.lower() == ".eml"
@@ -1038,7 +1014,6 @@ def run_restore_mbox(
                             raw_bytes=raw_bytes,
                             label_ids=label_ids,
                             deleted=is_deleted,
-                            preserve_thread_id=None,
                             source_desc=source_desc,
                         )
                     )

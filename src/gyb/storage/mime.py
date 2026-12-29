@@ -11,11 +11,17 @@ import io
 import re
 
 DEFAULT_CLEANUP_FROM = "gyb-restore@gyb-restore.local"
+DEFAULT_RESTORE_CLEANUP_FROM = "GYB Restore <gyb-restore@gyb-restore.local>"
 DEFAULT_CLEANUP_DATE = "Thu, 01 Jan 1970 00:00:00 +0000"
 GMAIL_MAX_SINGLE_HEADER_BYTES = 32_768
 _TRUNCATED_HEADER_SAFE_BYTES = 32_000
 _TZ_COMMENT_RE = re.compile(r"(\s\(\w{1,6}\))$")
 _SUBJECT_HEADER_RE = re.compile(rb"^subject\s*:", re.IGNORECASE)
+
+
+def default_cleanup_date() -> str:
+    """Return the current local datetime formatted as an RFC 2822 ``Date`` header."""
+    return email.utils.formatdate(localtime=True)
 
 
 def _extract_fallback_addr(fallback_from: str) -> str:
@@ -274,8 +280,10 @@ def clean_message_headers(
 __all__ = [
     "DEFAULT_CLEANUP_DATE",
     "DEFAULT_CLEANUP_FROM",
+    "DEFAULT_RESTORE_CLEANUP_FROM",
     "GMAIL_MAX_SINGLE_HEADER_BYTES",
     "add_subject_prefix",
     "clean_message_headers",
+    "default_cleanup_date",
     "sanitize_from_header",
 ]

@@ -26,7 +26,7 @@ from gyb.actions.restore import (
 )
 from gyb.actions.restore_group import RestoreGroupOptions, run_restore_group
 from gyb.api.concurrency import StreamItem, StreamResult, is_fatal_api_error
-from gyb.api.gmail import GmailClient, GmailImportSpec, GmailLabel, is_invalid_thread_error
+from gyb.api.gmail import GmailClient, GmailImportSpec, GmailLabel
 from gyb.api.groups import GroupsMigrationClient
 from gyb.cli.main import cli
 from gyb.config.constants import SYSTEM_LABELS, LabelType
@@ -137,12 +137,9 @@ class FakeGmailClient:
         label_ids: Sequence[str],
         *,
         deleted: bool = False,
-        preserve_thread_id: str | None = None,
-        soft_errors: bool = False,
-    ) -> dict[str, Any] | None:
-        _ = soft_errors
+    ) -> dict[str, Any]:
         if self.single_hook is not None:
-            return self.single_hook(raw_bytes, label_ids, deleted, preserve_thread_id)
+            return self.single_hook(raw_bytes, label_ids, deleted, None) or {}
         mid = f"imp-{self._next_msg}"
         self._next_msg += 1
         self.imported.append(
@@ -151,7 +148,6 @@ class FakeGmailClient:
                 "raw_bytes": raw_bytes,
                 "label_ids": tuple(label_ids),
                 "deleted": deleted,
-                "thread_id": preserve_thread_id,
             }
         )
         return {"id": mid}
@@ -177,23 +173,11 @@ class FakeGmailClient:
                 estimated_bytes=len(spec.raw_bytes),
             )
             try:
-                try:
-                    resp = self.import_message_single(
-                        spec.raw_bytes,
-                        spec.label_ids,
-                        deleted=spec.deleted,
-                        preserve_thread_id=spec.preserve_thread_id,
-                    )
-                except ApiError as exc:
-                    if spec.preserve_thread_id is not None and is_invalid_thread_error(exc):
-                        resp = self.import_message_single(
-                            spec.raw_bytes,
-                            spec.label_ids,
-                            deleted=spec.deleted,
-                            preserve_thread_id=None,
-                        )
-                    else:
-                        raise
+                resp = self.import_message_single(
+                    spec.raw_bytes,
+                    spec.label_ids,
+                    deleted=spec.deleted,
+                )
             except ApiError as err:
                 if is_fatal_api_error(err):
                     raise
@@ -1099,7 +1083,7 @@ class TestMaintenanceUnit:
             )
         resume_path = resolve_resume_db_path(mbox_dir, "u@example.com")
         with RestoreResumeStore(resume_path) as store:
-            assert store.count() == 1
+            assert len(store.completed_keys()) == 1
 
         # 2. --dedupe skips messages whose Message-ID already exists in target mailbox (#578)
         dedupe_dir = tmp_path / "dedupe-mbox"
