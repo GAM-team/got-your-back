@@ -113,7 +113,8 @@ class TestE2ECheckServiceAccountAndAuth:
         assert len(mock_server.signed_blobs) == 4
         assert all(b["service_account"] == SA_EMAIL for b in mock_server.signed_blobs)
 
-        # 2. Remove mail.google.com from authorized DwD scopes -> FAIL (exit 3 + DwD Admin URL)
+        # 2. Remove mail.google.com from authorized DwD scopes -> partial PASS + FAIL (exit 3)
+        #    Directs admin to Edit existing Client ID safely without overwriteClientId=true
         mock_server.dwd_authorized_scopes = set(DWD_CHECK_SCOPES.values()) - {
             "https://mail.google.com/"
         }
@@ -123,10 +124,23 @@ class TestE2ECheckServiceAccountAndAuth:
         )
         assert res_fail.exit_code == 3, res_fail.output
         assert "FAIL" in res_fail.output
-        assert "https://admin.google.com/ac/owl/domainwidedelegation?" in res_fail.output
-        assert f"clientIdToAdd={SA_CLIENT_ID}" in res_fail.output
-        assert "clientScopeToAdd=" in res_fail.output
+        assert "PASS" in res_fail.output
+        assert "https://admin.google.com/ac/owl/domainwidedelegation" in res_fail.output
+        assert SA_CLIENT_ID in res_fail.output
         assert "https://mail.google.com/" in res_fail.output
+        assert "overwriteClientId=true" not in res_fail.output
+
+        # 3. Zero scopes authorized (brand-new SA) -> pre-populated DwD URL (no overwriteClientId)
+        mock_server.dwd_authorized_scopes = set()
+        res_fresh = cli_runner.invoke(
+            cli,
+            ["auth", "check-service-account", "-e", TARGET_EMAIL, "--no-update-check"],
+        )
+        assert res_fresh.exit_code == 3, res_fresh.output
+        assert "https://admin.google.com/ac/owl/domainwidedelegation?" in res_fresh.output
+        assert f"clientIdToAdd={SA_CLIENT_ID}" in res_fresh.output
+        assert "clientScopeToAdd=" in res_fresh.output
+        assert "overwriteClientId" not in res_fresh.output
 
     def test_e2e_auth_status_and_legacy_oauth2service_migration_advisor(
         self,

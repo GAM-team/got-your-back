@@ -37,6 +37,7 @@ from gyb.auth.scopes import (
     DWD_CHECK_SCOPES,
     DWD_READONLY_CHECK_SCOPES,
     SCOPE_EMAIL,
+    SCOPE_GMAIL_FULL,
     normalize_scope,
     scopes_for_preset,
 )
@@ -129,15 +130,22 @@ class AuthStatusReport:
     legacy_sa_email: str | None
 
 
-def build_dwd_admin_url(client_id: str, scopes: tuple[str, ...]) -> str:
-    """Build the pre-populated Google Workspace Admin Console DwD authorization URL."""
+def build_dwd_admin_url(
+    client_id: str,
+    scopes: tuple[str, ...],
+    *,
+    overwrite: bool = False,
+) -> str:
+    """Build the pre-populated Google Workspace Admin Console DwD authorization URL.
+
+    Defaults to ``overwrite=False`` so clicking the link never silently wipes
+    existing Domain-Wide Delegation scopes on an already-configured Client ID.
+    """
     joined_scopes = ",".join(scopes)
-    return (
-        f"{ADMIN_DWD_BASE_URL}"
-        f"?clientScopeToAdd={joined_scopes}"
-        f"&clientIdToAdd={client_id}"
-        f"&overwriteClientId=true"
-    )
+    url = f"{ADMIN_DWD_BASE_URL}?clientScopeToAdd={joined_scopes}&clientIdToAdd={client_id}"
+    if overwrite:
+        url += "&overwriteClientId=true"
+    return url
 
 
 def run_auth_login(
@@ -310,6 +318,50 @@ def _resolve_sa_client_id(
     return "unknown-service-account"
 
 
+def _probe_dwd_scope(
+    source_creds: Any,
+    *,
+    sa_email: str | None,
+    target_email: str,
+    scope: str,
+    auth_request: Any,
+    oa2: Any,
+    rate_limiter: AdaptiveRateLimiter,
+) -> tuple[bool, str | None]:
+    """Verify whether a single DwD scope can be minted and confirmed via tokeninfo."""
+    req_scopes = [scope] if scope == SCOPE_EMAIL else [scope, SCOPE_EMAIL]
+    try:
+        delegated = create_delegated_credentials(
+            source_creds,
+            sa_email=sa_email,
+            target_email=target_email,
+            scopes=req_scopes,
+            auth_request=auth_request,
+        )
+        delegated_any: Any = delegated
+        access_token = str(delegated_any.token or "")
+
+        def _call_tokeninfo(tok: str = access_token) -> dict[str, Any]:
+            return cast(dict[str, Any], oa2.tokeninfo(access_token=tok).execute())
+
+        token_info = execute_with_retry(
+            _call_tokeninfo,
+            limiter=rate_limiter,
+            max_retries=3,
+        )
+        raw_scope_str = str(token_info.get("scope", ""))
+        granted_scopes = {normalize_scope(s) for s in raw_scope_str.split() if s.strip()}
+        token_email = str(token_info.get("email", "")).strip().lower()
+        if normalize_scope(scope) in granted_scopes and token_email == target_email.lower():
+            return True, None
+        return (
+            False,
+            f"tokeninfo mismatch (email={token_email!r}, scopes={sorted(granted_scopes)})",
+        )
+    except (TokenRefreshError, google.auth.exceptions.RefreshError, ApiError) as exc:
+        return False, str(exc)
+
+
 def run_check_service_account(
     opts: GlobalOptions,
     *,
@@ -404,42 +456,15 @@ def run_check_service_account(
     all_passed = True
 
     for scope in all_scopes:
-        req_scopes = [scope] if scope == SCOPE_EMAIL else [scope, SCOPE_EMAIL]
-        passed = False
-        detail: str | None = None
-        try:
-            delegated = create_delegated_credentials(
-                source_creds,
-                sa_email=sa_email,
-                target_email=target_email,
-                scopes=req_scopes,
-                auth_request=auth_request,
-            )
-            delegated_any: Any = delegated
-            access_token = str(delegated_any.token or "")
-
-            def _call_tokeninfo(tok: str = access_token) -> dict[str, Any]:
-                return cast(dict[str, Any], oa2.tokeninfo(access_token=tok).execute())
-
-            token_info = execute_with_retry(
-                _call_tokeninfo,
-                limiter=rate_limiter,
-                max_retries=3,
-            )
-            raw_scope_str = str(token_info.get("scope", ""))
-            granted_scopes = {normalize_scope(s) for s in raw_scope_str.split() if s.strip()}
-            token_email = str(token_info.get("email", "")).strip().lower()
-            if normalize_scope(scope) in granted_scopes and token_email == target_email.lower():
-                passed = True
-            else:
-                detail = (
-                    f"tokeninfo mismatch (email={token_email!r}, scopes={sorted(granted_scopes)})"
-                )
-        except (TokenRefreshError, google.auth.exceptions.RefreshError) as exc:
-            detail = str(exc)
-        except ApiError as exc:
-            detail = str(exc)
-
+        passed, detail = _probe_dwd_scope(
+            source_creds,
+            sa_email=sa_email,
+            target_email=target_email,
+            scope=scope,
+            auth_request=auth_request,
+            oa2=oa2,
+            rate_limiter=rate_limiter,
+        )
         if not passed:
             all_passed = False
 
@@ -447,8 +472,49 @@ def run_check_service_account(
         status_label = "PASS" if passed else "FAIL"
         output_fn(f" Scope: {scope:<60} {status_label}")
 
+    if use_readonly:
+        rw_present, _rw_detail = _probe_dwd_scope(
+            source_creds,
+            sa_email=sa_email,
+            target_email=target_email,
+            scope=SCOPE_GMAIL_FULL,
+            auth_request=auth_request,
+            oa2=oa2,
+            rate_limiter=rate_limiter,
+        )
+        if rw_present:
+            output_fn(f" Scope: {SCOPE_GMAIL_FULL:<60} PRESENT (read/write)")
+            ro_scope_lines = "\n".join(f"    {s}" for s in all_scopes)
+            output_fn(
+                f"\nWARNING: Service account {client_id} has the full read/write Gmail scope "
+                f"({SCOPE_GMAIL_FULL}) authorized in Domain-Wide Delegation.\n"
+                f"GYB cannot be read-only as long as {SCOPE_GMAIL_FULL} is set on this "
+                "service account.\n\n"
+                "Choose one of the following:\n"
+                "  1. Keep using this full-access service account: remove --readonly / "
+                "--readonly-scope (and remove [auth].adc_readonly = true from config.toml if "
+                "set), or create a separate dedicated service account for read-only backups.\n"
+                f"  2. Remove {SCOPE_GMAIL_FULL} from Client ID {client_id} in Google "
+                "Workspace Admin Console (WARNING: this will break any existing restore/purge "
+                "jobs sharing this service account):\n\n"
+                f"       {ADMIN_DWD_BASE_URL}\n\n"
+                f"     Find Client ID {client_id}, click 'Edit', remove {SCOPE_GMAIL_FULL}, "
+                "and ensure only the read-only scopes are listed:\n"
+                f"{ro_scope_lines}"
+            )
+            raise DelegationCheckFailedError(
+                f"Read-only DwD check failed for {target_email}: service account {client_id} "
+                f"still has full read/write scope ({SCOPE_GMAIL_FULL}) authorized."
+            )
+
     if all_passed:
-        output_fn(f"\nAll scopes passed! Service account {client_id} is fully authorized.")
+        if use_readonly:
+            output_fn(
+                f"\nAll read-only scopes passed (and {SCOPE_GMAIL_FULL} is not authorized)! "
+                f"Service account {client_id} is authorized for read-only access."
+            )
+        else:
+            output_fn(f"\nAll scopes passed! Service account {client_id} is fully authorized.")
         return CheckServiceAccountReport(
             email=target_email,
             service_account_email=sa_email,
@@ -457,14 +523,30 @@ def run_check_service_account(
             all_passed=True,
         )
 
-    dwd_url = build_dwd_admin_url(client_id, all_scopes)
-    output_fn(
-        "\nSome scopes failed! To authorize Domain-Wide Delegation in Google Workspace Admin:\n\n"
-        f"  {dwd_url}\n\n"
-        "You will be redirected to the Google Workspace Admin Console with the Client ID and "
-        "API scopes pre-populated. Click 'Authorize', wait a few minutes for propagation, and "
-        "re-run 'gyb auth check-service-account'."
-    )
+    any_passed = any(r.passed for r in results)
+    missing_scopes = tuple(r.scope for r in results if not r.passed)
+    if any_passed:
+        missing_lines = "\n".join(f"  {s}" for s in missing_scopes)
+        output_fn(
+            f"\nSome scopes failed, while other scopes on Client ID {client_id} already passed.\n"
+            "To avoid overwriting existing Domain-Wide Delegation scopes, open Google Workspace "
+            "Admin Console:\n\n"
+            f"  {ADMIN_DWD_BASE_URL}\n\n"
+            f"Find Client ID {client_id}, click 'Edit', and add the missing scope(s):\n"
+            f"{missing_lines}\n\n"
+            "Click 'Authorize', wait a few minutes for propagation, and re-run "
+            "'gyb auth check-service-account'."
+        )
+    else:
+        dwd_url = build_dwd_admin_url(client_id, all_scopes)
+        output_fn(
+            "\nSome scopes failed! To authorize Domain-Wide Delegation in Google Workspace "
+            "Admin:\n\n"
+            f"  {dwd_url}\n\n"
+            "You will be redirected to the Google Workspace Admin Console with the Client ID and "
+            "API scopes pre-populated. Click 'Authorize', wait a few minutes for propagation, and "
+            "re-run 'gyb auth check-service-account'."
+        )
     raise DelegationCheckFailedError(
         f"Domain-Wide Delegation check failed for {target_email} (service account {client_id})."
     )

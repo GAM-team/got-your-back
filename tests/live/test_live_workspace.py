@@ -156,11 +156,20 @@ class TestLiveTrackAKeylessWifAdc:
         cfg_args = ["--config-dir", str(isolated_cfg)]
 
         # 2. Verify Domain-Wide Delegation across all required full-access scopes,
-        # plus confirm --readonly-scope blocks destructive commands before hitting Google.
-        # (Workspace DwD enforces exact scope URIs, so a full-access SA with
-        # https://mail.google.com/ does not implicitly satisfy gmail.readonly.)
+        # confirm --readonly detects the active RW scope (warns without overwriteClientId=true),
+        # and confirm --readonly-scope blocks destructive commands before hitting Google.
         check_res = _run_gyb(["check-service-account", "-e", user_email, "-s", *cfg_args])
         assert "All scopes passed" in check_res.stdout
+
+        ro_check_res = _run_gyb(
+            ["check-service-account", "-e", user_email, "-s", "--readonly", *cfg_args],
+            check=False,
+        )
+        assert ro_check_res.returncode == 3
+        assert "PRESENT (read/write)" in ro_check_res.stdout
+        assert "cannot be read-only" in ro_check_res.stdout
+        assert "https://admin.google.com/ac/owl/domainwidedelegation" in ro_check_res.stdout
+        assert "overwriteClientId=true" not in ro_check_res.stdout
 
         ro_block_res = _run_gyb(
             ["purge", "-e", user_email, "-s", "--readonly-scope", "--dry-run", *cfg_args],

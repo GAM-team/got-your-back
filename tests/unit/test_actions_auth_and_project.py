@@ -58,6 +58,7 @@ from gyb.exceptions import (
     DelegationCheckFailedError,
     LegacyServiceAccountFileError,
     MissingClientSecretsError,
+    TokenRefreshError,
     TransportError,
 )
 
@@ -322,13 +323,23 @@ class TestCheckServiceAccountAndStatus:
         combined = "\n".join(lines)
         assert "FAIL" in combined
         assert "PASS" in combined
+        assert "https://admin.google.com/ac/owl/domainwidedelegation" in combined
+        assert "555444333222111" in combined
+        assert "overwriteClientId=true" not in combined
+
+        # Brand-new SA (0 scopes passed) emits pre-populated add URL without overwriteClientId=true
         expected_url = build_dwd_admin_url(
             "555444333222111",
             tuple(sorted(set(DWD_CHECK_SCOPES.values()))),
         )
-        assert expected_url in combined
-        assert "clientIdToAdd=555444333222111" in combined
-        assert "clientScopeToAdd=" in combined
+        assert "clientIdToAdd=555444333222111" in expected_url
+        assert "clientScopeToAdd=" in expected_url
+        assert "overwriteClientId" not in expected_url
+        assert "overwriteClientId=true" in build_dwd_admin_url(
+            "555444333222111",
+            tuple(sorted(set(DWD_CHECK_SCOPES.values()))),
+            overwrite=True,
+        )
 
     def test_check_service_account_detects_legacy_oauth2service_json(
         self,
@@ -906,15 +917,20 @@ class TestProjectCreateAndDelete:
         with pytest.raises(ConfigError, match="--readonly-scope"):
             build_gmail_client(opts, command_name="restore", target_email="user@example.com")
 
-        # 3. check-service-account --readonly checks ONLY DWD_READONLY_CHECK_SCOPES
+        # 3. check-service-account --readonly passes when ONLY read-only scopes are authorized
+        #    (and https://mail.google.com/ is NOT authorized)
         fake_sa = MagicMock()
         fake_sa.service_account_email = "gyb-sa@ro-proj.iam.gserviceaccount.com"
         fake_sa.client_id = "999888777"
+        authorized_scopes: set[str] = set(DWD_READONLY_CHECK_SCOPES.values())
 
         def _fake_load_adc(*_a: Any, **_kw: Any) -> Any:
             return fake_sa
 
         def _fake_delegated(_src: Any, **kw: Any) -> Any:
+            req = set(kw["scopes"])
+            if not req.issubset(authorized_scopes):
+                raise TokenRefreshError("unauthorized_client")
             m = MagicMock()
             m.token = "tok:" + ",".join(kw["scopes"])
             return m
@@ -941,6 +957,27 @@ class TestProjectCreateAndDelete:
         assert rep.all_passed is True
         assert {r.scope for r in rep.results} == set(DWD_READONLY_CHECK_SCOPES.values())
         assert any("read-only scopes" in line for line in lines)
+
+        # 4. If https://mail.google.com/ IS authorized on the SA, --readonly detects RW scope,
+        #    warns clearly, gives Admin Console URL, never emits overwriteClientId=true, and fails.
+        from gyb.auth.scopes import SCOPE_GMAIL_FULL
+
+        authorized_scopes.add(SCOPE_GMAIL_FULL)
+        rw_lines: list[str] = []
+        with pytest.raises(DelegationCheckFailedError, match="full read/write scope"):
+            run_check_service_account(
+                GlobalOptions(
+                    email="user@example.com", config_dir=isolated_env, readonly_scope=True
+                ),
+                readonly=True,
+                oauth2_service=oa2,
+                output_fn=rw_lines.append,
+            )
+        rw_out = "\n".join(rw_lines)
+        assert "PRESENT (read/write)" in rw_out
+        assert "cannot be read-only" in rw_out
+        assert "https://admin.google.com/ac/owl/domainwidedelegation" in rw_out
+        assert "overwriteClientId=true" not in rw_out
 
 
 class TestVersionTlsDiagnostics:

@@ -23,7 +23,7 @@ import pytest
 from click.testing import CliRunner
 from google.oauth2.credentials import Credentials
 
-from gyb.auth.scopes import DWD_READONLY_CHECK_SCOPES
+from gyb.auth.scopes import DWD_CHECK_SCOPES, DWD_READONLY_CHECK_SCOPES, SCOPE_GMAIL_FULL
 from gyb.auth.store import save_token
 from gyb.cli.main import cli
 from gyb.storage.mbox import MboxReader
@@ -243,15 +243,15 @@ def test_e2e_readonly_scope_allows_backup_and_blocks_writes(
 
     monkeypatch.setattr(google.auth, "default", _fake_default)
 
-    # 1. check-service-account --readonly succeeds
+    # 1. check-service-account --readonly succeeds on a true read-only SA
     res_chk = cli_runner.invoke(
         cli,
         ["check-service-account", "-e", USER_EMAIL, "-s", "--readonly", "--no-update-check"],
     )
     assert res_chk.exit_code == 0, res_chk.output
-    assert "All scopes passed!" in res_chk.output
+    assert "All read-only scopes passed" in res_chk.output
 
-    # 2. backup --readonly-scope succeeds
+    # 2. backup --readonly-scope succeeds AND default backup -s falls back to gmail.readonly
     bkp_dir = tmp_path / "ro-bkp"
     res_bkp = cli_runner.invoke(
         cli,
@@ -268,6 +268,14 @@ def test_e2e_readonly_scope_allows_backup_and_blocks_writes(
     )
     assert res_bkp.exit_code == 0, res_bkp.output
     assert "backed up 1 new" in res_bkp.output
+
+    bkp_fallback = tmp_path / "ro-bkp-auto"
+    res_auto = cli_runner.invoke(
+        cli,
+        ["backup", "-e", USER_EMAIL, "-s", "-f", str(bkp_fallback), "--no-update-check"],
+    )
+    assert res_auto.exit_code == 0, res_auto.output
+    assert "backed up 1 new" in res_auto.output
 
     # 3. purge and restore with --readonly-scope fail locally with exit 3 before any API write
     req_count_before = len(mock_server.request_log)
@@ -294,6 +302,42 @@ def test_e2e_readonly_scope_allows_backup_and_blocks_writes(
     assert res_restore.exit_code == 3
     assert "--readonly-scope" in res_restore.output
     assert len(mock_server.request_log) == req_count_before
+
+    # 4. If https://mail.google.com/ is authorized on the SA (alone or alongside gmail.readonly),
+    #    both check-service-account --readonly and backup --readonly-scope warn and fail cleanly
+    #    without ever emitting overwriteClientId=true.
+    for scopes_set in (
+        set(DWD_CHECK_SCOPES.values()),
+        set(DWD_READONLY_CHECK_SCOPES.values()) | {SCOPE_GMAIL_FULL},
+    ):
+        mock_server.dwd_authorized_scopes = scopes_set
+
+        res_rw_chk = cli_runner.invoke(
+            cli,
+            ["check-service-account", "-e", USER_EMAIL, "-s", "--readonly", "--no-update-check"],
+        )
+        assert res_rw_chk.exit_code == 3
+        assert "PRESENT (read/write)" in res_rw_chk.output
+        assert "cannot be read-only" in res_rw_chk.output
+        assert "https://admin.google.com/ac/owl/domainwidedelegation" in res_rw_chk.output
+        assert "overwriteClientId=true" not in res_rw_chk.output
+
+        res_rw_bkp = cli_runner.invoke(
+            cli,
+            [
+                "backup",
+                "-e",
+                USER_EMAIL,
+                "-s",
+                "--readonly-scope",
+                "-f",
+                str(tmp_path / "rw-conflict"),
+                "--no-update-check",
+            ],
+        )
+        assert res_rw_bkp.exit_code == 9
+        assert "cannot run in read-only mode" in res_rw_bkp.output
+        assert "https://admin.google.com/ac/owl/domainwidedelegation" in res_rw_bkp.output
 
 
 def test_e2e_network_storage_log_file_redaction_and_quiet_report_policy(

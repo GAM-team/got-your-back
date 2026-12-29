@@ -12,12 +12,21 @@ from gyb.api.rate_limit import AdaptiveRateLimiter
 from gyb.api.transport import GybHttp, create_http
 from gyb.auth.adc import get_adc_credentials
 from gyb.auth.oauth import CLIENT_SECRETS_FILENAME, get_oauth_credentials
-from gyb.auth.scopes import READONLY_GMAIL_COMMANDS, canonicalize_adc_scopes, scopes_for_command
+from gyb.auth.scopes import (
+    READONLY_GMAIL_COMMANDS,
+    SCOPE_GMAIL_FULL,
+    SCOPE_GMAIL_READONLY,
+    canonicalize_adc_scopes,
+    normalize_scope,
+    scopes_for_command,
+)
 from gyb.auth.store import legacy_cfg_path, token_file_path
 from gyb.config.constants import AuthMode
 from gyb.config.paths import default_backup_folder
 from gyb.config.settings import GlobalOptions, load_project_config
-from gyb.exceptions import ConfigError
+from gyb.exceptions import AuthError, ConfigError, TokenRefreshError
+
+_ADMIN_DWD_URL = "https://admin.google.com/ac/owl/domainwidedelegation"
 
 
 def require_email(opts: GlobalOptions, *, command_name: str = "this command") -> str:
@@ -87,6 +96,22 @@ def _should_use_adc(opts: GlobalOptions, actor_email: str) -> bool:
         return False
 
 
+def _format_rw_scope_conflict_message(client_id: str | None) -> str:
+    id_note = f" (Client ID {client_id})" if client_id else ""
+    return (
+        f"GYB cannot run in read-only mode because this service account{id_note} has the "
+        f"full read/write Gmail scope ({SCOPE_GMAIL_FULL}) authorized in Domain-Wide Delegation.\n"
+        "Choose one of the following:\n"
+        "  1. Remove --readonly-scope (and [auth].adc_readonly = true from config.toml if set) "
+        "to continue using this full-access service account, or use a separate dedicated "
+        "read-only service account.\n"
+        f"  2. Remove {SCOPE_GMAIL_FULL} from this service account in Google Workspace Admin "
+        "Console (WARNING: this will break any existing restore/purge jobs sharing this "
+        "service account):\n"
+        f"       {_ADMIN_DWD_URL}"
+    )
+
+
 def resolve_credentials(
     opts: GlobalOptions,
     scopes: Sequence[str],
@@ -101,13 +126,71 @@ def resolve_credentials(
     readonly_mode = is_readonly_scope_enabled(opts)
 
     if _should_use_adc(opts, effective_actor):
-        return get_adc_credentials(
-            effective_actor,
-            canonicalize_adc_scopes(scopes, readonly=readonly_mode),
-            config_dir=opts.config_dir,
-            service_account_email=opts.service_account_email,
-            http=http_obj,
-        )
+        req_scopes = canonicalize_adc_scopes(scopes, readonly=readonly_mode)
+        if readonly_mode:
+            creds: Any = None
+            ro_error: TokenRefreshError | None = None
+            try:
+                creds = get_adc_credentials(
+                    effective_actor,
+                    req_scopes,
+                    config_dir=opts.config_dir,
+                    service_account_email=opts.service_account_email,
+                    http=http_obj,
+                )
+            except TokenRefreshError as exc:
+                ro_error = exc
+
+            if SCOPE_GMAIL_READONLY in req_scopes:
+                rw_creds: Any = None
+                try:
+                    rw_creds = get_adc_credentials(
+                        effective_actor,
+                        (SCOPE_GMAIL_FULL,),
+                        config_dir=opts.config_dir,
+                        service_account_email=opts.service_account_email,
+                        http=http_obj,
+                    )
+                except TokenRefreshError:
+                    rw_creds = None
+                if rw_creds is not None:
+                    client_id = None
+                    try:
+                        client_id = load_project_config(opts.config_dir).service_account_client_id
+                    except ConfigError:
+                        client_id = None
+                    raise AuthError(_format_rw_scope_conflict_message(client_id)) from ro_error
+
+            if ro_error is not None:
+                raise ro_error
+            return creds
+
+        try:
+            return get_adc_credentials(
+                effective_actor,
+                req_scopes,
+                config_dir=opts.config_dir,
+                service_account_email=opts.service_account_email,
+                http=http_obj,
+            )
+        except TokenRefreshError:
+            normalized_input = tuple(normalize_scope(s) for s in scopes if s.strip())
+            if (
+                normalized_input
+                and all(s == SCOPE_GMAIL_READONLY for s in normalized_input)
+                and SCOPE_GMAIL_FULL in req_scopes
+            ):
+                try:
+                    return get_adc_credentials(
+                        effective_actor,
+                        (SCOPE_GMAIL_READONLY,),
+                        config_dir=opts.config_dir,
+                        service_account_email=opts.service_account_email,
+                        http=http_obj,
+                    )
+                except TokenRefreshError:
+                    pass
+            raise
 
     return get_oauth_credentials(
         effective_actor,
