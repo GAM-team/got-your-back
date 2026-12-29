@@ -206,7 +206,7 @@ def test_run_refresh_restores_language_and_probes_reserved_labels(tmp_path: Path
     def _noop_sleep(_seconds: float) -> None:
         return None
 
-    fake_creds = MagicMock(valid=True, token="tok-123")
+    fake_creds = MagicMock(valid=True, token="tok-123", refresh_token=None)
     lines: list[str] = []
     res = mod.run_refresh(
         email="bot@example.com",

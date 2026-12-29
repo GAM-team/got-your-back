@@ -547,7 +547,11 @@ def run_refresh(
     http = create_http()
     auth_req = google_auth_httplib2.Request(http)
     creds_any: Any = credentials
-    if not getattr(creds_any, "valid", False) or not getattr(creds_any, "token", None):
+    # Always refresh at startup when a refresh_token is available so stored 3LO
+    # secrets without an explicit 'expiry' field start with a fresh 1-hour token.
+    if getattr(creds_any, "refresh_token", None) or (
+        not getattr(creds_any, "valid", False) or not getattr(creds_any, "token", None)
+    ):
         creds_any.refresh(auth_req)
 
     svc = (
@@ -613,7 +617,15 @@ def run_refresh(
                 if propagation_delay > 0:
                     sleeper(propagation_delay)
                 token = str(creds_any.token or "")
-                entries = imap_fetcher(email, token)
+                try:
+                    entries = imap_fetcher(email, token)
+                except imaplib.IMAP4.error as exc:
+                    if "AUTHENTICATIONFAILED" in str(exc).upper():
+                        creds_any.refresh(auth_req)
+                        token = str(creds_any.token or "")
+                        entries = imap_fetcher(email, token)
+                    else:
+                        raise
                 snapshot = frozenset(e.mailbox_name for e in entries)
                 if snapshot != prev_snapshot or attempt == max_imap_polls - 1:
                     prev_snapshot = snapshot
