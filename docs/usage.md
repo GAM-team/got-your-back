@@ -93,11 +93,7 @@ gyb restore -e new@gmail.com \
   --label-restored "Old Account"
 ```
 
-Additional label controls:
-
-- `--label-restored LABEL` *(repeatable)* — Add one or more extra labels to every restored message.
-- `--label-prefix PREFIX` — Nest all original labels under a parent label (for example `--label-prefix "Archive"` turns `Projects/Q1` into `Archive/Projects/Q1`). Cannot be combined with `--strip-labels`.
-- `--strip-labels` — Remove original labels and apply only labels given via `--label-restored`.
+Additional label flags (`--label-restored`, `--label-prefix`, `--strip-labels`) and full restore options are documented in the [Command Reference](commands.md#gyb-restore--gyb-restore-mbox).
 
 ### Cleaning Up Problem Messages (`--cleanup`)
 
@@ -126,7 +122,7 @@ Point `-f` / `--folder` at the directory containing your exported files — GYB 
 gyb restore-mbox -e you@gmail.com -f /path/to/takeout-folder --cleanup
 ```
 
-All `gyb restore` options (`--label-restored`, `--label-prefix`, `--strip-labels`, `--dedupe`, `--vault`, `--no-resume`, `--report`) work with `restore-mbox`.
+See all `restore-mbox` options in the [Command Reference](commands.md#gyb-restore--gyb-restore-mbox).
 
 ---
 
@@ -190,11 +186,7 @@ Sample reports:
 - **Backup report (clean run):** [Live Preview](https://htmlpreview.github.io/?https://github.com/GAM-team/got-your-back/blob/main/docs/samples/sample-backup-report.html) · [HTML Source](samples/sample-backup-report.html)
 - **Restore report (with diagnosed message failures):** [Live Preview](https://htmlpreview.github.io/?https://github.com/GAM-team/got-your-back/blob/main/docs/samples/sample-restore-report.html) · [HTML Source](samples/sample-restore-report.html)
 
-Control report output:
-
-- `--report PATH` — Save to a specific file path (e.g. `--report ./reports/alice.html`) or directory (e.g. `--report ./reports/`).
-- `--no-report` or `GYB_NO_REPORT=1` — Skip creating an HTML report.
-- `--quiet` — Automatically disables HTML reports unless `--report PATH` is also passed.
+See `--report`, `--no-report`, `GYB_NO_REPORT`, and `--quiet` details in the [Command Reference](commands.md#report-options).
 
 ---
 
@@ -208,12 +200,7 @@ Export an existing GYB backup offline (no Google API calls) into Takeout-compati
 gyb export-mbox -f ./GYB-GMail-Backup-you@gmail.com -o ./export.mbox
 ```
 
-Optional filters & splitting:
-
-- `--label LABEL` *(repeatable)* — Export only messages matching specific labels.
-- `--after YYYY-MM-DD` / `--before YYYY-MM-DD` — Filter by message date.
-- `--max-size-mb N` — Split output into numbered files (`export-001.mbox`, `export-002.mbox`, ...).
-- `--overwrite` — Replace an existing output file.
+See `--label`, `--after`, `--before`, `--max-size-mb`, and `--overwrite` options in the [Command Reference](commands.md#gyb-export-mbox).
 
 ---
 

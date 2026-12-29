@@ -191,13 +191,6 @@ gyb backup -e user@yourdomain.com -s
 
 ## 5. Where GYB Stores Configuration
 
-GYB resolves your configuration directory in this order:
+By default, GYB stores credentials and `config.toml` in `~/.config/gyb` (macOS & Linux) or `%APPDATA%\gyb` (Windows), and pre-built binaries automatically keep using an existing portable folder if config files are already beside the executable.
 
-1. `--config-dir PATH` (or legacy `--config-folder PATH`)
-2. `GYB_CONFIG_DIR` environment variable
-3. **Portable binary folder:** If you run a pre-built GYB binary from a directory that already contains GYB config files (`client_secrets.json`, `config.toml`, `*.cfg`, `oauth2service.json`, `nobrowser.txt`, `noupdatecheck.txt`, or `extra-args.txt`), GYB uses that directory automatically.
-4. **Default OS location:**
-   - **macOS & Linux:** `~/.config/gyb` (or `$XDG_CONFIG_HOME/gyb`)
-   - **Windows:** `%APPDATA%\gyb`
-
-Run `gyb auth status -e you@gmail.com` at any time to see the exact config directory, active project, and login state GYB is using.
+Run `gyb auth status -e you@gmail.com` to see the exact paths GYB is using. For the full resolution order, environment variables, and optional control files, see [Configuration & Control Files](commands.md#configuration--control-files).

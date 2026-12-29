@@ -39,6 +39,8 @@ Put the action first as a subcommand. Put global flags (`-e`, `-s`, `--config-di
 - **Repeatable label flags:** Pass `--extra-reserved-labels` and `--extra-system-labels` once per label (`--extra-reserved-labels A --extra-reserved-labels B`).
 - **Concurrency (`--batch-size`):** Controls maximum parallel transfers (defaults: `16` for backup, `8` for restore). Remove old `--batch-size 100` overrides unless you specifically need them.
 
+For every command, option, environment variable, and exit code, see the [Command & Options Reference](commands.md).
+
 ---
 
 ## 2. Existing Backups
