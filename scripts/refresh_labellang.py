@@ -56,9 +56,8 @@ from gyb.auth.adc import get_adc_credentials
 from gyb.auth.oauth import run_pkce_oauth_flow
 from gyb.auth.scopes import SCOPE_GMAIL_FULL
 from gyb.auth.store import DEFAULT_OAUTH_TOKEN_URI
-from gyb.config.constants import RESERVED_LABELS, SYSTEM_LABELS
+from gyb.config.constants import SYSTEM_LABELS
 from gyb.config.paths import resolve_config_dir
-from gyb.storage.labellang import LOCALIZED_SYSTEM_LABELS
 
 SCOPE_GMAIL_SETTINGS_BASIC = "https://www.googleapis.com/auth/gmail.settings.basic"
 MINIMAL_REFRESH_SCOPES: tuple[str, ...] = (
@@ -412,8 +411,7 @@ def merge_labellang_source(
     Existing keys are never removed or modified so historical Takeout exports
     continue to restore reliably.
     """
-    existing_keys = set(LOCALIZED_SYSTEM_LABELS.keys())
-    # Also scan keys currently present in source_text (for unit tests on custom snippets)
+    existing_keys: set[str] = set()
     for m in re.finditer(r'^\s*"((?:\\.|[^"])*)"\s*:\s*"([A-Z_]+)"', source_text, re.MULTILINE):
         try:
             existing_keys.add(json.loads(f'"{m.group(1)}"'))
@@ -489,6 +487,20 @@ def merge_labellang_source(
     return "".join(lines), filtered
 
 
+def _extract_reserved_labels_from_source(source_text: str) -> set[str]:
+    match = _RESERVED_BLOCK_RE.search(source_text)
+    if match is None:
+        return set()
+    body = match.group("body")
+    result: set[str] = set()
+    for m in re.finditer(r'"((?:\\.|[^"])*)"', body):
+        try:
+            result.add(json.loads(f'"{m.group(1)}"').casefold())
+        except json.JSONDecodeError:
+            result.add(m.group(1).casefold())
+    return result
+
+
 def merge_reserved_labels_source(
     source_text: str,
     new_reserved: Sequence[str],
@@ -499,14 +511,7 @@ def merge_reserved_labels_source(
         raise ValueError("Could not locate RESERVED_LABELS block in constants.py.")
 
     body = match.group("body")
-    existing_in_file: list[str] = []
-    for m in re.finditer(r'"((?:\\.|[^"])*)"', body):
-        try:
-            existing_in_file.append(json.loads(f'"{m.group(1)}"'))
-        except json.JSONDecodeError:
-            existing_in_file.append(m.group(1))
-
-    existing_set = {s.casefold() for s in existing_in_file}
+    existing_set = _extract_reserved_labels_from_source(source_text)
     to_add: list[str] = []
     for candidate in sorted({c.strip().casefold() for c in new_reserved if c.strip()}):
         if candidate not in existing_set:
@@ -577,7 +582,8 @@ def run_refresh(
 
     discovered_by_lang: dict[str, list[tuple[str, str]]] = {}
     confirmed_reserved: set[str] = set()
-    probed_candidates: set[str] = {k.casefold() for k in RESERVED_LABELS} | {
+    constants_orig = constants_path.read_text(encoding="utf-8")
+    probed_candidates: set[str] = _extract_reserved_labels_from_source(constants_orig) | {
         k.casefold() for k in SYSTEM_LABELS
     }
     skipped_langs: list[str] = []

@@ -169,7 +169,7 @@ def test_run_refresh_restores_language_and_probes_reserved_labels(tmp_path: Path
         _ = userId
         name = body["name"]
         req = MagicMock()
-        if name == "Alle Nachrichten":
+        if name == "SyntheticReservedAllMail":
             err = googleapiclient.errors.HttpError(
                 modern_httplib2.Response({"status": "400"}),
                 b'{"error": {"code": 400, "message": "Invalid label name"}}',
@@ -199,7 +199,7 @@ def test_run_refresh_restores_language_and_probes_reserved_labels(tmp_path: Path
             mod.ImapMailboxEntry(
                 flags=frozenset({"\\all"}),
                 delimiter="/",
-                mailbox_name="[Gmail]/Alle Nachrichten",
+                mailbox_name="[Gmail]/SyntheticReservedAllMail",
             ),
         ]
 
@@ -229,13 +229,13 @@ def test_run_refresh_restores_language_and_probes_reserved_labels(tmp_path: Path
     assert res.labellang_changed is True
     assert res.constants_changed is True
     assert res.new_localized_labels == {"de": [("NEUESGESENDET", "SENT")]}
-    assert res.new_reserved_labels == ("alle nachrichten",)
+    assert res.new_reserved_labels == ("syntheticreservedallmail",)
     # Original language restored in finally block
     assert updated_langs == ["de", "en-US"]
     # Non-reserved candidate ('[Gmail]') was cleaned up immediately
     assert deleted_label_ids == ["Label_temp_[Gmail]"]
     assert '"NEUESGESENDET": "SENT",' in ll_file.read_text(encoding="utf-8")
-    assert '"alle nachrichten",' in const_file.read_text(encoding="utf-8")
+    assert '"syntheticreservedallmail",' in const_file.read_text(encoding="utf-8")
 
 
 def test_minimal_scopes_constant() -> None:
