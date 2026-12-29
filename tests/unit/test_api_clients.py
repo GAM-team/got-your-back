@@ -151,6 +151,12 @@ def test_gmail_multistream_get_import_delete_and_labels() -> None:
                 raise ApiError("Invalid threadId value", status_code=400, reason="invalidArgument")
 
             return MagicMock(execute=_raise_bad_thread)
+        if tid == "disallowed-tid":
+
+            def _raise_not_allowed_thread() -> Any:
+                raise ApiError("threadId not allowed", status_code=400, reason="invalidArgument")
+
+            return MagicMock(execute=_raise_not_allowed_thread)
         return MagicMock(execute=MagicMock(return_value={"id": "imported-ok"}), _kw=kw)
 
     svc.users.return_value.messages.return_value.get.side_effect = _fake_get
@@ -176,16 +182,18 @@ def test_gmail_multistream_get_import_delete_and_labels() -> None:
     min_res = client.get_messages_minimal(["m1"], max_streams=4)
     assert len(min_res.succeeded) == 1
 
-    # import_messages streams < 1 MiB, >= 1 MiB resumable, and retries invalid threadId
+    # import_messages streams < 1 MiB, >= 1 MiB resumable, and retries rejected threadId
     imp_res = client.import_messages(
         [
             GmailImportSpec("s1", b"small", ("INBOX",), preserve_thread_id="cross-account-bad-tid"),
+            GmailImportSpec("s2", b"small2", ("INBOX",), preserve_thread_id="disallowed-tid"),
             GmailImportSpec("b1", b"Z" * GMAIL_JSON_IMPORT_THRESHOLD_BYTES, ("INBOX",)),
         ],
         max_streams=4,
     )
-    assert [spec.item_id for spec, _ in imp_res.succeeded] == ["s1", "b1"]
+    assert [spec.item_id for spec, _ in imp_res.succeeded] == ["s1", "s2", "b1"]
     assert "cross-account-bad-tid" in import_seen_threads
+    assert "disallowed-tid" in import_seen_threads
     assert None in import_seen_threads
 
     # Sequential fallback when enable_http2=False (--no-http2)

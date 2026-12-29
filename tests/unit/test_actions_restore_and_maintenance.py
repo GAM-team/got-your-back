@@ -409,7 +409,8 @@ class TestRestoreActionUnit:
 
         fake.single_hook = _single_hook
 
-        # Multistream mode: invalid threadId falls back inline to preserve_thread_id=None!
+        # Multistream mode: run_restore omits threadId on messages.import (Gmail rejects it
+        # with 400 "threadId not allowed") so every message succeeds on the first attempt!
         rep_multi = run_restore(
             _opts(isolated_env, email="b@example.com"),
             RestoreOptions(folder=folder, max_streams=5),
@@ -418,6 +419,7 @@ class TestRestoreActionUnit:
         assert rep_multi.restored == 2
         assert rep_multi.skipped_errors == 0
         assert len(fake.imported) == 2
+        assert attempts == [None, None]
 
         # --no-http2 mode forces effective_streams=1 even when max_streams=50!
         fake.imported.clear()
@@ -430,7 +432,7 @@ class TestRestoreActionUnit:
         )
         assert rep_no_h2.restored == 2
         assert fake.stream_calls == [1, 1]
-        assert attempts == ["bad-thread-2", None, "bad-thread-1", None]
+        assert attempts == [None, None]
 
     def test_soft_skip_400_and_413_but_propagate_403(
         self,

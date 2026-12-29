@@ -446,13 +446,15 @@ def run_restore(
                 )
 
             label_ids, is_deleted = label_cache.resolve(msg.labels, restore_opts)
+            # Gmail's users.messages.import rejects body["threadId"] ("threadId not allowed");
+            # Gmail threads imported messages automatically from RFC 2822 headers.
             uploader.enqueue(
                 GmailImportSpec(
                     item_id=item_key,
                     raw_bytes=raw_bytes,
                     label_ids=label_ids,
                     deleted=is_deleted,
-                    preserve_thread_id=msg.thread_id,
+                    preserve_thread_id=None,
                 )
             )
 

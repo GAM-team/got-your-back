@@ -47,11 +47,13 @@ GMAIL_DEFAULT_MAX_RATE = 40.0
 
 
 def is_invalid_thread_error(err: ApiError) -> bool:
-    """Return True when Gmail rejects a cross-mailbox ``threadId`` on import."""
+    """Return True when Gmail rejects a ``threadId`` on ``messages.import``."""
     if err.status_code != 400:
         return False
     lowered = str(err).lower()
-    return "thread" in lowered and ("invalid" in lowered or "not found" in lowered)
+    return "thread" in lowered and (
+        "invalid" in lowered or "not found" in lowered or "not allowed" in lowered
+    )
 
 
 @dataclass(slots=True, frozen=True)

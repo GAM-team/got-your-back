@@ -40,6 +40,12 @@ MTLS_KEY_ENV = "GOOGLE_API_CLIENT_PRIVATE_KEY"
 DEFAULT_TLS_PROBE_HOST = "gmail.googleapis.com"
 DEFAULT_TLS_PROBE_MTLS_HOST = "gmail.mtls.googleapis.com"
 
+# Gmail messages.get(format="raw") returns a base64url JSON response up to ~67 MiB
+# for a 50 MiB message, and repetitive attachments/logs can legitimately compress >100:1
+# over gzip. Raise modern_httplib2's LimitDecoder safe_limit to 100 MiB so valid Gmail
+# API responses do not trip DecodeRatioError while keeping hard_limit protection intact.
+DEFAULT_DECODE_LIMIT_SAFE_BYTES = 100 * 1024 * 1024
+
 _DEFAULT_DISCOVERY_APIS: frozenset[str] = frozenset({"drive", "oauth2"})
 _MTLS_HOST_RE = re.compile(r"(?<!mtls\.)googleapis\.com")
 
@@ -249,6 +255,7 @@ def create_http(
     enable_http2: bool = True,
     tls_groups: str | None = None,
     pool_maxsize: int = 16,
+    decode_limit_safe: int | None = DEFAULT_DECODE_LIMIT_SAFE_BYTES,
     user_agent: str | None = None,
 ) -> GybHttp:
     """Create a configured ``GybHttp`` (``modern_httplib2.Http``) transport instance."""
@@ -263,6 +270,7 @@ def create_http(
         auto_downgrade_http2=True,
         tls_groups=tls_groups,
         pool_maxsize=pool_maxsize,
+        decode_limit_safe=decode_limit_safe,
         user_agent=user_agent,
     )
 
@@ -432,6 +440,7 @@ def build_google_service(
 
 
 __all__ = [
+    "DEFAULT_DECODE_LIMIT_SAFE_BYTES",
     "DEFAULT_TLS_PROBE_HOST",
     "DEFAULT_TLS_PROBE_MTLS_HOST",
     "MTLS_CERT_ENV",
