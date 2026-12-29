@@ -65,6 +65,7 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "SENDTE MAILS": "SENT",
         "STJERNEMARKEREDE": "STARRED",
         "VIGTIGT": "IMPORTANT",
+        "UDKAST": "DRAFT",
         # de (9/73)
         "POSTEINGANG": "INBOX",
         "ENTWÜRFE": "DRAFT",
@@ -195,6 +196,11 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "ŠIUKŠLIADĖŽĖ": "TRASH",
         "ŠLAMŠTAS": "SPAM",
         # hu (28/73)
+        "CSILLAGOZOTT": "STARRED",
+        "ELKÜLDÖTT LEVELEK": "SENT",
+        "FONTOS": "IMPORTANT",
+        "KUKA": "TRASH",
+        "PISZKOZATOK": "DRAFT",
         # no (29/73)
         "INNBOKS": "INBOX",
         "SENDT E-POST": "SENT",
@@ -268,6 +274,8 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "THƯ GẮN DẤU SAO": "STARRED",
         "THƯ NHÁP": "DRAFT",
         "THƯ ĐÃ GỬI": "SENT",
+        "CÓ GẮN DẤU SAO": "STARRED",
+        "THƯ RÁC": "SPAM",
         # tr (40/73)
         "GELEN KUTUSU": "INBOX",
         "GÖNDERILMIŞ POSTALAR": "SENT",
@@ -312,6 +320,9 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "ПОСЛАТЕ": "SENT",
         "СА ЗВЕЗДИЦОМ": "STARRED",
         "ПРИМЉЕНЕ": "INBOX",
+        "НЕДОВРШЕНО": "DRAFT",
+        "НЕПОЖЕЉНО": "SPAM",
+        "ПОСЛАТО": "SENT",
         # uk (46/73)
         "ІЗ ЗІРОЧКОЮ": "STARRED",
         "ВАЖЛИВО": "IMPORTANT",
@@ -381,6 +392,9 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "भेजी गई मेल": "SENT",
         "महत्वपूर्ण": "IMPORTANT",
         "स्टार के निशान वाला": "STARRED",
+        "ट्रैश": "TRASH",
+        "भेजे गए ईमेल": "SENT",
+        "स्टार के निशान वाले": "STARRED",
         # bn (55/73)
         "গুরুত্বপূর্ণ": "IMPORTANT",
         "ট্র্যাশ": "TRASH",
@@ -389,6 +403,7 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "প্রেরিত মেল": "SENT",
         "স্প্যাম": "SPAM",
         "ইনবক্স": "INBOX",
+        "তারকা চিহ্নিত": "STARRED",
         # gu (56/73)
         "ટ્રેશ": "TRASH",
         "ડ્રાફ્ટ્સ": "DRAFT",
@@ -397,6 +412,7 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "મોકલેલા મેઇલ": "SENT",
         "સ્પામ": "SPAM",
         "ઇનબોકસ": "INBOX",
+        "સ્ટાર આપેલા": "STARRED",
         # ta (57/73)
         "அனுப்பிய அஞ்சல்": "SENT",
         "நட்சத்திரமிட்டது": "STARRED",
@@ -413,6 +429,9 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "ముఖ్యమైన": "IMPORTANT",
         "స్పామ్": "SPAM",
         "ఇన్\u200c\u200cబాక్స్\u200c": "INBOX",
+        "డ్రాఫ్ట్‌లు": "DRAFT",
+        "పంపిన మెయిల్స్": "SENT",
+        "స్టార్ ఉన్నవి": "STARRED",
         # kn (59/73)
         "ಅನುಪಯುಕ್ತ": "TRASH",
         "ಕಳುಹಿಸಿದ ಮೇಲ್": "SENT",
@@ -421,6 +440,7 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "ಪ್ರಮುಖ": "IMPORTANT",
         "ಸ್ಪ್ಯಾಮ್": "SPAM",
         "ಇನ್\u200cಬಾಕ್ಸ್": "INBOX",
+        "ಟ್ರ್ಯಾಶ್": "TRASH",
         # ml (60/73)
         "അയച്ച മെയിൽ\u200d": "SENT",
         "ട്രാഷ്": "TRASH",
@@ -445,6 +465,7 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "ร่างจดหมาย": "DRAFT",
         "สำคัญ": "IMPORTANT",
         "กล่องจดหมาย": "INBOX",
+        "อีเมลที่ส่งแล้ว": "SENT",
         # lo (63/73)
         "ຈົດໝາຍທີ່ສົ່ງແລ້ວ": "SENT",
         "ຕິດດາວ": "STARRED",
@@ -524,6 +545,37 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "중요": "IMPORTANT",
         "휴지통": "TRASH",
         "받은편지함": "INBOX",
+        # kk
+        "ЖІБЕРІЛГЕНДЕР": "SENT",
+        "ЖОБА ЖАЗБА": "DRAFT",
+        "ЖҰЛДЫЗШАЛЫ": "STARRED",
+        "МАҢЫЗДЫ": "IMPORTANT",
+        "СЕБЕТ": "TRASH",
+        # mk
+        "ЃУБРЕ": "TRASH",
+        "ПРАТЕНИ ПОРАКИ": "SENT",
+        "РАБОТНИ ВЕРЗИИ": "DRAFT",
+        "СО ЅВЕЗДА": "STARRED",
+        # pa
+        "ଗୁରୁତ୍ଵପୂର୍ଣ୍ଣ": "IMPORTANT",
+        "ଟ୍ରାସ୍": "TRASH",
+        "ଡ୍ରାଫ୍ଟଗୁଡିକ": "DRAFT",
+        "ପଠା ଯାଇଥିବା ମେଲ୍": "SENT",
+        "ଷ୍ଟାର ଦିଆଯାଇଛି": "STARRED",
+        "ସ୍ପାମ୍": "SPAM",
+        # sq
+        "E RËNDËSISHME": "IMPORTANT",
+        "PLEHRA": "TRASH",
+        "POSTA E BEZDISSHME": "SPAM",
+        "POSTA E DËRGUAR": "SENT",
+        "PROJEKTET": "DRAFT",
+        "YLLËZUAR": "STARRED",
+        # uz
+        "CHIQITDON": "TRASH",
+        "MUHIM": "IMPORTANT",
+        "QORALAMALAR": "DRAFT",
+        "YUBORILGAN XATLAR": "SENT",
+        "YULDUZCHALI": "STARRED",
     }
 )
 
