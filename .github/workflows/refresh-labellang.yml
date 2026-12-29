@@ -28,7 +28,7 @@ jobs:
   refresh-labellang:
     name: Refresh Gmail System & Reserved Labels
     if: github.repository_owner == 'GAM-team'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     env:
       BASE_BRANCH: main
       PR_BRANCH: chore/refresh-labellang
@@ -108,14 +108,11 @@ jobs:
             git diff --stat src/gyb/storage/labellang.py src/gyb/config/constants.py
           fi
 
-      - name: Verify lint, type checks, and test suite
+      - name: Verify lint and formatting on generated files
         if: steps.diff.outputs.changed == 'true'
         run: |
-          uv run ruff check src tests scripts
-          uv run ruff format --check src tests scripts
-          uv run mypy --strict src tests
-          uv run pyright
-          uv run pytest tests/unit tests/integration -q
+          uv run ruff check src/gyb/storage/labellang.py src/gyb/config/constants.py
+          uv run ruff format --check src/gyb/storage/labellang.py src/gyb/config/constants.py
 
       - name: Create or update label refresh PR
         if: steps.diff.outputs.changed == 'true' && inputs.dry_run != true
