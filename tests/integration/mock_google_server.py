@@ -705,6 +705,12 @@ class MockGoogleServer:
                 target = lower_tok.split(":", 1)[1].strip()
                 sender = _extract_header_text(msg.raw_bytes, "from").lower()
                 matched = target in sender
+            elif lower_tok.startswith("rfc822msgid:"):
+                target = lower_tok.split(":", 1)[1].strip().strip("<>")
+                msgid = (
+                    _extract_header_text(msg.raw_bytes, "message-id").strip().strip("<>").lower()
+                )
+                matched = bool(target) and msgid == target
             else:
                 matched = lower_tok.encode("utf-8") in msg.raw_bytes.lower()
 

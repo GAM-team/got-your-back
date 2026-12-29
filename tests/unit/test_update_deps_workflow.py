@@ -53,10 +53,10 @@ def test_ci_workflow_covers_lint_types_python_matrix_and_wif_live_tests() -> Non
 
     for required in (
         "uv lock --check",
-        "ruff check src tests",
-        "ruff format --check src tests",
+        "ruff check src tests scripts",
+        "ruff format --check src tests scripts",
         "uv run pyright",
-        "mypy --strict src tests",
+        "mypy --strict src tests scripts",
         "ubuntu-latest",
         "macos-15",
         "windows-latest",
@@ -65,6 +65,7 @@ def test_ci_workflow_covers_lint_types_python_matrix_and_wif_live_tests() -> Non
         '"3.13"',
         '"3.14"',
         "pytest tests/unit tests/integration",
+        "--cov-fail-under=90",
         "id-token: write",
         "google-github-actions/auth@v3",
         "vars.GYB_WIF_PROVIDER",

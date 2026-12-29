@@ -307,11 +307,22 @@ def _next_backup_path(db_path: Path) -> Path:
 def create_v1_backup(db_path: Path) -> Path:
     """Create and ``PRAGMA quick_check``-verify an atomic SQLite snapshot before migration."""
     bak_path = _next_backup_path(db_path)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{db_path.name}.v1-",
-        suffix=".bak.tmp",
-        dir=db_path.parent,
-    )
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{db_path.name}.v1-",
+            suffix=".bak.tmp",
+            dir=db_path.parent,
+        )
+    except OSError as exc:
+        ro_hint = ""
+        if isinstance(exc, PermissionError) or exc.errno in {errno.EROFS, errno.EACCES}:
+            ro_hint = (
+                " Tip: pass '--read-only' to restore or estimate from a 1.9x backup on "
+                "read-only media without modifying it."
+            )
+        raise StorageError(
+            f"Failed to create pre-migration backup for {db_path}: {exc}{ro_hint}"
+        ) from exc
     os.close(fd)
     tmp_path = Path(tmp_name)
 

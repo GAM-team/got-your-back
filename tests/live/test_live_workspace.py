@@ -155,9 +155,20 @@ class TestLiveTrackAKeylessWifAdc:
 
         cfg_args = ["--config-dir", str(isolated_cfg)]
 
-        # 2. Verify Domain-Wide Delegation across all required scopes
+        # 2. Verify Domain-Wide Delegation across all required scopes (full + --readonly)
         check_res = _run_gyb(["check-service-account", "-e", user_email, "-s", *cfg_args])
         assert "All scopes passed" in check_res.stdout
+
+        ro_check_res = _run_gyb(
+            ["check-service-account", "-e", user_email, "-s", "--readonly", *cfg_args]
+        )
+        assert "All scopes passed" in ro_check_res.stdout
+
+        ro_block_res = _run_gyb(
+            ["purge", "-e", user_email, "-s", "--readonly-scope", "--dry-run", *cfg_args],
+            check=False,
+        )
+        assert ro_block_res.returncode == 3
 
         # 3. Clean slate: purge existing messages and user labels
         _run_gyb(["purge", "-e", user_email, "-s", "--yes", *cfg_args])
@@ -261,6 +272,8 @@ class TestLiveTrackAKeylessWifAdc:
                 "-f",
                 str(group_gyb_copy),
                 "--cleanup",
+                "--subject-prefix",
+                "[gyb-live]",
                 *cfg_args,
             ]
         )
@@ -320,6 +333,37 @@ class TestLiveTrackAKeylessWifAdc:
             ]
         )
         _run_gyb(["reindex", "-f", str(backup_dir), "--verify-hashes", *cfg_args])
+
+        # 11b. Offline export-mbox round-trip + restore-mbox --dedupe (skips existing messages)
+        exported_dir = tmp_path / "live-exported-mbox"
+        exported_dir.mkdir()
+        exported_file = exported_dir / "live-export.mbox"
+        _run_gyb(
+            [
+                "export-mbox",
+                "-f",
+                str(backup_dir),
+                "-o",
+                str(exported_file),
+                *cfg_args,
+            ]
+        )
+        assert exported_file.is_file()
+        assert exported_file.stat().st_size > 0
+        dedupe_res = _run_gyb(
+            [
+                "restore-mbox",
+                "-e",
+                user_email,
+                "-s",
+                "-f",
+                str(exported_dir),
+                "--no-resume",
+                "--dedupe",
+                *cfg_args,
+            ]
+        )
+        assert "duplicate(s)" in dedupe_res.stderr or "duplicate(s)" in dedupe_res.stdout
 
         # 12. Mixed good + problem MBOX restore -> exit 7 + verified HTML report (< 2 min)
         problem_dir = tmp_path / "problem-mbox"
