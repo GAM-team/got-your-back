@@ -9,6 +9,17 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_type:
+        description: "GitHub Release publication mode"
+        required: true
+        type: choice
+        default: draft
+        options:
+          - draft
+          - prerelease
+          - release
+          - none
   schedule:
     - cron: '37 22 * * *'
 
@@ -20,7 +31,23 @@ env:
   WINDOWS_CODESIGN_CERT_HASH: F0525AB6343A5E9A5F75CF81FC56CF67E316CB28
 
 jobs:
+  prepare:
+    runs-on: ubuntu-slim
+    outputs:
+      gyb_version: ${{ steps.version.outputs.gyb_version }}
+      release_tag: ${{ steps.version.outputs.release_tag }}
+    steps:
+      - name: Compute unified 2.YYYY.MMDD.HHMM release version
+        id: version
+        run: |
+          gyb_version="2.$(date -u +'%Y.%m%d.%H%M')"
+          release_tag="v${gyb_version}"
+          echo "gyb_version=${gyb_version}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
+          echo "Computed GYB version: ${gyb_version} (tag: ${release_tag})"
+
   build:
+    needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -108,6 +135,33 @@ jobs:
           fi
           echo "PYTHON=${PYTHON}" >> "$GITHUB_ENV"
           echo "Using VENV Python ${PYTHON}"
+
+      - name: Stamp GYB release version before packaging
+        env:
+          STAMP_GYB_VERSION: ${{ needs.prepare.outputs.gyb_version }}
+        run: |
+          "${PYTHON}" - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          target = os.environ["STAMP_GYB_VERSION"]
+          if not re.fullmatch(r"2\.\d{4}\.\d{4}\.\d{4}", target):
+              raise SystemExit(f"Invalid stamped GYB version: {target!r}")
+          init_path = Path("src/gyb/__init__.py")
+          content = init_path.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'^__version__\s*=\s*"[^"]*"',
+              f'__version__ = "{target}"',
+              content,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          if count != 1:
+              raise SystemExit("Failed to stamp __version__ in src/gyb/__init__.py")
+          init_path.write_text(updated, encoding="utf-8")
+          print(f"Stamped src/gyb/__init__.py __version__ = {target!r}")
+          PY
 
       - name: Install GYB 2.0 package and BoringSSL-linked dependencies
         env:
@@ -213,6 +267,10 @@ jobs:
           rm -f "$gyb"
           mv "${gyb}-staticx" "$gyb"
 
+      - name: Stagger ARM64 Windows signing to avoid Certum TOTP window collision
+        if: runner.os == 'Windows' && runner.arch == 'ARM64' && github.repository_owner == 'GAM-team'
+        run: sleep 35
+
       - name: Setup Certum Code Signing
         id: certum
         if: runner.os == 'Windows' && github.repository_owner == 'GAM-team'
@@ -288,11 +346,17 @@ jobs:
 
       - name: Verify compiled binary Python & BoringSSL versions
         working-directory: ${{ runner.temp }}
+        env:
+          EXPECTED_GYB_VERSION: ${{ needs.prepare.outputs.gyb_version }}
         run: |
           echo -e "PYTHON: ${PYTHON}\ngyb: ${gyb}\ngybpath: ${gybpath}\n"
           "$gyb" --version
           GYBVERSION="$("$gyb" --short-version | tr -d '\r')"
           echo "GYB Version ${GYBVERSION}"
+          if [[ "${GYBVERSION}" != "${EXPECTED_GYB_VERSION}" ]]; then
+            echo "ERROR: Expected stamped GYB version ${EXPECTED_GYB_VERSION} but binary reported ${GYBVERSION}"
+            exit 1
+          fi
           echo "GYBVERSION=${GYBVERSION}" >> "$GITHUB_ENV"
 
           voutput="$("$gyb" --version --no-probe | tr -d '\r')"
@@ -364,7 +428,7 @@ jobs:
 
       - name: Attest Build Archive Provenance
         uses: actions/attest-build-provenance@0b6e9809265278d02c58acf52849a95818a5a306 # v3.0.0
-        if: github.event_name == 'push' || github.event_name == 'schedule'
+        if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         with:
           subject-path: |
             gyb*.tar.xz
@@ -479,9 +543,9 @@ jobs:
           pattern: gyb-binaries-*
 
   publish:
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.release_type != 'none'
     runs-on: ubuntu-24.04
-    needs: merge
+    needs: [prepare, merge]
     permissions:
       contents: write
       packages: write
@@ -503,19 +567,16 @@ jobs:
           files: |
             gyb-binaries/*
 
-      - name: Set datetime version string
-        id: dateversion
-        run: |
-          export dateversion="$(date +'%Y%m%d.%H%M%S')"
-          echo "Date version: ${dateversion}"
-          echo "dateversion=${dateversion}" >> "$GITHUB_OUTPUT"
-
-      - name: Publish draft release
+      - name: Publish GitHub Release (${{ inputs.release_type }})
         uses: softprops/action-gh-release@fbadcc90e88ecface60a0a0d123795b784ceb239 # v2.3.2
         with:
-          draft: true
-          prerelease: false
-          tag_name: "${{ steps.dateversion.outputs.dateversion }}"
+          draft: ${{ inputs.release_type == 'draft' }}
+          prerelease: ${{ inputs.release_type == 'prerelease' }}
+          tag_name: "${{ needs.prepare.outputs.release_tag }}"
+          name: "GYB ${{ needs.prepare.outputs.gyb_version }}"
+          generate_release_notes: true
+          body: |
+            > **Upgrading from GYB 1.x?** GYB 2.x switches to subcommand CLI syntax (e.g. `gyb backup -e user@domain.com`) and keyless Application Default Credentials (ADC) instead of `oauth2service.json`. Existing 1.x backup folders and `.cfg` tokens upgrade automatically. See the [Migration Guide](https://github.com/GAM-team/got-your-back/blob/main/MIGRATING.md).
           fail_on_unmatched_files: true
           files: |
             gyb-binaries/*

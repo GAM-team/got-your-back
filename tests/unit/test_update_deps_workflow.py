@@ -92,6 +92,18 @@ def test_build_workflow_uses_boringssl_verifies_zero_openssl_leaks_and_wif() -> 
     content = build_path.read_text(encoding="utf-8")
 
     for required in (
+        "release_type:",
+        "default: draft",
+        "- draft",
+        "- prerelease",
+        "- release",
+        "- none",
+        "prepare:",
+        "2.$(date -u +'%Y.%m%d.%H%M')",
+        'release_tag="v${gyb_version}"',
+        "STAMP_GYB_VERSION",
+        "EXPECTED_GYB_VERSION",
+        "macos-15",
         "jay0lee/python-boringssl-latest@v1",
         "steps.setup-python.outputs.python-version",
         "steps.setup-python.outputs.boringssl-version",
@@ -106,6 +118,10 @@ def test_build_workflow_uses_boringssl_verifies_zero_openssl_leaks_and_wif() -> 
         "GYB_ITEST_BIN",
         "secrets.PASSCODE",
         "if: always()",
+        "github.event_name == 'workflow_dispatch' && inputs.release_type != 'none'",
+        'tag_name: "${{ needs.prepare.outputs.release_tag }}"',
+        "draft: ${{ inputs.release_type == 'draft' }}",
+        "prerelease: ${{ inputs.release_type == 'prerelease' }}",
     ):
         assert required in content, f"Missing '{required}' in build.yml"
 
@@ -113,6 +129,8 @@ def test_build_workflow_uses_boringssl_verifies_zero_openssl_leaks_and_wif() -> 
     assert "requirements.txt" not in content
     assert "--action" not in content
     assert "backup-chat" not in content
+    assert "macos-latest" not in content
+    assert "macos-26" not in content
 
 
 def test_pyinstaller_spec_targets_v2_entrypoint_and_bundles_metadata() -> None:
