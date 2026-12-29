@@ -50,8 +50,21 @@ jobs:
       - name: Sync dependencies
         run: uv sync --locked --dev --python 3.11
 
+      - name: Detect authentication mode
+        id: auth-mode
+        env:
+          GYB_LABELLANG_TOKEN_JSON: ${{ secrets.GYB_LABELLANG_TOKEN_JSON }}
+        run: |
+          if [[ -n "${GYB_LABELLANG_TOKEN_JSON:-}" ]]; then
+            echo "use_wif=false" >> "$GITHUB_OUTPUT"
+            echo "Using dedicated 3LO token secret (GYB_LABELLANG_TOKEN_JSON)."
+          else
+            echo "use_wif=true" >> "$GITHUB_OUTPUT"
+            echo "GYB_LABELLANG_TOKEN_JSON not set; falling back to WIF ADC."
+          fi
+
       - name: Authenticate via WIF (fallback when GYB_LABELLANG_TOKEN_JSON is not set)
-        if: secrets.GYB_LABELLANG_TOKEN_JSON == '' && vars.GYB_WIF_PROVIDER != '' && vars.GYB_WIF_SERVICE_ACCOUNT != ''
+        if: steps.auth-mode.outputs.use_wif == 'true' && vars.GYB_WIF_PROVIDER != '' && vars.GYB_WIF_SERVICE_ACCOUNT != ''
         uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.GYB_WIF_PROVIDER }}
