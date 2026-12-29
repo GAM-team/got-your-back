@@ -24,7 +24,8 @@ def test_pyproject_enforces_14_day_soak_and_exact_pins() -> None:
         assert "==" in dep, f"Dependency must be pinned with '==': {dep}"
 
     wheel_cfg = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]
-    assert wheel_cfg["force-include"]["cacerts.pem"] == "gyb/cacerts.pem"
+    assert wheel_cfg["packages"] == ["src/gyb"]
+    assert (REPO_ROOT / "src" / "gyb" / "cacerts.pem").is_file()
 
 
 def test_update_deps_workflow_contract() -> None:
@@ -53,10 +54,10 @@ def test_ci_workflow_covers_lint_types_python_matrix_and_wif_live_tests() -> Non
 
     for required in (
         "uv lock --check",
-        "ruff check src tests scripts",
-        "ruff format --check src tests scripts",
+        "ruff check src tests tools",
+        "ruff format --check src tests tools",
         "uv run pyright",
-        "mypy --strict src tests scripts",
+        "mypy --strict src tests tools/refresh_labellang.py",
         "ubuntu-latest",
         "macos-15",
         "windows-latest",
@@ -134,15 +135,15 @@ def test_build_workflow_uses_boringssl_verifies_zero_openssl_leaks_and_wif() -> 
 
 
 def test_pyinstaller_spec_targets_v2_entrypoint_and_bundles_metadata() -> None:
-    spec_path = REPO_ROOT / "gyb.spec"
+    spec_path = REPO_ROOT / "tools" / "packaging" / "gyb.spec"
     assert spec_path.is_file()
     content = spec_path.read_text(encoding="utf-8")
 
     for required in (
         "src/gyb/__init__.py",
         "src/gyb/__main__.py",
-        'pathex=["src"]',
-        '("cacerts.pem", ".")',
+        'pathex=[str(REPO_ROOT / "src")]',
+        '(str(REPO_ROOT / "src/gyb/cacerts.pem"), ".")',
         'copy_metadata("google-api-python-client")',
         'copy_metadata("modern-httplib2")',
         'copy_metadata("click")',

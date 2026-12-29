@@ -27,9 +27,9 @@ uv run gyb --version --no-probe
 Every pull request must pass all four local checks cleanly (the same gates run in `.github/workflows/ci.yml`):
 
 ```bash
-uv run ruff check src tests scripts
-uv run ruff format --check src tests scripts
-uv run mypy --strict src tests scripts
+uv run ruff check src tests tools
+uv run ruff format --check src tests tools
+uv run mypy --strict src tests tools/refresh_labellang.py
 uv run pyright
 uv run pytest tests/unit tests/integration -q
 ```
@@ -54,7 +54,7 @@ GYB 2.x is organized as a unidirectional layered package under `src/gyb/`:
 - **Zero MIME parsing on normal restores:** Raw `.eml`/`.mbox` bytes are uploaded untouched unless the user explicitly opts into `--cleanup` (and `--subject-prefix` edits headers only).
 - **Non-destructive storage migrations:** Upgrades from GYB 1.9x SQLite (`v3–v6`) always create and `PRAGMA quick_check`-verify `msg-db.sqlite.v1.bak` before migrating in a single `BEGIN IMMEDIATE` transaction; `--read-only` never touches the source directory.
 - **No static service account keys:** `gyb project create` configures keyless IAM impersonation (`roles/iam.serviceAccountTokenCreator`) and never calls `serviceAccounts.keys.create`.
-- **Immutable test fixtures:** Never modify files under `samples/` during tests — copy them into `tmp_path` first (enforced by CI).
+- **Immutable test fixtures:** Never modify files under `tests/samples/` during tests — copy them into `tmp_path` first (enforced by CI).
 
 ---
 
@@ -69,4 +69,4 @@ GYB 2.x is organized as a unidirectional layered package under `src/gyb/`:
 ## Dependency Updates & Label Refresh Automation
 
 - **Dependencies:** `.github/workflows/update-deps.yml` runs daily to pin direct dependencies in `pyproject.toml` and refresh `uv.lock` while honoring the 14-day soak window (`modern-httplib2` exempt).
-- **Localized & reserved Gmail labels:** `.github/workflows/refresh-labellang.yml` runs monthly via `scripts/refresh_labellang.py` to discover new localized Gmail system/reserved labels and open a PR automatically.
+- **Localized & reserved Gmail labels:** `.github/workflows/refresh-labellang.yml` runs monthly via `tools/refresh_labellang.py` to discover new localized Gmail system/reserved labels and open a PR automatically.

@@ -8,6 +8,7 @@ build/
 dist/
 *.egg-info/
 version_info.txt
+tools/packaging/version_info.txt
 
 # Virtual environments & caches
 .venv/

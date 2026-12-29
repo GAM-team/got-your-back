@@ -36,7 +36,7 @@ from gyb.storage.base import NewBackupMessage
 from gyb.storage.resume import RestoreResumeStore, resolve_resume_db_path
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 
-SAMPLES_GYB_DIR = Path(__file__).resolve().parents[2] / "samples" / "gyb-format"
+SAMPLES_GYB_DIR = Path(__file__).resolve().parents[1] / "samples" / "gyb-format"
 
 
 def _make_eml(

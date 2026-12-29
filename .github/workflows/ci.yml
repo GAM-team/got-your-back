@@ -41,16 +41,16 @@ jobs:
         run: uv sync --locked --dev --python 3.11
 
       - name: Run ruff lint
-        run: uv run ruff check src tests scripts
+        run: uv run ruff check src tests tools
 
       - name: Run ruff format check
-        run: uv run ruff format --check src tests scripts
+        run: uv run ruff format --check src tests tools
 
       - name: Run pyright (strict)
         run: uv run pyright
 
       - name: Run mypy (--strict)
-        run: uv run mypy --strict src tests scripts
+        run: uv run mypy --strict src tests tools/refresh_labellang.py
 
   test-matrix:
     name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
@@ -97,9 +97,9 @@ jobs:
 
       - name: Ensure sample fixtures were never modified
         run: |
-          if [[ -n "$(git status --porcelain samples/)" ]]; then
-            echo "ERROR: samples/ was modified during tests!"
-            git status --short samples/
+          if [[ -n "$(git status --porcelain tests/samples/)" ]]; then
+            echo "ERROR: tests/samples/ was modified during tests!"
+            git status --short tests/samples/
             exit 1
           fi
         shell: bash

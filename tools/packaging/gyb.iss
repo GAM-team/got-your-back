@@ -9,6 +9,7 @@
 
 [Setup]
 ; --- 2. CORE APPLICATION INFO ---
+SourceDir=..\..
 AppId={{15C3FD21-B13C-4E34-B26D-CD9424D19E9F}
 AppName=Got Your Back
 AppVersion={#AppVersion}

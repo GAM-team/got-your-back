@@ -20,7 +20,7 @@ from gyb.storage.migrations import (
 )
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 
-SAMPLES_GYB_DIR = Path(__file__).resolve().parents[2] / "samples" / "gyb-format"
+SAMPLES_GYB_DIR = Path(__file__).resolve().parents[1] / "samples" / "gyb-format"
 
 
 def test_migrate_real_sample_v6_database(tmp_path: Path) -> None:

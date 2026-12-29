@@ -30,7 +30,7 @@ from gyb.storage.mbox import MboxReader
 from gyb.storage.sqlite_repo import DB_FILENAME
 from tests.integration.mock_google_server import MockGoogleServer
 
-SAMPLES_GYB_FORMAT = Path(__file__).resolve().parents[2] / "samples" / "gyb-format"
+SAMPLES_GYB_FORMAT = Path(__file__).resolve().parents[1] / "samples" / "gyb-format"
 USER_EMAIL = "e2e-user@pdl.jaylee.us"
 ADMIN_EMAIL = "admin@pdl.jaylee.us"
 GROUP_EMAIL = "archive-group@pdl.jaylee.us"

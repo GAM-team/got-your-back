@@ -56,12 +56,10 @@ path = "src/gyb/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gyb"]
-force-include = { "cacerts.pem" = "gyb/cacerts.pem" }
 
 [tool.hatch.build.targets.sdist]
 include = [
     "/src/gyb",
-    "/cacerts.pem",
     "/LICENSE",
     "/README.md",
     "/pyproject.toml",
@@ -75,7 +73,7 @@ exclude-newer-package = { modern-httplib2 = false }
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-src = ["src", "tests", "scripts"]
+src = ["src", "tests", "tools"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "PIE", "PT", "RUF"]
@@ -99,7 +97,7 @@ module = [
 ignore_missing_imports = true
 
 [tool.pyright]
-include = ["src", "tests", "scripts"]
+include = ["src", "tests", "tools/refresh_labellang.py"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"
 reportMissingTypeStubs = false

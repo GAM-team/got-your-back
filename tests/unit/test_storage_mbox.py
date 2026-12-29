@@ -9,7 +9,7 @@ import pytest
 from gyb.exceptions import StorageError
 from gyb.storage.mbox import MboxMessage, MboxReader, iter_mbox_or_eml_files
 
-SAMPLES_DIR = Path(__file__).resolve().parents[2] / "samples"
+SAMPLES_DIR = Path(__file__).resolve().parents[1] / "samples"
 
 
 @pytest.mark.parametrize(

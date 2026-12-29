@@ -42,7 +42,7 @@ from gyb.config.settings import GlobalOptions
 from gyb.exceptions import AccountMismatchError, ApiError, ConfigError
 from gyb.storage.sqlite_repo import SqliteBackupRepository
 
-SAMPLES_GYB_FORMAT = Path(__file__).resolve().parents[2] / "samples" / "gyb-format"
+SAMPLES_GYB_FORMAT = Path(__file__).resolve().parents[1] / "samples" / "gyb-format"
 
 
 def _make_raw_eml(subject: str, msgid: str) -> bytes:

@@ -19,7 +19,7 @@ from gyb.storage.mime import (
     sanitize_from_header,
 )
 
-SAMPLES_DIR = Path(__file__).resolve().parents[2] / "samples"
+SAMPLES_DIR = Path(__file__).resolve().parents[1] / "samples"
 
 
 @pytest.mark.parametrize(

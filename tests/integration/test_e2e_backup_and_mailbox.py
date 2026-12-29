@@ -28,7 +28,7 @@ from gyb.cli.main import cli
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 from tests.integration.mock_google_server import MockGoogleServer
 
-SAMPLES_GYB_FORMAT = Path(__file__).resolve().parents[2] / "samples" / "gyb-format"
+SAMPLES_GYB_FORMAT = Path(__file__).resolve().parents[1] / "samples" / "gyb-format"
 SAMPLE_EMAIL = "gyb-travis-1@pdl.jaylee.us"
 
 

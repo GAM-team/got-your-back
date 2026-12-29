@@ -94,7 +94,7 @@ jobs:
             args+=(--languages "${{ inputs.languages }}")
           fi
 
-          uv run python scripts/refresh_labellang.py "${args[@]}"
+          uv run python tools/refresh_labellang.py "${args[@]}"
 
       - name: Format generated files and check for diff
         id: diff
@@ -133,7 +133,7 @@ jobs:
               --base "$BASE_BRANCH" \
               --head "$PR_BRANCH" \
               --title "chore(labels): refresh localized and reserved Gmail labels" \
-              --body "Automated monthly refresh of \`LOCALIZED_SYSTEM_LABELS\` and \`RESERVED_LABELS\` via \`scripts/refresh_labellang.py\` (additive only; historical Takeout translations preserved)."
+              --body "Automated monthly refresh of \`LOCALIZED_SYSTEM_LABELS\` and \`RESERVED_LABELS\` via \`tools/refresh_labellang.py\` (additive only; historical Takeout translations preserved)."
           else
             echo "Updated existing open PR #${existing_pr}."
           fi

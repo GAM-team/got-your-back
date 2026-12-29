@@ -41,7 +41,7 @@ from tests.problem_mbox_helper import (
     generate_problem_mbox,
 )
 
-SAMPLES_ROOT = Path(__file__).resolve().parents[2] / "samples"
+SAMPLES_ROOT = Path(__file__).resolve().parents[1] / "samples"
 SAMPLES_GYB_FORMAT = SAMPLES_ROOT / "gyb-format"
 SAMPLES_VAULT_MBOX = SAMPLES_ROOT / "vault-export-mbox"
 SAMPLES_TAKEOUT = SAMPLES_ROOT / "google-takeout"

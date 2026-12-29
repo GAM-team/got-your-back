@@ -9,7 +9,10 @@ from PyInstaller.utils.hooks import copy_metadata
 
 sys.modules["FixTk"] = None
 
-version_file = Path("src/gyb/__init__.py").read_text(encoding="utf-8")
+PACKAGING_DIR = Path(SPECPATH).resolve()
+REPO_ROOT = PACKAGING_DIR.parents[1]
+
+version_file = (REPO_ROOT / "src/gyb/__init__.py").read_text(encoding="utf-8")
 version_match = re.search(r"^__version__ = ['\"]([^'\"]*)['\"]", version_file, re.M)
 if version_match is None:
     raise RuntimeError("Could not locate __version__ in src/gyb/__init__.py")
@@ -21,16 +24,17 @@ while len(numeric_parts) < 4:
 version_tuple = tuple(numeric_parts)
 version_str = str(version_tuple)
 
-version_info = Path("version_info.txt.in").read_text(encoding="utf-8")
+version_info = (PACKAGING_DIR / "version_info.txt.in").read_text(encoding="utf-8")
 version_info = version_info.replace("{VERSION}", version).replace(
     "{VERSION_TUPLE}", version_str
 )
-Path("version_info.txt").write_text(version_info, encoding="utf-8")
+version_info_path = PACKAGING_DIR / "version_info.txt"
+version_info_path.write_text(version_info, encoding="utf-8")
 print(version_info)
 
 # Bundle GYB's minimal Google + Let's Encrypt CA bundle and required package metadata
 extra_files = [
-    ("cacerts.pem", "."),
+    (str(REPO_ROOT / "src/gyb/cacerts.pem"), "."),
     *copy_metadata("google-api-python-client"),
     *copy_metadata("modern-httplib2"),
     *copy_metadata("click"),
@@ -47,8 +51,8 @@ excludes = [
 ]
 
 a = Analysis(
-    ["src/gyb/__main__.py"],
-    pathex=["src"],
+    [str(REPO_ROOT / "src/gyb/__main__.py")],
+    pathex=[str(REPO_ROOT / "src")],
     excludes=excludes,
     datas=extra_files,
     hiddenimports=[
@@ -65,7 +69,7 @@ a = Analysis(
         "google.oauth2.service_account",
     ],
     hooksconfig={},
-    hookspath=["tools/hooks"],
+    hookspath=[str(PACKAGING_DIR / "hooks")],
     runtime_hooks=[],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
@@ -90,17 +94,17 @@ target_arch = None
 codesign_identity = None
 entitlements_file = None
 manifest = None
-version_resource = "version_info.txt"
+version_resource = str(version_info_path)
 match platform:
     case "darwin":
         codesign_identity = os.getenv("codesign_identity")
         if codesign_identity:
-            entitlements_file = ".github/actions/entitlements.plist"
+            entitlements_file = str(REPO_ROOT / ".github/actions/entitlements.plist")
         strip = True
     case "win32":
         target_arch = None
         strip = False
-        manifest = "gyb.exe.manifest"
+        manifest = str(PACKAGING_DIR / "gyb.exe.manifest")
     case _:
         target_arch = None
         strip = True

@@ -16,7 +16,7 @@ from gyb.storage.base import BackupRepository, NewBackupMessage, StoredMessage
 from gyb.storage.migrations import SCHEMA_VERSION
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 
-SAMPLES_GYB_DIR = Path(__file__).resolve().parents[2] / "samples" / "gyb-format"
+SAMPLES_GYB_DIR = Path(__file__).resolve().parents[1] / "samples" / "gyb-format"
 
 
 def _make_raw_eml(msgid: str, subject: str = "Test", body: str = "Hello world") -> bytes:
@@ -423,8 +423,8 @@ def test_network_storage_delete_journal_wal_fallback_retry_and_manifest(
     assert target.read_bytes() == b"From: a@b.com\r\n\r\nhi"
 
     # 4. Windows manifest declares longPathAware=true (#579)
-    manifest = (Path(__file__).resolve().parents[2] / "gyb.exe.manifest").read_text(
-        encoding="utf-8"
-    )
+    manifest = (
+        Path(__file__).resolve().parents[2] / "tools" / "packaging" / "gyb.exe.manifest"
+    ).read_text(encoding="utf-8")
     assert "longPathAware" in manifest
     assert ">true<" in manifest

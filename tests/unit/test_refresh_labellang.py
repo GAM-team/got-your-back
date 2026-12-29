@@ -1,4 +1,4 @@
-"""Unit tests for ``scripts/refresh_labellang.py`` IMAP/API label refresh automation."""
+"""Unit tests for ``tools/refresh_labellang.py`` IMAP/API label refresh automation."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import googleapiclient.errors
 import modern_httplib2
 import pytest
 
-SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "refresh_labellang.py"
+SCRIPT_PATH = Path(__file__).resolve().parents[2] / "tools" / "refresh_labellang.py"
 
 
 def _load_script_module() -> ModuleType:

@@ -190,7 +190,7 @@ jobs:
           if [[ "$staticx" != "yes" ]]; then
             export PYINSTALLER_BUILD_ONEDIR=yes
           fi
-          "${PYTHON}" -m PyInstaller --clean --noconfirm --distpath=dist gyb.spec
+          "${PYTHON}" -m PyInstaller --clean --noconfirm --distpath=dist tools/packaging/gyb.spec
 
           # In onefile mode (staticx), PyInstaller produces a single binary at dist/gyb.
           # Move it into dist/gyb/gyb so dist/gyb is always a directory across all builds.
@@ -401,7 +401,7 @@ jobs:
       - name: Windows package zip
         if: runner.os == 'Windows'
         run: |
-          cp gyb-setup.bat dist/gyb/
+          cp tools/packaging/gyb-setup.bat dist/gyb/
           cp LICENSE dist/gyb/ || true
           if [[ "${RUNNER_ARCH}" == "ARM64" ]]; then
             win_arch="arm64"
@@ -424,7 +424,7 @@ jobs:
           iscc \
             /S"gybsigntool=$signtool sign /sha1 $WINDOWS_CODESIGN_CERT_HASH /tr http://time.certum.pl /td SHA256 /fd SHA256 /v \$f" \
             /O"$GITHUB_WORKSPACE" \
-            gyb.iss
+            tools/packaging/gyb.iss
 
       - name: Attest Build Archive Provenance
         uses: actions/attest-build-provenance@0b6e9809265278d02c58acf52849a95818a5a306 # v3.0.0

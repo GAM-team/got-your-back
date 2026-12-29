@@ -22,7 +22,7 @@ from gyb.storage.labels import (
 )
 from gyb.storage.mbox import MboxReader
 
-SAMPLES_DIR = Path(__file__).resolve().parents[2] / "samples"
+SAMPLES_DIR = Path(__file__).resolve().parents[1] / "samples"
 
 
 def test_localized_system_labels_completeness_and_validity() -> None:

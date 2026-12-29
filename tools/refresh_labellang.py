@@ -19,13 +19,13 @@ Authentication modes:
 
 Usage examples:
   # One-time interactive 3LO authorization for a dedicated test mailbox:
-  uv run python scripts/refresh_labellang.py --authorize -e bot@example.com --token-out token.json
+  uv run python tools/refresh_labellang.py --authorize -e bot@example.com --token-out token.json
 
   # Run refresh using a 3LO token file or GYB_LABELLANG_TOKEN_JSON env var:
-  uv run python scripts/refresh_labellang.py -e bot@example.com --token-json token.json
+  uv run python tools/refresh_labellang.py -e bot@example.com --token-json token.json
 
   # Run refresh using ADC / WIF service account DwD:
-  uv run python scripts/refresh_labellang.py -e bot@example.com --service-account
+  uv run python tools/refresh_labellang.py -e bot@example.com --service-account
 """
 
 from __future__ import annotations

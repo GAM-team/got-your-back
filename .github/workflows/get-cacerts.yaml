@@ -19,13 +19,13 @@ jobs:
 
       - name: Get Current cacerts.pem hash
         run: |
-          export CURRENT_HASH=$(sha256sum ./cacerts.pem)
+          export CURRENT_HASH=$(sha256sum ./src/gyb/cacerts.pem)
           echo "Current hash is: ${CURRENT_HASH}"
           echo "CURRENT_HASH=${CURRENT_HASH}" >> $GITHUB_ENV
 
       - name: Generate GAM-specific bundle with LE + Google roots
         run: |
-          OUTPUT_FILE="cacerts.pem"
+          OUTPUT_FILE="src/gyb/cacerts.pem"
           > "$OUTPUT_FILE"
 
           process_cert() {
@@ -71,7 +71,7 @@ jobs:
 
       - name: Compare hashes
         run: |
-          export NEW_HASH=$(sha256sum ./cacerts.pem)
+          export NEW_HASH=$(sha256sum ./src/gyb/cacerts.pem)
           if [ "$NEW_HASH" == "$CURRENT_HASH" ]; then
             echo "Same file."
           else
@@ -82,7 +82,7 @@ jobs:
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add cacerts.pem
+          git add src/gyb/cacerts.pem
           git diff --quiet && git diff --staged --quiet || git commit -am '[ci skip] Updated cacerts.pem'
 
       - name: Push changes
