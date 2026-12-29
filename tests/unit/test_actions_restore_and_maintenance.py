@@ -83,6 +83,7 @@ class FakeGmailClient:
         self.imported: list[dict[str, Any]] = []
         self.fail_duplicate_once: set[str] = set()
         self.fail_invalid_labels: set[str] = set()
+        self.fail_conflict_reserved: set[str] = set()
         self.single_hook: (
             Callable[[bytes, Sequence[str], bool, str | None], dict[str, Any] | None] | None
         ) = None
@@ -94,6 +95,10 @@ class FakeGmailClient:
     def create_label(self, name: str) -> GmailLabel:
         if name in self.fail_invalid_labels:
             raise ApiError(f"Invalid label name: {name}", status_code=400, reason="invalidArgument")
+        if name in self.fail_conflict_reserved:
+            raise ApiError(
+                f"Label name exists or conflicts: {name}", status_code=409, reason="duplicate"
+            )
         if name in self.fail_duplicate_once:
             self.fail_duplicate_once.remove(name)
             # Simulate concurrent creation on server before raising 409
@@ -901,14 +906,19 @@ class TestMaintenanceUnit:
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        # Regression (#569): Gmail 400 Invalid label falls back to _{name} instead of aborting
+        # Regression (#569): Gmail 400 Invalid label & 409 hidden-reserved conflict
+        # both fall back to _{name} instead of aborting the restore.
         mbox_dir = tmp_path / "invalid-label-mbox"
         mbox_dir.mkdir()
         (mbox_dir / "msg.eml").write_bytes(
-            _make_eml("Invalid Label Test", extra_headers="X-Gmail-Labels: Inbox,WeirdReserved")
+            _make_eml(
+                "Invalid Label Test",
+                extra_headers="X-Gmail-Labels: Inbox,WeirdReserved,HiddenConflict",
+            )
         )
         fake = FakeGmailClient()
         fake.fail_invalid_labels.add("WeirdReserved")
+        fake.fail_conflict_reserved.add("HiddenConflict")
 
         rep = run_restore_mbox(
             _opts(isolated_env, email="u@example.com"),
@@ -919,8 +929,10 @@ class TestMaintenanceUnit:
         assert rep.skipped_errors == 0
         id_to_name = {lbl.id: lbl.name for lbl in fake.labels.values()}
         applied = {id_to_name[lid] for lid in fake.imported[0]["label_ids"]}
-        assert applied == {"INBOX", "_WeirdReserved"}
-        assert "retrying as '_WeirdReserved'" in capsys.readouterr().err
+        assert applied == {"INBOX", "_WeirdReserved", "_HiddenConflict"}
+        stderr_out = capsys.readouterr().err
+        assert "retrying as '_WeirdReserved'" in stderr_out
+        assert "retrying as '_HiddenConflict'" in stderr_out
 
     def test_restore_mbox_empty_folder_and_visibility_and_resume_hints(
         self,

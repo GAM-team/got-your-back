@@ -1,4 +1,3 @@
-# ruff: noqa: RUF001
 """73-language localized Gmail system label to canonical label ID map."""
 
 from __future__ import annotations

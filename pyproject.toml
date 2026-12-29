@@ -80,6 +80,10 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "PIE", "PT", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+"src/gyb/config/constants.py" = ["RUF001"]
+"src/gyb/storage/labellang.py" = ["RUF001"]
+
 [tool.mypy]
 python_version = "3.11"
 strict = true

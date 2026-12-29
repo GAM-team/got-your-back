@@ -218,15 +218,24 @@ class _TargetLabelCache:
             if is_dup:
                 self._refresh_from_server()
                 resolved = self._user_by_lower.get(lower_key)
-                if resolved is None:
-                    raise
-                return resolved
+                if resolved is not None:
+                    return resolved
+                # 409 when no user label exists by this name means Gmail rejected it due
+                # to a conflict with a hidden/localized/system reserved label name.
 
-            is_invalid_label = exc.status_code == 400 and (
-                (exc.reason is not None and exc.reason.lower() in {"invalidargument", "badrequest"})
-                or "invalid label" in str(exc).lower()
+            is_reserved_or_invalid = is_dup or (
+                exc.status_code == 400
+                and (
+                    (
+                        exc.reason is not None
+                        and exc.reason.lower()
+                        in {"invalidargument", "badrequest", "failedprecondition"}
+                    )
+                    or "invalid label" in str(exc).lower()
+                    or "conflict" in str(exc).lower()
+                )
             )
-            if allow_fallback and is_invalid_label and not name.startswith("_"):
+            if allow_fallback and is_reserved_or_invalid and not name.startswith("_"):
                 fallback_name = sanitize_user_label_name(f"_{name}")
                 if fallback_name and fallback_name.lower() != lower_key:
                     sys.stderr.write(

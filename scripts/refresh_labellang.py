@@ -331,12 +331,19 @@ def fetch_imap_entries(email: str, access_token: str) -> list[ImapMailboxEntry]:
             imap.logout()
 
 
-def probe_reserved_label(gmail_service: Any, candidate: str) -> bool:
+def probe_reserved_label(
+    gmail_service: Any,
+    candidate: str,
+    *,
+    existing_user_labels: frozenset[str] = frozenset(),
+) -> bool:
     """Probe Gmail ``users.labels.create`` to check whether ``candidate`` is reserved.
 
     If Gmail allows creating the label, it is immediately deleted to keep the
     test mailbox clean.
     """
+    if candidate.casefold() in existing_user_labels:
+        return False
     try:
         created = cast(
             dict[str, Any],
@@ -344,8 +351,8 @@ def probe_reserved_label(gmail_service: Any, candidate: str) -> bool:
         )
     except googleapiclient.errors.HttpError as exc:
         info = extract_http_error_info(exc)
-        # 409 means a label with that name already exists in the test mailbox (not definitive)
-        return info.status_code == 400
+        # 400 (Invalid label name) or 409 (conflicts with hidden/system label when not a user label)
+        return info.status_code in {400, 409}
 
     label_id = created.get("id")
     if isinstance(label_id, str) and label_id:
@@ -553,6 +560,21 @@ def run_refresh(
     original_language = str(orig_resp.get("displayLanguage") or "en")
     output_fn(f"Original displayLanguage for {email}: {original_language}")
 
+    existing_user_labels_set: set[str] = set()
+    if probe_reserved:
+        with contextlib.suppress(Exception):
+            lbl_resp = cast(dict[str, Any], svc.users().labels().list(userId="me").execute())
+            raw_lbls = lbl_resp.get("labels")
+            if isinstance(raw_lbls, list):
+                for raw_lbl in cast(list[object], raw_lbls):
+                    if isinstance(raw_lbl, dict):
+                        lbl_dict = cast(dict[str, Any], raw_lbl)
+                        if str(lbl_dict.get("type", "")).lower() == "user":
+                            lbl_name = str(lbl_dict.get("name", "")).strip()
+                            if lbl_name:
+                                existing_user_labels_set.add(lbl_name.casefold())
+    existing_user_labels = frozenset(existing_user_labels_set)
+
     discovered_by_lang: dict[str, list[tuple[str, str]]] = {}
     confirmed_reserved: set[str] = set()
     probed_candidates: set[str] = {k.casefold() for k in RESERVED_LABELS} | {
@@ -606,7 +628,7 @@ def run_refresh(
                     if key in probed_candidates:
                         continue
                     probed_candidates.add(key)
-                    if probe_reserved_label(svc, cand):
+                    if probe_reserved_label(svc, cand, existing_user_labels=existing_user_labels):
                         confirmed_reserved.add(key)
                         output_fn(f"    -> confirmed reserved label: {cand!r}")
     finally:
