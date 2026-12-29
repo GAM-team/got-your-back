@@ -21,7 +21,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: refresh-labellang-v2
+  group: refresh-labellang
   cancel-in-progress: false
 
 jobs:
@@ -30,10 +30,10 @@ jobs:
     if: github.repository_owner == 'GAM-team'
     runs-on: ubuntu-latest
     env:
-      BASE_BRANCH: v2
-      PR_BRANCH: chore/refresh-labellang-v2
+      BASE_BRANCH: main
+      PR_BRANCH: chore/refresh-labellang
     steps:
-      - name: Checkout v2 branch
+      - name: Checkout main branch
         uses: actions/checkout@v4
         with:
           ref: ${{ env.BASE_BRANCH }}

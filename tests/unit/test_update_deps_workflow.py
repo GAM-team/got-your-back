@@ -41,7 +41,7 @@ def test_update_deps_workflow_contract() -> None:
     assert "git diff --quiet pyproject.toml uv.lock" in content
     assert "uv sync --locked --dev" in content
     assert "pytest tests/unit" in content
-    assert "chore/update-deps-v2" in content
+    assert "chore/update-deps" in content
     assert "gh pr list" in content
     assert "gh pr create" in content
 

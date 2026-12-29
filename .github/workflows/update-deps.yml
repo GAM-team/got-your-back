@@ -10,7 +10,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: update-deps-v2
+  group: update-deps
   cancel-in-progress: false
 
 jobs:
@@ -18,10 +18,10 @@ jobs:
     name: Resolve & Pin Dependencies (14-Day Soak)
     runs-on: ubuntu-latest
     env:
-      BASE_BRANCH: v2
-      PR_BRANCH: chore/update-deps-v2
+      BASE_BRANCH: main
+      PR_BRANCH: chore/update-deps
     steps:
-      - name: Checkout v2 branch
+      - name: Checkout main branch
         uses: actions/checkout@v4
         with:
           ref: ${{ env.BASE_BRANCH }}
@@ -133,7 +133,7 @@ jobs:
 
           git checkout -B "$PR_BRANCH"
           git add pyproject.toml uv.lock
-          git commit -m "chore(deps): update 14-day-soaked dependencies on v2"
+          git commit -m "chore(deps): update 14-day-soaked dependencies"
           git push --force-with-lease origin "$PR_BRANCH"
 
           existing_pr="$(gh pr list --base "$BASE_BRANCH" --head "$PR_BRANCH" --state open --json number --jq '.[0].number // empty')"

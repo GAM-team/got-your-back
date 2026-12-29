@@ -41,7 +41,6 @@ GYB 2.0 requires **Python 3.11+** and uses [`uv`](https://docs.astral.sh/uv/) wi
 ```bash
 git clone https://github.com/GAM-team/got-your-back.git
 cd got-your-back
-git checkout v2
 
 # Run directly in the locked project environment
 uv sync --locked
