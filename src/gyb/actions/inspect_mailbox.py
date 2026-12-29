@@ -55,7 +55,7 @@ class EstimateOptions:
     def __post_init__(self) -> None:
         if not (1 <= self.max_streams <= MAX_CONCURRENT_STREAMS):
             raise ConfigError(
-                f"--max-streams must be between 1 and {MAX_CONCURRENT_STREAMS}, "
+                f"--batch-size must be between 1 and {MAX_CONCURRENT_STREAMS}, "
                 f"got {self.max_streams}."
             )
 

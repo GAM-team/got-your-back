@@ -37,7 +37,7 @@ Put the action first as a subcommand. Put global flags (`-e`, `-s`, `--config-di
 - **Short flags still have aliases:** `--local-folder` (`-f`), `--config-folder` (`--config-dir`), and `--noresume` (`--no-resume`) all still work.
 - **Confirmation on deletes:** `gyb purge`, `gyb purge-labels`, and `gyb delete-projects` prompt interactively and require `-y` / `--yes` in scripts (use `--dry-run` to preview first).
 - **Repeatable label flags:** Pass `--extra-reserved-labels` and `--extra-system-labels` once per label (`--extra-reserved-labels A --extra-reserved-labels B`).
-- **Concurrency (`--batch-size`):** Still accepted as an alias for `--max-streams`, but now controls parallel streams (defaults: `16` for backup, `8` for restore). Remove old `--batch-size 100` overrides unless you specifically need them.
+- **Concurrency (`--batch-size`):** Controls maximum parallel transfers (defaults: `16` for backup, `8` for restore). Remove old `--batch-size 100` overrides unless you specifically need them.
 
 ---
 

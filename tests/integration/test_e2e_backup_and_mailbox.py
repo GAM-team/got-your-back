@@ -166,7 +166,7 @@ class TestE2EBackupAndMigration:
             count=1,
         )
 
-        # Run gyb backup via CLI against local mock server using --max-streams
+        # Run gyb backup via CLI against local mock server using --batch-size
         res = cli_runner.invoke(
             cli,
             [
@@ -175,7 +175,7 @@ class TestE2EBackupAndMigration:
                 SAMPLE_EMAIL,
                 "-f",
                 str(backup_dir),
-                "--max-streams",
+                "--batch-size",
                 "10",
                 "--no-update-check",
             ],
@@ -260,7 +260,7 @@ class TestE2EBackupAndMigration:
                 SAMPLE_EMAIL,
                 "-f",
                 str(backup_dir),
-                "--max-streams",
+                "--batch-size",
                 "50",
                 "--no-update-check",
             ],

@@ -153,7 +153,7 @@ def _validate_restore_options(
         raise ConfigError("Cannot combine --label-prefix with --strip-labels.")
     if not (1 <= restore_opts.max_streams <= MAX_CONCURRENT_STREAMS):
         raise ConfigError(
-            f"--max-streams must be between 1 and {MAX_CONCURRENT_STREAMS}, "
+            f"--batch-size must be between 1 and {MAX_CONCURRENT_STREAMS}, "
             f"got {restore_opts.max_streams}."
         )
     if restore_opts.memory_limit_mb < 0:
@@ -574,7 +574,7 @@ def _write_restore_html_report(
         ("Import Mode", restore_opts.import_mode.value),
         ("Upload Compression", compression_meta),
         ("Target Deduplication (--dedupe)", "Yes" if restore_opts.dedupe else "No"),
-        ("Max Concurrent Streams", str(restore_opts.max_streams)),
+        ("Batch Size", str(restore_opts.max_streams)),
         ("In-Flight Memory Cap", format_bytes(inflight_cap)),
         ("Read-Only Source", "Yes" if restore_opts.read_only else "No"),
         ("Resume Enabled", "No (--no-resume)" if restore_opts.no_resume else "Yes"),

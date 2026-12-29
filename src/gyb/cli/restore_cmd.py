@@ -120,13 +120,12 @@ _SHARED_RESTORE_DECORATORS: tuple[_OptionDecorator, ...] = (
         help="Additional Gmail system label names to pass through directly (repeatable).",
     ),
     click.option(
-        "--max-streams",
         "--batch-size",
         "max_streams",
         type=click.IntRange(1, MAX_CONCURRENT_STREAMS),
         default=DEFAULT_RESTORE_CLI_STREAMS,
         show_default=True,
-        help="Maximum concurrent HTTP/2 import streams (1-1000; sequential 1 under --no-http2).",
+        help="Maximum concurrent uploads (1-1000; runs sequentially with 1 under --no-http2).",
     ),
     click.option(
         "--memory-limit",

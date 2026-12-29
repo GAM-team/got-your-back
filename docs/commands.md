@@ -15,8 +15,8 @@ Subcommand-specific options (`-f/--folder`, `-q/--search`, `--cleanup`, `--repor
 
 | Command | Description | Key Options |
 | :--- | :--- | :--- |
-| `gyb backup` | Incrementally back up Gmail messages and refresh labels | `-f/--folder` (`--local-folder`), `-q/--search` *(default: `-is:chat`)*, `--spam-trash`, `--fast-incremental`, `--max-streams` (`--batch-size`) `1..1000` *(default: `16`)*, `--memory-limit MB`, `--report PATH`, `--no-report` |
-| `gyb restore` | Restore a GYB backup folder into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--dedupe`, `--cleanup`, `--cleanup-date YYYY-MM-DD`, `--cleanup-from ADDR`, `--extra-reserved-labels LABEL` *(repeatable)*, `--extra-system-labels LABEL` *(repeatable)*, `--max-streams` (`--batch-size`) `1..1000` *(default: `8`)*, `--memory-limit MB`, `--import-mode auto\|json\|multipart\|resumable` *(default: `auto`)*, `--upload-compression auto\|on\|off` (`-z/--compress-uploads`, `--no-compress-uploads`), `--read-only`, `--report PATH`, `--no-report` |
+| `gyb backup` | Incrementally back up Gmail messages and refresh labels | `-f/--folder` (`--local-folder`), `-q/--search` *(default: `-is:chat`)*, `--spam-trash`, `--fast-incremental`, `--batch-size 1..1000` *(default: `16`)*, `--memory-limit MB`, `--report PATH`, `--no-report` |
+| `gyb restore` | Restore a GYB backup folder into Gmail | `-f/--folder`, `--label-restored LABEL` *(repeatable)*, `--label-prefix PREFIX`, `--strip-labels`, `--vault`, `--no-resume` (`--noresume`), `--dedupe`, `--cleanup`, `--cleanup-date YYYY-MM-DD`, `--cleanup-from ADDR`, `--extra-reserved-labels LABEL` *(repeatable)*, `--extra-system-labels LABEL` *(repeatable)*, `--batch-size 1..1000` *(default: `8`)*, `--memory-limit MB`, `--import-mode auto\|json\|multipart\|resumable` *(default: `auto`)*, `--upload-compression auto\|on\|off` (`-z/--compress-uploads`, `--no-compress-uploads`), `--read-only`, `--report PATH`, `--no-report` |
 | `gyb restore-mbox` | Restore `.mbox`, `.mbx`, and `.eml` files (Google Takeout, Google Vault, GAM audit exports, or standard MBOX/EML) | Same options as `gyb restore` |
 | `gyb restore-group` | Restore a GYB backup or MBOX/EML folder into a Google Workspace Group archive | `-e GROUP_EMAIL`, `--use-admin ADMIN_EMAIL`, `-f/--folder`, `--no-resume`, `--cleanup`, `--cleanup-date`, `--cleanup-from`, `--subject-prefix PREFIX`, `--read-only`, `--report PATH`, `--no-report` |
 
@@ -27,7 +27,7 @@ Subcommand-specific options (`-f/--folder`, `-q/--search`, `--cleanup`, `--repor
 | Command | Description | Key Options |
 | :--- | :--- | :--- |
 | `gyb count` | Count matching messages and print `<email>,<count>` *(turn off Conversation View in Gmail and search `-is:chat` to compare)* | `-q/--search` *(default: `-is:chat`)*, `--spam-trash` |
-| `gyb estimate` | Estimate total size of matching messages not yet in `--folder` *(strictly read-only; never creates or modifies `--folder`)* | `-f/--folder`, `-q/--search`, `--spam-trash`, `--max-streams` (`--batch-size`) `1..1000` *(default: `20`)*, `--read-only` |
+| `gyb estimate` | Estimate total size of matching messages not yet in `--folder` *(strictly read-only; never creates or modifies `--folder`)* | `-f/--folder`, `-q/--search`, `--spam-trash`, `--batch-size 1..1000` *(default: `20`)*, `--read-only` |
 | `gyb quota` | Display Google account storage quota and per-service breakdown | *(global options only)* |
 | `gyb purge` | **DANGEROUS:** Permanently deletes matching messages (including Spam and Trash) with no recovery from Gmail. Always back up first and preview with `--dry-run`. | `-q/--search` *(default: `-is:chat`)*, `--batch-size 1..1000` *(default: `1000`)*, `--dry-run`, `-y/--yes` *(required in non-interactive scripts)* |
 

@@ -197,7 +197,7 @@ class TestReportingCore:
                     "reason": "rateLimitExceeded",
                     "error_message": "Quota exceeded",
                 },
-                "--max-streams",
+                "--batch-size",
             ),
             (
                 {

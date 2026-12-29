@@ -89,7 +89,6 @@ _SUBCOMMAND_ONLY_FLAGS: frozenset[str] = frozenset(
         "--fast-incremental",
         "--memory-limit",
         "--batch-size",
-        "--max-streams",
         "--spam-trash",
         "--noresume",
         "--no-resume",

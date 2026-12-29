@@ -339,7 +339,7 @@ def diagnose_failure(
         return (
             "Google API per-user rate limit or quota was still exceeded after all automatic "
             "retries and backoff. Re-run the command to pick up remaining messages, or lower "
-            "'--max-streams' (e.g. '--max-streams 4')."
+            "'--batch-size' (e.g. '--batch-size 4')."
         )
 
     if status_code in {500, 502, 503, 504} or reason_lower in {"backenderror", "internalerror"}:

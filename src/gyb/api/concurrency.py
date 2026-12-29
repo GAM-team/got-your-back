@@ -74,7 +74,7 @@ def execute_streams(
     result: StreamResult[TMeta, TOut] = StreamResult()
     effective_max = 1 if not enable_http2 else max_streams
 
-    # Sequential inline fast path (--no-http2 or --max-streams 1): zero threads spawned.
+    # Sequential inline fast path (--no-http2 or --batch-size 1): zero threads spawned.
     if effective_max == 1:
         for item in items:
             try:

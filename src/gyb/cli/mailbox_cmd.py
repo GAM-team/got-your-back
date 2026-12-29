@@ -79,13 +79,12 @@ def count_command(
     help="Include messages from SPAM and TRASH.",
 )
 @click.option(
-    "--max-streams",
     "--batch-size",
     "max_streams",
     type=click.IntRange(1, MAX_CONCURRENT_STREAMS),
     default=DEFAULT_ESTIMATE_MAX_STREAMS,
     show_default=True,
-    help="Maximum concurrent HTTP/2 metadata streams (1-1000; sequential 1 under --no-http2).",
+    help="Maximum concurrent metadata requests (1-1000; sequential under --no-http2).",
 )
 @click.option(
     "--read-only",

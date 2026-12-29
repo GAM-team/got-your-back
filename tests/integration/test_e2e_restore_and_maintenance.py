@@ -219,7 +219,7 @@ class TestE2ERestoreGybFormat:
                 TARGET_EMAIL,
                 "-f",
                 str(work),
-                "--max-streams",
+                "--batch-size",
                 "1",
                 "--no-update-check",
             ],

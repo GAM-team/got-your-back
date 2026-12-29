@@ -47,13 +47,12 @@ from gyb.reporting import resolve_report_options
     help="Skip refreshing labels on already-backed-up messages.",
 )
 @click.option(
-    "--max-streams",
     "--batch-size",
     "max_streams",
     type=click.IntRange(1, MAX_CONCURRENT_STREAMS),
     default=DEFAULT_BACKUP_MAX_STREAMS,
     show_default=True,
-    help="Maximum concurrent HTTP/2 streams (1-1000; sequential 1 under --no-http2).",
+    help="Maximum concurrent transfers (1-1000; runs sequentially with 1 under --no-http2).",
 )
 @click.option(
     "--memory-limit",

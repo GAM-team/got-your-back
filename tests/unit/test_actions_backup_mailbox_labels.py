@@ -708,8 +708,8 @@ class TestLabelsActionsAndCliWiringUnit:
         assert res.exit_code == 3
         assert "ERROR:" in res.output
 
-        # Invalid --max-streams / --batch-size (> 1000) rejected by Click IntRange (exit 2)
-        bad_backup = cli_runner.invoke(cli, ["backup", "--max-streams", "1001"])
+        # Invalid --batch-size (> 1000) rejected by Click IntRange (exit 2)
+        bad_backup = cli_runner.invoke(cli, ["backup", "--batch-size", "1001"])
         assert bad_backup.exit_code == 2
 
         bad_backup_alias = cli_runner.invoke(cli, ["backup", "--batch-size", "1001"])

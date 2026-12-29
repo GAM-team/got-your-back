@@ -50,7 +50,7 @@ class BackupOptions:
     def __post_init__(self) -> None:
         if not (1 <= self.max_streams <= MAX_CONCURRENT_STREAMS):
             raise ConfigError(
-                f"--max-streams must be between 1 and {MAX_CONCURRENT_STREAMS}, "
+                f"--batch-size must be between 1 and {MAX_CONCURRENT_STREAMS}, "
                 f"got {self.max_streams}."
             )
 
@@ -472,7 +472,7 @@ def run_backup(
                     ("Search Query", backup_opts.search),
                     ("Include Spam & Trash", "Yes" if backup_opts.spam_trash else "No"),
                     ("Fast Incremental", "Yes" if backup_opts.fast_incremental else "No"),
-                    ("Max Concurrent Streams", str(backup_opts.max_streams)),
+                    ("Batch Size", str(backup_opts.max_streams)),
                 ),
                 failures=tuple(failures),
                 notes=tuple(report_notes),
