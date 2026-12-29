@@ -36,7 +36,7 @@ jobs:
           - os: windows-11-arm
             jid: 3
             arch: arm64
-          - os: macos-15
+          - os: macos-26
             jid: 4
             arch: aarch64
           - os: windows-2025-vs2026
