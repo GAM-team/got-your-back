@@ -51,14 +51,22 @@ GMAIL_AUTO_GZIP_FAST_LINK_BPS = 15.0 * 1024 * 1024  # 15 MiB/s (~120 Mbps per st
 GMAIL_AUTO_GZIP_FAST_LINK_CAP_BYTES = 256 * 1024  # 256 KiB cap when link >= 15 MiB/s
 GMAIL_AUTO_GZIP_INITIAL_CAP_BYTES = 4 * 1024 * 1024  # 4 MiB cap prior to throughput sample
 
-# Gmail v1 per-method AIMD weights & default bounds calibrated for Google's 2026
-# per-user quota (6,000 units/min on newer projects; AIMD still ramps up on 15,000-unit projects).
-GMAIL_GET_WEIGHT = 1.0
-GMAIL_IMPORT_WEIGHT = 5.0
-GMAIL_BATCH_DELETE_WEIGHT = 10.0
-GMAIL_DEFAULT_INITIAL_RATE = 10.0
-GMAIL_DEFAULT_MIN_RATE = 0.25
-GMAIL_DEFAULT_MAX_RATE = 40.0
+# Gmail v1 per-method quota-unit costs & AIMD bounds aligned 1:1 with Google's
+# official Gmail API quota reference:
+#   https://developers.google.com/workspace/gmail/api/reference/quota
+# Per-user limit: 6,000 quota units / minute (100.0 quota units / second).
+GMAIL_PER_USER_QUOTA_PER_MINUTE = 6000.0
+GMAIL_LABELS_LIST_WEIGHT = 1.0  # labels.list / labels.get / getProfile: 1 unit
+GMAIL_LABELS_MUTATE_WEIGHT = 5.0  # labels.create / labels.update / labels.delete: 5 units
+GMAIL_LIST_WEIGHT = 5.0  # messages.list: 5 units
+GMAIL_GET_MINIMAL_WEIGHT = 20.0  # messages.get (format=minimal|metadata): 20 units
+GMAIL_IMPORT_WEIGHT = 25.0  # messages.import / messages.insert: 25 units
+GMAIL_BATCH_DELETE_WEIGHT = 50.0  # messages.batchDelete / messages.batchModify: 50 units
+GMAIL_GET_RAW_WEIGHT = 60.0  # messages.get (format=raw|full|html): 60 units
+GMAIL_DEFAULT_INITIAL_RATE = 95.0  # 5,700 units/min (95% of 6,000/min cap)
+GMAIL_DEFAULT_MIN_RATE = 15.0  # 0.25 raw gets/sec floor under heavy contention
+GMAIL_DEFAULT_MAX_RATE = 100.0  # 6,000 units/min per-user ceiling
+GMAIL_DEFAULT_ADDITIVE_ALPHA = 50.0
 
 
 ImportTier = Literal["json", "multipart", "resumable"]
@@ -225,6 +233,7 @@ class GmailClient:
                 initial_rate=GMAIL_DEFAULT_INITIAL_RATE,
                 min_rate=GMAIL_DEFAULT_MIN_RATE,
                 max_rate=GMAIL_DEFAULT_MAX_RATE,
+                additive_alpha=GMAIL_DEFAULT_ADDITIVE_ALPHA,
             )
         )
         return cls(
@@ -375,7 +384,7 @@ class GmailClient:
             response = execute_with_retry(
                 _do_list,
                 limiter=self._limiter,
-                weight=GMAIL_GET_WEIGHT,
+                weight=GMAIL_LIST_WEIGHT,
                 max_retries=self._max_retries,
             )
             messages = response.get("messages")
@@ -438,7 +447,7 @@ class GmailClient:
             return execute_with_retry(
                 _do_get,
                 limiter=self._limiter,
-                weight=GMAIL_GET_WEIGHT,
+                weight=GMAIL_GET_RAW_WEIGHT,
                 max_retries=self._max_retries,
             )
 
@@ -495,7 +504,7 @@ class GmailClient:
             return execute_with_retry(
                 _do_min_get,
                 limiter=self._limiter,
-                weight=GMAIL_GET_WEIGHT,
+                weight=GMAIL_GET_MINIMAL_WEIGHT,
                 max_retries=self._max_retries,
             )
 
@@ -786,6 +795,7 @@ class GmailClient:
         response = execute_with_retry(
             _do_list_labels,
             limiter=self._limiter,
+            weight=GMAIL_LABELS_LIST_WEIGHT,
             max_retries=self._max_retries,
         )
         labels: list[GmailLabel] = []
@@ -820,6 +830,7 @@ class GmailClient:
         response = execute_with_retry(
             _do_create,
             limiter=self._limiter,
+            weight=GMAIL_LABELS_MUTATE_WEIGHT,
             max_retries=self._max_retries,
             throw_reasons=("aborted",),
         )
@@ -841,6 +852,7 @@ class GmailClient:
         execute_with_retry(
             _do_delete_label,
             limiter=self._limiter,
+            weight=GMAIL_LABELS_MUTATE_WEIGHT,
             max_retries=self._max_retries,
         )
 
@@ -853,15 +865,21 @@ __all__ = [
     "GMAIL_AUTO_GZIP_INITIAL_CAP_BYTES",
     "GMAIL_BATCH_DELETE_MAX_IDS",
     "GMAIL_BATCH_DELETE_WEIGHT",
+    "GMAIL_DEFAULT_ADDITIVE_ALPHA",
     "GMAIL_DEFAULT_INITIAL_RATE",
     "GMAIL_DEFAULT_MAX_BYTES",
     "GMAIL_DEFAULT_MAX_RATE",
     "GMAIL_DEFAULT_MIN_RATE",
-    "GMAIL_GET_WEIGHT",
+    "GMAIL_GET_MINIMAL_WEIGHT",
+    "GMAIL_GET_RAW_WEIGHT",
     "GMAIL_GZIP_MIN_BYTES",
     "GMAIL_IMPORT_WEIGHT",
     "GMAIL_JSON_IMPORT_THRESHOLD_BYTES",
+    "GMAIL_LABELS_LIST_WEIGHT",
+    "GMAIL_LABELS_MUTATE_WEIGHT",
+    "GMAIL_LIST_WEIGHT",
     "GMAIL_MULTIPART_IMPORT_THRESHOLD_BYTES",
+    "GMAIL_PER_USER_QUOTA_PER_MINUTE",
     "GMAIL_RESUMABLE_CHUNK_BYTES",
     "GmailClient",
     "GmailImportSpec",

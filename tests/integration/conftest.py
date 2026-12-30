@@ -21,8 +21,8 @@ def _noop_sleep(_sec: float) -> None:
 @pytest.fixture(autouse=True)
 def _fast_mock_server_pacing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Bypass real wall-clock sleep pacing in local mock-server E2E runs."""
-    monkeypatch.setattr("gyb.api.gmail.GMAIL_DEFAULT_INITIAL_RATE", 500.0)
-    monkeypatch.setattr("gyb.api.gmail.GMAIL_DEFAULT_MAX_RATE", 1000.0)
+    monkeypatch.setattr("gyb.api.gmail.GMAIL_DEFAULT_INITIAL_RATE", 5000.0)
+    monkeypatch.setattr("gyb.api.gmail.GMAIL_DEFAULT_MAX_RATE", 10000.0)
     monkeypatch.setattr("gyb.api.groups.GROUPS_DEFAULT_INITIAL_RATE", 500.0)
     monkeypatch.setattr("gyb.api.groups.GROUPS_DEFAULT_MAX_RATE", 1000.0)
     monkeypatch.setattr("gyb.actions.project.time.sleep", _noop_sleep)

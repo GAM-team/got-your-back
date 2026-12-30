@@ -20,12 +20,21 @@ from gyb.api.cloud_setup import (
 )
 from gyb.api.drive import DriveQuotaClient
 from gyb.api.gmail import (
+    GMAIL_BATCH_DELETE_WEIGHT,
+    GMAIL_DEFAULT_ADDITIVE_ALPHA,
     GMAIL_DEFAULT_INITIAL_RATE,
     GMAIL_DEFAULT_MAX_BYTES,
     GMAIL_DEFAULT_MAX_RATE,
     GMAIL_DEFAULT_MIN_RATE,
+    GMAIL_GET_MINIMAL_WEIGHT,
+    GMAIL_GET_RAW_WEIGHT,
+    GMAIL_IMPORT_WEIGHT,
     GMAIL_JSON_IMPORT_THRESHOLD_BYTES,
+    GMAIL_LABELS_LIST_WEIGHT,
+    GMAIL_LABELS_MUTATE_WEIGHT,
+    GMAIL_LIST_WEIGHT,
     GMAIL_MULTIPART_IMPORT_THRESHOLD_BYTES,
+    GMAIL_PER_USER_QUOTA_PER_MINUTE,
     GMAIL_RESUMABLE_CHUNK_BYTES,
     GmailClient,
     GmailImportSpec,
@@ -541,10 +550,49 @@ def test_gmail_and_groups_default_rate_limiter_bounds_and_groups_503_throttling(
     monkeypatch.setattr("gyb.api.groups.build_google_service", _fake_service)
 
     gmail = GmailClient.from_credentials(MagicMock(), http=MagicMock())
-    assert GMAIL_DEFAULT_INITIAL_RATE == 10.0
-    assert GMAIL_DEFAULT_MIN_RATE == 0.25
-    assert GMAIL_DEFAULT_MAX_RATE == 40.0
-    assert gmail.limiter.rate == pytest.approx(10.0)
+    assert GMAIL_PER_USER_QUOTA_PER_MINUTE == 6000.0
+    assert GMAIL_LABELS_LIST_WEIGHT == 1.0
+    assert GMAIL_LABELS_MUTATE_WEIGHT == 5.0
+    assert GMAIL_LIST_WEIGHT == 5.0
+    assert GMAIL_GET_MINIMAL_WEIGHT == 20.0
+    assert GMAIL_IMPORT_WEIGHT == 25.0
+    assert GMAIL_BATCH_DELETE_WEIGHT == 50.0
+    assert GMAIL_GET_RAW_WEIGHT == 60.0
+    assert GMAIL_DEFAULT_INITIAL_RATE == 95.0
+    assert GMAIL_DEFAULT_MIN_RATE == 15.0
+    assert GMAIL_DEFAULT_MAX_RATE == 100.0
+    assert GMAIL_DEFAULT_ADDITIVE_ALPHA == 50.0
+    assert gmail.limiter.rate == pytest.approx(95.0)
+
+    # Simulated 60-second rolling window: raw gets (60u), minimal gets (20u), and imports (25u)
+    # stay within Google's 6,000 quota-unit/min per-user budget.
+    for unit_cost, call_count in [(GMAIL_GET_RAW_WEIGHT, 120), (GMAIL_IMPORT_WEIGHT, 260)]:
+        sim_now = [0.0]
+        call_times: list[float] = []
+
+        def _sim_clock(t: list[float] = sim_now) -> float:
+            return t[0]
+
+        def _sim_sleep(sec: float, t: list[float] = sim_now) -> None:
+            t[0] += sec
+
+        paced_limiter = AdaptiveRateLimiter(
+            initial_rate=GMAIL_DEFAULT_INITIAL_RATE,
+            min_rate=GMAIL_DEFAULT_MIN_RATE,
+            max_rate=GMAIL_DEFAULT_MAX_RATE,
+            additive_alpha=GMAIL_DEFAULT_ADDITIVE_ALPHA,
+            clock=_sim_clock,
+            sleeper=_sim_sleep,
+        )
+        for _ in range(call_count):
+            paced_limiter.acquire(weight=unit_cost)
+            call_times.append(sim_now[0])
+            paced_limiter.record_success()
+
+        # Check rolling 60s window starting after initial burst slot (call index >= 1)
+        window_start = call_times[0]
+        in_first_minute = [ts for ts in call_times if ts < window_start + 60.0 - 1e-9]
+        assert len(in_first_minute) * unit_cost <= GMAIL_PER_USER_QUOTA_PER_MINUTE
 
     groups_default = GroupsMigrationClient.from_credentials(MagicMock(), http=MagicMock())
     assert GROUPS_DEFAULT_INITIAL_RATE == 2.0
