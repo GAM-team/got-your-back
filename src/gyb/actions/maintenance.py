@@ -17,6 +17,7 @@ from gyb.storage.base import ReindexReport
 from gyb.storage.migrations import (
     SCHEMA_VERSION,
     detect_schema_state,
+    fetch_deduplicated_legacy_messages,
     initialize_v200_schema,
     migrate_v1_to_v200,
     sqlite_ro_uri,
@@ -126,37 +127,40 @@ def run_reindex(
     return report
 
 
-def _inspect_legacy_counts(conn: sqlite3.Connection) -> tuple[int, int, int]:
+def _inspect_legacy_counts(conn: sqlite3.Connection) -> tuple[int, int, int, int]:
     tables = {
         str(row[0])
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
     }
-    msg_count = int(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0])
-    if "labels" not in tables:
-        return msg_count, 0, 0
-    distinct_labels = int(
-        conn.execute(
-            """
-            SELECT COUNT(DISTINCT label)
+    cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
+    deduped_rows, dup_count = fetch_deduplicated_legacy_messages(
+        conn,
+        has_uids="uids" in tables,
+        has_msgid="rfc822_msgid" in cols,
+    )
+    msg_count = len(deduped_rows)
+    if "labels" not in tables or not deduped_rows:
+        return msg_count, 0, 0, dup_count
+
+    winning_ids = [row.message_num for row in deduped_rows]
+    distinct_labels_set: set[str] = set()
+    pair_count = 0
+    for start in range(0, len(winning_ids), 500):
+        chunk = winning_ids[start : start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT DISTINCT message_num, label
             FROM labels
             WHERE label IS NOT NULL
-              AND message_num IN (SELECT message_num FROM messages)
-            """
-        ).fetchone()[0]
-    )
-    pair_count = int(
-        conn.execute(
-            """
-            SELECT COUNT(*) FROM (
-                SELECT DISTINCT message_num, label
-                FROM labels
-                WHERE label IS NOT NULL
-                  AND message_num IN (SELECT message_num FROM messages)
-            )
-            """
-        ).fetchone()[0]
-    )
-    return msg_count, distinct_labels, pair_count
+              AND message_num IN ({placeholders})
+            """,
+            chunk,
+        ).fetchall()
+        pair_count += len(rows)
+        for _mid, lbl in rows:
+            distinct_labels_set.add(str(lbl))
+    return msg_count, len(distinct_labels_set), pair_count, dup_count
 
 
 def _inspect_v200_counts(conn: sqlite3.Connection) -> tuple[int, int, int]:
@@ -227,7 +231,7 @@ def run_upgrade_db(
         else:
             assert state.legacy_db_version is not None
             current_schema = f"1.9x v{state.legacy_db_version}"
-            msg_count, labels_count, pairs_count = _inspect_legacy_counts(ro_conn)
+            msg_count, labels_count, pairs_count, dup_count = _inspect_legacy_counts(ro_conn)
             if upgrade_opts.dry_run:
                 check_row = ro_conn.execute("PRAGMA quick_check").fetchone()
                 if check_row is None or str(check_row[0]).lower() != "ok":
@@ -235,10 +239,13 @@ def run_upgrade_db(
                         f"Database failed PRAGMA quick_check during dry-run: {check_row!r}"
                     )
                 backup_mode = "keep .v1.bak" if upgrade_opts.keep_backup else "discard .v1.bak"
+                dup_note = (
+                    f", {dup_count} duplicate filename row(s) to collapse" if dup_count else ""
+                )
                 emit(
                     f"[dry-run] Database {db_path} uses legacy schema {current_schema} "
                     f"({msg_count} messages, {labels_count} distinct labels, "
-                    f"{pairs_count} label assignments)."
+                    f"{pairs_count} label assignments{dup_note})."
                 )
                 emit(
                     f"[dry-run] Integrity check passed. Ready to upgrade to {target_schema} "
@@ -293,6 +300,8 @@ def run_upgrade_db(
 
     emit(f"Upgraded database {db_path} from {current_schema} to {target_schema}:")
     emit(f"  Messages migrated: {mig.messages_migrated}")
+    if mig.duplicates_deduplicated:
+        emit(f"  Duplicate legacy rows collapsed: {mig.duplicates_deduplicated}")
     emit(f"  Distinct labels migrated: {mig.labels_migrated}")
     emit(f"  Message-label assignments migrated: {mig.message_labels_migrated}")
     if mig.backup_path is not None:

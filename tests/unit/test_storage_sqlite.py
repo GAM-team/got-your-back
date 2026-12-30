@@ -428,3 +428,39 @@ def test_network_storage_delete_journal_wal_fallback_retry_and_manifest(
     ).read_text(encoding="utf-8")
     assert "longPathAware" in manifest
     assert ">true<" in manifest
+
+
+def test_store_messages_reconciles_existing_uidless_rel_path_row(tmp_path: Path) -> None:
+    folder = tmp_path / "uidless-relpath"
+    ts_ms = int(datetime(2024, 1, 5, 10, 0, 0, tzinfo=UTC).timestamp() * 1000)
+    raw = _make_raw_eml("<reconcile@example.com>")
+
+    with SqliteBackupRepository(folder, account_email="user@example.com") as repo:
+        # Insert a UID-less row occupying the target rel_path
+        with repo._conn:  # pyright: ignore[reportPrivateUsage]
+            repo._conn.execute(  # pyright: ignore[reportPrivateUsage]
+                """
+                INSERT INTO messages (
+                    gmail_id, thread_id, rfc822_msgid, internal_date_ms,
+                    size_bytes, sha256, rel_path, is_chat, backed_up_at_ms
+                ) VALUES (NULL, NULL, NULL, ?, NULL, NULL, '2024/01/05/18f1000000000099.eml', 0, ?)
+                """,
+                (ts_ms, ts_ms),
+            )
+
+        stored = repo.store_messages(
+            [
+                NewBackupMessage(
+                    gmail_id="18f1000000000099",
+                    thread_id="t99",
+                    internal_date_ms=ts_ms,
+                    raw_bytes=raw,
+                    labels=[("INBOX", LabelType.SYSTEM)],
+                )
+            ]
+        )
+        assert stored == 1
+        assert repo.count_messages() == 1
+        msgs = list(repo.iter_messages_for_restore())
+        assert msgs[0].gmail_id == "18f1000000000099"
+        assert msgs[0].labels == ("INBOX",)

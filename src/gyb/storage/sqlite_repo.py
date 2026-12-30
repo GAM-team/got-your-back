@@ -30,10 +30,10 @@ from gyb.storage.migrations import (
     DEFAULT_FALLBACK_TIMESTAMP_MS,
     apply_rw_pragmas,
     detect_schema_state,
+    fetch_deduplicated_legacy_messages,
     initialize_v200_schema,
     migrate_v1_to_v200,
     normalize_rel_path,
-    parse_legacy_timestamp_ms,
     sqlite_ro_uri,
 )
 
@@ -410,16 +410,27 @@ class SqliteBackupRepository(BackupRepository):
         with self._conn:
             for msg, rel_path, rfc822_msgid, size_bytes, sha256 in prepared:
                 existing = self._conn.execute(
-                    "SELECT id FROM messages WHERE gmail_id = ?",
-                    (msg.gmail_id,),
+                    """
+                    SELECT id
+                    FROM messages
+                    WHERE gmail_id = ? OR rel_path = ?
+                    ORDER BY (gmail_id = ?) DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (msg.gmail_id, rel_path, msg.gmail_id),
                 ).fetchone()
                 is_chat_int = 1 if msg.is_chat else 0
                 if existing is not None:
                     message_id = int(existing[0])
                     self._conn.execute(
+                        "DELETE FROM messages WHERE rel_path = ? AND id != ?",
+                        (rel_path, message_id),
+                    )
+                    self._conn.execute(
                         """
                         UPDATE messages
-                        SET thread_id = ?,
+                        SET gmail_id = ?,
+                            thread_id = ?,
                             rfc822_msgid = ?,
                             internal_date_ms = ?,
                             size_bytes = ?,
@@ -430,6 +441,7 @@ class SqliteBackupRepository(BackupRepository):
                         WHERE id = ?
                         """,
                         (
+                            msg.gmail_id,
                             msg.thread_id,
                             rfc822_msgid,
                             msg.internal_date_ms,
@@ -595,53 +607,29 @@ class SqliteBackupRepository(BackupRepository):
                 )
 
     def _iter_legacy_messages(self) -> Iterator[StoredMessage]:
-        msgid_col = "m.rfc822_msgid" if self._legacy_has_msgid else "NULL"
-        if self._legacy_has_uids:
-            query = (
-                f"SELECT m.message_num, MIN(u.uid), m.message_filename, "
-                f"m.message_internaldate, {msgid_col} "
-                f"FROM messages m "
-                f"LEFT JOIN uids u ON u.message_num = m.message_num "
-                f"GROUP BY m.message_num"
-            )
-        else:
-            query = (
-                f"SELECT m.message_num, NULL, m.message_filename, "
-                f"m.message_internaldate, {msgid_col} "
-                f"FROM messages m"
-            )
+        deduped_rows, _ = fetch_deduplicated_legacy_messages(
+            self._conn,
+            has_uids=self._legacy_has_uids,
+            has_msgid=self._legacy_has_msgid,
+        )
+        deduped_rows.sort(key=lambda item: (item.internal_date_ms, item.message_num), reverse=True)
 
-        raw_rows = self._conn.execute(query).fetchall()
-        parsed_rows = [
-            (
-                int(msg_num),
-                str(uid).strip() if uid is not None and str(uid).strip() else None,
-                normalize_rel_path(str(filename)),
-                parse_legacy_timestamp_ms(raw_date),
-                str(raw_msgid).strip()
-                if raw_msgid is not None and str(raw_msgid).strip()
-                else None,
-            )
-            for msg_num, uid, filename, raw_date, raw_msgid in raw_rows
-        ]
-        parsed_rows.sort(key=lambda item: (item[3], item[0]), reverse=True)
-
-        for start in range(0, len(parsed_rows), _CHUNK_SIZE):
-            chunk = parsed_rows[start : start + _CHUNK_SIZE]
-            ids = [item[0] for item in chunk]
+        for start in range(0, len(deduped_rows), _CHUNK_SIZE):
+            chunk = deduped_rows[start : start + _CHUNK_SIZE]
+            ids = [item.message_num for item in chunk]
             labels_map = self._fetch_labels_for_ids_legacy(ids)
-            for mid, gmail_id, rel_path, internal_date_ms, rfc822_msgid in chunk:
-                msg_labels = labels_map.get(mid, ())
+            for row in chunk:
+                msg_labels = labels_map.get(row.message_num, ())
                 is_chat = any(lbl.upper() in {"CHAT", "CHATS"} for lbl in msg_labels)
                 yield StoredMessage(
-                    id=mid,
-                    gmail_id=gmail_id,
+                    id=row.message_num,
+                    gmail_id=row.gmail_id,
                     thread_id=None,
-                    rfc822_msgid=rfc822_msgid,
-                    internal_date_ms=internal_date_ms,
+                    rfc822_msgid=row.rfc822_msgid,
+                    internal_date_ms=row.internal_date_ms,
                     size_bytes=None,
                     sha256=None,
-                    rel_path=rel_path,
+                    rel_path=row.rel_path,
                     labels=msg_labels,
                     is_chat=is_chat,
                 )
@@ -653,6 +641,13 @@ class SqliteBackupRepository(BackupRepository):
         return _read_file_bytes(full_path, network_storage=self.network_storage)
 
     def count_messages(self) -> int:
+        if self._is_legacy_ro:
+            deduped_rows, _ = fetch_deduplicated_legacy_messages(
+                self._conn,
+                has_uids=self._legacy_has_uids,
+                has_msgid=self._legacy_has_msgid,
+            )
+            return len(deduped_rows)
         row = self._conn.execute("SELECT COUNT(*) FROM messages").fetchone()
         return int(row[0]) if row is not None else 0
 

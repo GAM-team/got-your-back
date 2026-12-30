@@ -63,6 +63,7 @@ class MigrationReport:
     messages_migrated: int
     labels_migrated: int
     message_labels_migrated: int
+    duplicates_deduplicated: int = 0
 
 
 @runtime_checkable

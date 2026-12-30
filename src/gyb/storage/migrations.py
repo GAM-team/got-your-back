@@ -198,6 +198,103 @@ def parse_legacy_timestamp_ms(value: object) -> int:
         return DEFAULT_FALLBACK_TIMESTAMP_MS
 
 
+@dataclass(slots=True, frozen=True)
+class LegacyMessageRow:
+    """Normalized, deduplicated legacy 1.9x ``messages`` row."""
+
+    message_num: int
+    gmail_id: str | None
+    rel_path: str
+    internal_date_ms: int
+    rfc822_msgid: str | None
+
+
+def fetch_deduplicated_legacy_messages(
+    conn: sqlite3.Connection,
+    *,
+    messages_table: str = "messages",
+    uids_table: str = "uids",
+    has_uids: bool,
+    has_msgid: bool,
+) -> tuple[list[LegacyMessageRow], int]:
+    """Fetch legacy ``messages`` rows deduplicated by normalized ``rel_path``.
+
+    GYB 1.9x lacked a ``UNIQUE`` constraint on ``messages.message_filename``; when a
+    backed-up ``.eml`` was deleted (e.g. by antivirus quarantine) and re-downloaded,
+    1.9x inserted a second ``messages`` row with the same filename and repointed
+    ``uids`` via ``REPLACE INTO uids``. When multiple rows normalize to the same
+    ``rel_path``, this selects the row owning a ``uids`` entry (preferring the
+    newest ``message_num`` on ties) and backfills ``rfc822_msgid`` if needed.
+
+    Returns ``(deduplicated_rows_sorted_by_message_num, duplicate_rows_collapsed)``.
+    """
+    msgid_select = "m.rfc822_msgid" if has_msgid else "NULL"
+    if has_uids:
+        query = (
+            f"SELECT m.message_num, MIN(u.uid), m.message_filename, "
+            f"m.message_internaldate, {msgid_select} "
+            f"FROM {messages_table} m "
+            f"LEFT JOIN {uids_table} u ON u.message_num = m.message_num "
+            f"GROUP BY m.message_num "
+            f"ORDER BY m.message_num ASC"
+        )
+    else:
+        query = (
+            f"SELECT m.message_num, NULL, m.message_filename, "
+            f"m.message_internaldate, {msgid_select} "
+            f"FROM {messages_table} m "
+            f"ORDER BY m.message_num ASC"
+        )
+
+    raw_rows = conn.execute(query).fetchall()
+    winners_by_path: dict[str, LegacyMessageRow] = {}
+    fallback_msgid_by_path: dict[str, str] = {}
+
+    for msg_num, uid, filename, raw_date, raw_msgid in raw_rows:
+        num = int(msg_num)
+        gmail_id = str(uid).strip() if uid is not None and str(uid).strip() else None
+        rfc822_msgid = (
+            str(raw_msgid).strip() if raw_msgid is not None and str(raw_msgid).strip() else None
+        )
+        rel_path = normalize_rel_path(str(filename))
+        internal_date_ms = parse_legacy_timestamp_ms(raw_date)
+        if rfc822_msgid is not None:
+            fallback_msgid_by_path[rel_path] = rfc822_msgid
+
+        candidate = LegacyMessageRow(
+            message_num=num,
+            gmail_id=gmail_id,
+            rel_path=rel_path,
+            internal_date_ms=internal_date_ms,
+            rfc822_msgid=rfc822_msgid,
+        )
+        incumbent = winners_by_path.get(rel_path)
+        if incumbent is None:
+            winners_by_path[rel_path] = candidate
+            continue
+
+        incumbent_rank = (1 if incumbent.gmail_id is not None else 0, incumbent.message_num)
+        candidate_rank = (1 if candidate.gmail_id is not None else 0, candidate.message_num)
+        if candidate_rank >= incumbent_rank:
+            winners_by_path[rel_path] = candidate
+
+    deduped: list[LegacyMessageRow] = []
+    for rel_path, winner in winners_by_path.items():
+        if winner.rfc822_msgid is None and rel_path in fallback_msgid_by_path:
+            winner = LegacyMessageRow(
+                message_num=winner.message_num,
+                gmail_id=winner.gmail_id,
+                rel_path=winner.rel_path,
+                internal_date_ms=winner.internal_date_ms,
+                rfc822_msgid=fallback_msgid_by_path[rel_path],
+            )
+        deduped.append(winner)
+
+    deduped.sort(key=lambda row: row.message_num)
+    duplicates_collapsed = len(raw_rows) - len(deduped)
+    return deduped, duplicates_collapsed
+
+
 def _list_user_tables(conn: sqlite3.Connection) -> set[str]:
     rows = conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
@@ -446,6 +543,7 @@ def migrate_v1_to_v200(
     messages_count = 0
     labels_count = 0
     msg_labels_count = 0
+    duplicates_collapsed = 0
     try:
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.execute("PRAGMA foreign_keys = ON")
@@ -500,37 +598,31 @@ def migrate_v1_to_v200(
 
         # 2. Migrate messages (+ optional LEFT JOIN uids + optional rfc822_msgid)
         v1_msg_cols = _table_columns(conn, "_v1_messages")
-        msgid_select = "m.rfc822_msgid" if "rfc822_msgid" in v1_msg_cols else "NULL"
-
-        if has_uids:
-            query = (
-                f"SELECT m.message_num, MIN(u.uid), m.message_filename, "
-                f"m.message_internaldate, {msgid_select} "
-                f"FROM _v1_messages m "
-                f"LEFT JOIN _v1_uids u ON u.message_num = m.message_num "
-                f"GROUP BY m.message_num "
-                f"ORDER BY m.message_num ASC"
-            )
-        else:
-            query = (
-                f"SELECT m.message_num, NULL, m.message_filename, "
-                f"m.message_internaldate, {msgid_select} "
-                f"FROM _v1_messages m "
-                f"ORDER BY m.message_num ASC"
+        deduped_rows, duplicates_collapsed = fetch_deduplicated_legacy_messages(
+            conn,
+            messages_table="_v1_messages",
+            uids_table="_v1_uids",
+            has_uids=has_uids,
+            has_msgid="rfc822_msgid" in v1_msg_cols,
+        )
+        if duplicates_collapsed > 0:
+            conn.execute(
+                "INSERT OR REPLACE INTO metadata (key, value) "
+                "VALUES ('legacy_duplicates_deduplicated', ?)",
+                (str(duplicates_collapsed),),
             )
 
-        msg_rows = conn.execute(query).fetchall()
-        insert_rows: list[tuple[int, str | None, str | None, int, str, int]] = []
-        for msg_num, uid, filename, raw_date, raw_msgid in msg_rows:
-            gmail_id = str(uid).strip() if uid is not None and str(uid).strip() else None
-            rfc822_msgid = (
-                str(raw_msgid).strip() if raw_msgid is not None and str(raw_msgid).strip() else None
+        insert_rows: list[tuple[int, str | None, str | None, int, str, int]] = [
+            (
+                row.message_num,
+                row.gmail_id,
+                row.rfc822_msgid,
+                row.internal_date_ms,
+                row.rel_path,
+                now_ms,
             )
-            rel_path = normalize_rel_path(str(filename))
-            internal_date_ms = parse_legacy_timestamp_ms(raw_date)
-            insert_rows.append(
-                (int(msg_num), gmail_id, rfc822_msgid, internal_date_ms, rel_path, now_ms)
-            )
+            for row in deduped_rows
+        ]
 
         conn.executemany(
             """
@@ -585,10 +677,11 @@ def migrate_v1_to_v200(
 
         # 4. Verify post-migration invariants before dropping legacy tables
         v1_msg_count = int(conn.execute("SELECT COUNT(*) FROM _v1_messages").fetchone()[0])
+        expected_msg_count = v1_msg_count - duplicates_collapsed
         messages_count = int(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0])
-        if messages_count != v1_msg_count:
+        if messages_count != expected_msg_count:
             raise StorageError(
-                f"Post-migration message count mismatch: expected {v1_msg_count}, "
+                f"Post-migration message count mismatch: expected {expected_msg_count}, "
                 f"got {messages_count}."
             )
 
@@ -662,6 +755,7 @@ def migrate_v1_to_v200(
         messages_migrated=messages_count,
         labels_migrated=labels_count,
         message_labels_migrated=msg_labels_count,
+        duplicates_deduplicated=duplicates_collapsed,
     )
 
 
@@ -670,10 +764,12 @@ __all__ = [
     "LEGACY_SUPPORTED_VERSIONS",
     "SCHEMA_VERSION",
     "V200_SCHEMA_STATEMENTS",
+    "LegacyMessageRow",
     "SchemaState",
     "apply_rw_pragmas",
     "create_v1_backup",
     "detect_schema_state",
+    "fetch_deduplicated_legacy_messages",
     "infer_label_type",
     "initialize_v200_schema",
     "migrate_v1_to_v200",

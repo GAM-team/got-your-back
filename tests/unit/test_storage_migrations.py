@@ -294,3 +294,90 @@ def test_parse_legacy_timestamp_ms(raw: object, expected: int) -> None:
 def test_normalize_rel_path() -> None:
     assert normalize_rel_path(r"2019\4\16\abc.eml") == "2019/4/16/abc.eml"
     assert normalize_rel_path("/2019//04/16/abc.eml") == "2019/04/16/abc.eml"
+
+
+def test_migrate_deduplicates_duplicate_v1_rel_paths(tmp_path: Path) -> None:
+    """Reproduces #588 item 1: 1.98 re-downloading a deleted .eml inserts a second
+    messages row with the same filename and repoints uids via REPLACE INTO uids.
+    """
+    from gyb.actions.maintenance import UpgradeDbOptions, run_upgrade_db
+    from gyb.config.settings import GlobalOptions
+
+    folder = tmp_path / "dup-v1-backup"
+    folder.mkdir()
+    eml_path = folder / "2019" / "4" / "16" / "16a2813ba1bcfd42.eml"
+    eml_path.parent.mkdir(parents=True)
+    eml_path.write_bytes(b"From: a@example.com\r\nMessage-ID: <m1@example.com>\r\n\r\nbody\r\n")
+
+    db_path = folder / DB_FILENAME
+    conn = sqlite3.connect(db_path)
+    with conn:
+        conn.executescript(
+            """
+            CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE messages (
+                message_num INTEGER PRIMARY KEY,
+                message_filename TEXT,
+                message_internaldate TIMESTAMP,
+                rfc822_msgid TEXT
+            );
+            CREATE TABLE uids (message_num INTEGER, uid TEXT PRIMARY KEY);
+            CREATE TABLE labels (message_num INTEGER, label TEXT);
+
+            INSERT INTO settings VALUES
+                ('email_address', 'dup@example.com'),
+                ('db_version', '6');
+
+            -- Original row 1 left orphaned when 1.98 re-downloaded the .eml as row 3
+            INSERT INTO messages VALUES
+                (1, '2019\\4\\16\\16a2813ba1bcfd42.eml', '2019-04-16 17:48:21', '<m1@example.com>'),
+                (2, '2019/4/16/other.eml', '2019-04-16 18:00:00', '<m2@example.com>'),
+                (3, '2019/4/16/16a2813ba1bcfd42.eml', '2019-04-16 17:48:21', NULL);
+
+            INSERT INTO uids VALUES
+                (3, '16a2813ba1bcfd42'),
+                (2, 'other_uid');
+
+            INSERT INTO labels VALUES
+                (1, 'StaleLabelBeforeQuarantine'),
+                (3, 'INBOX'),
+                (3, 'CurrentLabel'),
+                (2, 'SENT');
+            """
+        )
+    conn.close()
+
+    # Read-only mode deduplicates without modifying the 1.98 database
+    with SqliteBackupRepository(folder, read_only=True) as ro_repo:
+        assert ro_repo.count_messages() == 2
+        ro_msgs = {m.rel_path: m for m in ro_repo.iter_messages_for_restore()}
+        assert set(ro_msgs.keys()) == {"2019/4/16/16a2813ba1bcfd42.eml", "2019/4/16/other.eml"}
+        winner_ro = ro_msgs["2019/4/16/16a2813ba1bcfd42.eml"]
+        assert winner_ro.id == 3
+        assert winner_ro.gmail_id == "16a2813ba1bcfd42"
+        assert winner_ro.rfc822_msgid == "<m1@example.com>"
+        assert winner_ro.labels == ("CurrentLabel", "INBOX")
+
+    # Dry-run upgrade reports deduplicated counts accurately
+    opts = GlobalOptions(config_dir=tmp_path / "cfg", no_update_check=True)
+    dry_report = run_upgrade_db(opts, UpgradeDbOptions(folder=folder, dry_run=True))
+    assert dry_report.messages_count == 2
+    assert dry_report.labels_count == 3
+    assert dry_report.message_labels_count == 3
+
+    # Full v200 migration succeeds cleanly without UNIQUE constraint failure
+    report = migrate_v1_to_v200(db_path)
+    assert report.migrated is True
+    assert report.messages_migrated == 2
+    assert report.duplicates_deduplicated == 1
+    assert report.labels_migrated == 3
+    assert report.message_labels_migrated == 3
+
+    with SqliteBackupRepository(folder) as repo:
+        assert repo.count_messages() == 2
+        msgs = {m.rel_path: m for m in repo.iter_messages_for_restore()}
+        winner = msgs["2019/4/16/16a2813ba1bcfd42.eml"]
+        assert winner.id == 3
+        assert winner.gmail_id == "16a2813ba1bcfd42"
+        assert winner.rfc822_msgid == "<m1@example.com>"
+        assert winner.labels == ("CurrentLabel", "INBOX")
