@@ -32,19 +32,13 @@ Download and run the signed installer (`gyb-<version>-windows-x86_64.exe` or `ar
 Open a terminal and run:
 
 ```bash
-bash <(
-  curl -s -S -L \
-    https://raw.githubusercontent.com/GAM-team/got-your-back/main/install-gyb.sh
-)
+bash <(curl -s -S -L https://git.io/gyb-install)
 ```
 
 To upgrade an existing macOS or Linux install without re-running setup:
 
 ```bash
-bash <(
-  curl -s -S -L \
-    https://raw.githubusercontent.com/GAM-team/got-your-back/main/install-gyb.sh
-) -l
+bash <(curl -s -S -L https://git.io/gyb-install) -l
 ```
 
 For manual archive installs, installing from Python source, and first-time account setup, see the **[Installation & Setup Guide](docs/installation.md)**.

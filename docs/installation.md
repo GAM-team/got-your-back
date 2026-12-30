@@ -27,10 +27,7 @@ Pre-built binaries include everything GYB needs — no separate Python installat
 Open a terminal and run:
 
 ```bash
-bash <(
-  curl -s -S -L \
-    https://raw.githubusercontent.com/GAM-team/got-your-back/main/install-gyb.sh
-)
+bash <(curl -s -S -L https://git.io/gyb-install)
 ```
 
 This downloads the right archive for your OS and CPU architecture, extracts GYB to `~/bin/gyb`, adds a shell alias, and walks you through initial setup.
@@ -77,10 +74,7 @@ This prints your GYB version, Python runtime, and verifies secure TLS connectivi
 - **Windows:** Run the new `.exe` installer (it cleanly upgrades existing installs, including older `.msi` installs), or extract the new `.zip` over your existing GYB folder.
 - **macOS & Linux (installer script):** Run with `-l` to update the binary without re-running project setup:
   ```bash
-  bash <(
-    curl -s -S -L \
-      https://raw.githubusercontent.com/GAM-team/got-your-back/main/install-gyb.sh
-  ) -l
+  bash <(curl -s -S -L https://git.io/gyb-install) -l
   ```
 - **Python source:** Run `git pull && uv sync --locked` (or `uv tool upgrade gyb`).
 
