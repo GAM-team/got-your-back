@@ -532,7 +532,9 @@ class TestProjectCreateAndDelete:
         client.grant_service_account_token_creator.assert_called_once_with(
             report.service_account.name,
             "user:admin@example.com",
-            extra_members=("serviceAccount:gyb-sa@gyb-project-111-222-333.iam.gserviceaccount.com",),
+            extra_members=(
+                "serviceAccount:gyb-sa@gyb-project-111-222-333.iam.gserviceaccount.com",
+            ),
         )
 
         # config.toml persisted cleanly

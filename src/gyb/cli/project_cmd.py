@@ -69,9 +69,7 @@ def project_create_command(
     type=str,
     default="current",
     show_default=True,
-    help=(
-        "Projects to delete: 'current', 'gyb' (id:gyb-*), 'all', or a specific project ID."
-    ),
+    help=("Projects to delete: 'current', 'gyb' (id:gyb-*), 'all', or a specific project ID."),
 )
 @click.option(
     "-y",

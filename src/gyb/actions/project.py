@@ -604,7 +604,7 @@ def _prompt_and_write_client_secrets(
             "\nIMPORTANT (Personal @gmail.com / External OAuth Consent Screen):\n"
             "  Step A — Configure Google Auth Platform (first time on this project):\n"
             f"    Open: {audience_url}\n"
-            '    If you see "Google Auth Platform not configured yet", click \'Get started\':\n'
+            "    If you see \"Google Auth Platform not configured yet\", click 'Get started':\n"
             f"      1. App Information: enter App name 'GYB', select User support email "
             f"({email_hint}), click 'Next'.\n"
             "      2. Audience: choose 'External', click 'Next'.\n"
@@ -716,11 +716,7 @@ def run_project_create(
     )
 
     hosted_domain_attr = getattr(client, "hosted_domain", None)
-    hosted_domain = (
-        hosted_domain_attr
-        if isinstance(hosted_domain_attr, str)
-        else None
-    )
+    hosted_domain = hosted_domain_attr if isinstance(hosted_domain_attr, str) else None
     if is_workspace_account is not None:
         is_workspace = is_workspace_account
     elif hosted_domain is not None:
