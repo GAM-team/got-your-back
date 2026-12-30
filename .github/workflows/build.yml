@@ -278,6 +278,7 @@ jobs:
           "$PYTHON" -m staticx -l "${ldlib}" "$gyb" "${gyb}-staticx"
           rm -f "$gyb"
           mv "${gyb}-staticx" "$gyb"
+          chmod 0755 "$gyb"
 
       - name: Stagger ARM64 Windows signing to avoid Certum TOTP window collision
         if: runner.os == 'Windows' && runner.arch == 'ARM64' && github.repository_owner == 'GAM-team'

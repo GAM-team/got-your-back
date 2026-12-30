@@ -12,10 +12,10 @@ import google.auth
 import google.auth.credentials
 import google.auth.exceptions
 import google.auth.iam
-import google_auth_httplib2
+import google.auth.impersonated_credentials
 from google.oauth2 import service_account
 
-from gyb.api.transport import GybHttp, create_http, is_mtls_enabled
+from gyb.api.transport import GybAuthRequest, GybHttp, create_http, is_mtls_enabled
 from gyb.auth.scopes import SCOPE_CLOUD_PLATFORM, SCOPE_IAM
 from gyb.auth.store import DEFAULT_OAUTH_TOKEN_URI, MTLS_OAUTH_TOKEN_URI
 from gyb.config.settings import load_project_config
@@ -28,13 +28,30 @@ from gyb.exceptions import (
 ADC_IAM_SCOPES: tuple[str, ...] = (SCOPE_CLOUD_PLATFORM, SCOPE_IAM)
 
 
-def refresh_adc_credentials(credentials: Any, auth_request: Any) -> None:
+def refresh_adc_credentials(
+    credentials: Any,
+    auth_request: Any,
+    *,
+    sa_email: str | None = None,
+) -> None:
     """Refresh ADC credentials, wrapping google-auth errors into GYB exceptions."""
     try:
         credentials.refresh(auth_request)
     except google.auth.exceptions.RefreshError as exc:
         raise TokenRefreshError(f"Failed to refresh ADC credentials: {exc}") from exc
     except google.auth.exceptions.TransportError as exc:
+        msg = str(exc)
+        if "iam.serviceAccounts.signBlob" in msg or "IAM_PERMISSION_DENIED" in msg:
+            sa_hint = sa_email or "<service-account-email>"
+            raise AuthError(
+                f"IAM permission 'iam.serviceAccounts.signBlob' was denied when signing "
+                f"Domain-Wide Delegation JWTs for {sa_hint}. Grant the "
+                "'roles/iam.serviceAccountTokenCreator' role on that service account to your "
+                "active ADC principal (or run:\n"
+                f"  gcloud iam service-accounts add-iam-policy-binding {sa_hint} "
+                "--member=<user:you@domain.com|serviceAccount:...> "
+                "--role=roles/iam.serviceAccountTokenCreator)."
+            ) from exc
         raise TransportError(f"Network error while refreshing ADC credentials: {exc}") from exc
 
 
@@ -102,13 +119,28 @@ def create_delegated_credentials(
             "in config.toml)."
         )
 
-    if not getattr(source_creds, "valid", False) or not getattr(source_creds, "token", None):
-        refresh_adc_credentials(source_creds, auth_request)
+    # When ADC comes from `gcloud auth application-default login --impersonate-service-account=SA`,
+    # `source_creds` is an `impersonated_credentials.Credentials` already impersonating `SA`.
+    # Calling IAM `:signBlob` with the impersonated SA token requires SA self-impersonation,
+    # whereas the underlying `_source_credentials` (the admin user) already holds
+    # `roles/iam.serviceAccountTokenCreator` on `SA`. Use `_source_credentials` directly for
+    # `:signBlob` when there are no intermediate delegates and target matches `sa_email`.
+    signer_creds: Any = source_creds
+    if (
+        isinstance(source_creds, google.auth.impersonated_credentials.Credentials)
+        and not getattr(source_creds, "_delegates", None)
+        and getattr(source_creds, "_source_credentials", None) is not None
+        and getattr(source_creds, "_target_principal", None) == sa_email
+    ):
+        signer_creds = source_creds._source_credentials
+
+    if not getattr(signer_creds, "valid", False) or not getattr(signer_creds, "token", None):
+        refresh_adc_credentials(signer_creds, auth_request, sa_email=sa_email)
 
     signer_cls: Any = google.auth.iam.Signer
     iam_signer = signer_cls(
         request=auth_request,
-        credentials=source_creds,
+        credentials=signer_creds,
         service_account_email=sa_email,
     )
     token_uri = MTLS_OAUTH_TOKEN_URI if is_mtls_enabled() else DEFAULT_OAUTH_TOKEN_URI
@@ -123,7 +155,7 @@ def create_delegated_credentials(
             subject=target_email,
         ),
     )
-    refresh_adc_credentials(delegated, auth_request)
+    refresh_adc_credentials(delegated, auth_request, sa_email=sa_email)
     return delegated
 
 
@@ -212,7 +244,7 @@ def get_adc_credentials(
 ) -> service_account.Credentials:
     """Resolve Domain-Wide Delegation credentials via ADC (native SA or keyless IAM signJwt)."""
     http_obj = http if http is not None else create_http()
-    auth_request = google_auth_httplib2.Request(http_obj)
+    auth_request = GybAuthRequest(http_obj)
 
     try:
         source_creds = load_adc_source_credentials(

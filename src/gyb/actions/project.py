@@ -8,6 +8,7 @@ impersonation via ``roles/iam.serviceAccountTokenCreator``.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -25,7 +26,12 @@ from typing import Any, cast
 import click
 
 from gyb.actions import create_action_http
-from gyb.api.cloud_setup import REQUIRED_PROJECT_APIS, CloudSetupClient, ServiceAccountInfo
+from gyb.api.cloud_setup import (
+    CONSUMER_PROJECT_APIS,
+    REQUIRED_PROJECT_APIS,
+    CloudSetupClient,
+    ServiceAccountInfo,
+)
 from gyb.api.transport import GybHttp, is_mtls_enabled
 from gyb.auth.oauth import (
     CLIENT_SECRETS_FILENAME,
@@ -34,7 +40,7 @@ from gyb.auth.oauth import (
     load_client_secrets,
     run_pkce_oauth_flow,
 )
-from gyb.auth.scopes import SCOPE_CLOUD_PLATFORM
+from gyb.auth.scopes import SCOPE_CLOUD_PLATFORM, SCOPE_EMAIL
 from gyb.auth.store import DEFAULT_OAUTH_TOKEN_URI, MTLS_OAUTH_TOKEN_URI
 from gyb.cli.output import print_error
 from gyb.config.settings import (
@@ -52,7 +58,10 @@ BOOTSTRAP_OAUTH_CLIENT_ID = (
 BOOTSTRAP_OAUTH_CLIENT_SECRET = "qM3dP8f_4qedwzWQE1VR4zzU"
 
 # Bundled list of required GCP APIs (single source of truth in gyb.api.cloud_setup)
+PROJECT_CONSUMER_APIS: tuple[str, ...] = CONSUMER_PROJECT_APIS
 PROJECT_REQUIRED_APIS: tuple[str, ...] = REQUIRED_PROJECT_APIS
+GOOGLE_USERINFO_URI = "https://www.googleapis.com/oauth2/v3/userinfo"
+SCOPE_OPENID = "openid"
 
 SERVICE_ACCOUNT_ID = "gyb-sa"
 PROJECT_ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
@@ -61,6 +70,7 @@ ORG_PROJECT_CREATOR_ROLE = "roles/resourcemanager.projectCreator"
 _NO_ORG_PERM_MSG = "No permission to create project in organization"
 _TOS_VIOLATION_DESC = "Callers must accept Terms of Service"
 _PROJECT_ID_ALPHABET = string.ascii_lowercase + string.digits
+_IAM_GRANT_BACKOFF_SECONDS: tuple[float, ...] = (2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0)
 
 
 @dataclass(slots=True, frozen=True)
@@ -78,7 +88,7 @@ class ProjectCreateReport:
 
     project_id: str
     admin_email: str
-    service_account: ServiceAccountInfo
+    service_account: ServiceAccountInfo | None
     enabled_apis: tuple[str, ...]
     config_path: Path
     client_secrets_path: Path
@@ -110,9 +120,9 @@ def _stdin_is_tty() -> bool:
 
 
 def generate_project_id() -> str:
-    """Generate a random GYB GCP project ID ``gyb-project-<3>-<3>-<3>``."""
-    groups = ["".join(secrets.choice(_PROJECT_ID_ALPHABET) for _ in range(3)) for _ in range(3)]
-    return f"gyb-project-{'-'.join(groups)}"
+    """Generate a short random GYB GCP project ID ``gyb-<4>``."""
+    suffix = "".join(secrets.choice(_PROJECT_ID_ALPHABET) for _ in range(4))
+    return f"gyb-{suffix}"
 
 
 def _resolve_admin_email(
@@ -128,6 +138,70 @@ def _resolve_admin_email(
     if not raw or "@" not in raw:
         raise ConfigError(f"A valid email address (--email) is required for '{command_name}'.")
     return raw
+
+
+def _extract_hd_from_id_token(id_token_jwt: Any) -> str | None:
+    """Extract the ``hd`` (Hosted Domain) claim from an already-verified OIDC ID token."""
+    if not isinstance(id_token_jwt, str):
+        return None
+    parts = id_token_jwt.split(".")
+    if len(parts) < 2:
+        return None
+    payload_b64 = parts[1]
+    padding = "=" * (-len(payload_b64) % 4)
+    try:
+        decoded = base64.urlsafe_b64decode(payload_b64 + padding)
+        claims = json.loads(decoded.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(claims, dict):
+        hd = claims.get("hd")
+        if isinstance(hd, str) and hd.strip():
+            return hd.strip()
+    return None
+
+
+def _detect_hosted_domain(credentials: Any, *, http: GybHttp) -> str | None:
+    """Detect whether the authenticated Google account belongs to a Workspace domain (``hd``).
+
+    Checks the verified OIDC ``id_token`` first and falls back to the OAuth2
+    ``userinfo`` endpoint using the online access token. Returns the Workspace
+    hosted domain string (e.g. ``"example.com"``) or ``None`` for consumer
+    Google accounts.
+    """
+    hd_from_id_token = _extract_hd_from_id_token(getattr(credentials, "id_token", None))
+    if hd_from_id_token:
+        return hd_from_id_token
+
+    access_token = getattr(credentials, "token", None)
+    if not isinstance(access_token, str) or not access_token.strip():
+        return None
+    try:
+        resp, content = http.request(
+            GOOGLE_USERINFO_URI,
+            method="GET",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+    except Exception:
+        return None
+    status = getattr(resp, "status", None)
+    if status is None and isinstance(resp, dict):
+        status = cast(dict[str, Any], resp).get("status")
+    try:
+        status_code = int(status) if status is not None else 0
+    except (TypeError, ValueError):
+        status_code = 0
+    if status_code < 200 or status_code >= 300:
+        return None
+    try:
+        payload = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if isinstance(payload, dict):
+        hd = payload.get("hd")
+        if isinstance(hd, str) and hd.strip():
+            return hd.strip()
+    return None
 
 
 def _authenticate_bootstrap_client(
@@ -151,7 +225,7 @@ def _authenticate_bootstrap_client(
         "client_secrets": bootstrap_secrets,
         "access_type": "online",
         "save": False,
-        "verify_email": False,
+        "verify_email": True,
         "input_fn": input_fn,
         "output_fn": output_fn,
     }
@@ -160,13 +234,15 @@ def _authenticate_bootstrap_client(
 
     creds = run_pkce_oauth_flow(
         admin_email,
-        (SCOPE_CLOUD_PLATFORM,),
+        (SCOPE_OPENID, SCOPE_EMAIL, SCOPE_CLOUD_PLATFORM),
         **flow_kwargs,
     )
+    hosted_domain = _detect_hosted_domain(creds, http=http)
     return CloudSetupClient.from_credentials(
         creds,
         http=http,
         config_dir=opts.config_dir,
+        hosted_domain=hosted_domain or "",
     )
 
 
@@ -240,6 +316,63 @@ def _grant_org_project_creator(
     client.set_organization_iam_policy(org_name, updated_policy)
 
 
+def _is_project_id_collision_error(exc: ApiError) -> bool:
+    if exc.status_code == 409:
+        return True
+    reason = (exc.reason or "").lower()
+    if reason in {"alreadyexists", "already_exists"}:
+        return True
+    msg = str(exc).lower()
+    return "already exists" in msg or "already in use" in msg
+
+
+def _is_project_id_collision_op_error(error_obj: dict[str, Any]) -> bool:
+    code = error_obj.get("code")
+    msg = str(error_obj.get("message", "")).lower()
+    return code == 6 or "already exists" in msg or "already in use" in msg
+
+
+def _is_transient_iam_grant_error(exc: ApiError) -> bool:
+    return exc.status_code in {404, 409} or (
+        exc.status_code == 400 and "does not exist" in str(exc).lower()
+    )
+
+
+def _grant_token_creator_with_retry(
+    client: CloudSetupClient,
+    sa_resource_name: str,
+    member: str,
+    *,
+    extra_members: tuple[str, ...] = (),
+    sleeper: Callable[[float], None],
+    output_fn: Callable[[str], None],
+    backoff_seconds: tuple[float, ...] = _IAM_GRANT_BACKOFF_SECONDS,
+) -> None:
+    """Grant ``serviceAccountTokenCreator`` with exponential backoff for IAM propagation."""
+    attempt = 0
+    while True:
+        try:
+            if extra_members:
+                client.grant_service_account_token_creator(
+                    sa_resource_name,
+                    member,
+                    extra_members=extra_members,
+                )
+            else:
+                client.grant_service_account_token_creator(sa_resource_name, member)
+            return
+        except ApiError as exc:
+            if not _is_transient_iam_grant_error(exc) or attempt >= len(backoff_seconds):
+                raise
+            delay = backoff_seconds[attempt]
+            attempt += 1
+            output_fn(
+                f"IAM propagation pending ({exc}); retrying in {int(delay)}s "
+                f"(attempt {attempt}/{len(backoff_seconds)})..."
+            )
+            sleeper(delay)
+
+
 def _create_project_with_recovery(
     client: CloudSetupClient,
     project_id: str,
@@ -248,11 +381,25 @@ def _create_project_with_recovery(
     sleeper: Callable[[float], None],
     input_fn: Callable[[str], str],
     output_fn: Callable[[str], None],
-    max_attempts: int = 4,
-) -> None:
+    allow_regenerate_id: bool = False,
+    max_attempts: int = 6,
+) -> str:
+    current_project_id = project_id
     for _attempt in range(max_attempts):
-        output_fn(f'Creating project "{project_id}"...')
-        operation = client.create_project(project_id, name="Got Your Back Project")
+        output_fn(f'Creating project "{current_project_id}"...')
+        try:
+            operation = client.create_project(current_project_id, name="Got Your Back Project")
+        except ApiError as exc:
+            if allow_regenerate_id and _is_project_id_collision_error(exc):
+                new_id = generate_project_id()
+                output_fn(
+                    f'Project ID "{current_project_id}" is already in use; '
+                    f'retrying with "{new_id}"...'
+                )
+                current_project_id = new_id
+                continue
+            raise
+
         op_name = str(operation.get("name", ""))
         if not op_name:
             raise ApiError(f"Cloud Resource Manager did not return an operation name: {operation}")
@@ -270,6 +417,15 @@ def _create_project_with_recovery(
             if isinstance(error_raw, dict):
                 error_obj = cast(dict[str, Any], error_raw)
                 err_msg = str(error_obj.get("message", ""))
+                if allow_regenerate_id and _is_project_id_collision_op_error(error_obj):
+                    new_id = generate_project_id()
+                    output_fn(
+                        f'Project ID "{current_project_id}" is already in use; '
+                        f'retrying with "{new_id}"...'
+                    )
+                    current_project_id = new_id
+                    retry_create = True
+                    break
                 if err_msg == _NO_ORG_PERM_MSG:
                     _grant_org_project_creator(client, admin_email, output_fn=output_fn)
                     retry_create = True
@@ -283,10 +439,10 @@ def _create_project_with_recovery(
                     input_fn("Press Enter once you have accepted the Terms of Service: ")
                     retry_create = True
                     break
-                raise ApiError(f"Failed to create project {project_id}: {error_obj}")
+                raise ApiError(f"Failed to create project {current_project_id}: {error_obj}")
 
             if status.get("done"):
-                return
+                return current_project_id
 
             delay = float(poll_idx**2)
             output_fn(f"Project still being created. Waiting {int(delay)}s...")
@@ -295,9 +451,11 @@ def _create_project_with_recovery(
         if retry_create:
             continue
 
-        raise ApiError(f"Timed out waiting for project {project_id} creation: {last_status}")
+        raise ApiError(
+            f"Timed out waiting for project {current_project_id} creation: {last_status}"
+        )
 
-    raise ApiError(f"Exceeded maximum attempts creating GCP project {project_id}.")
+    raise ApiError(f"Exceeded maximum attempts creating GCP project {current_project_id}.")
 
 
 def validate_oauth_client_credentials(
@@ -439,30 +597,37 @@ def _prompt_and_write_client_secrets(
     max_attempts: int = 5,
 ) -> Path:
     audience_url = f"https://console.cloud.google.com/auth/audience?project={project_id}"
-    console_url = (
-        f"https://console.cloud.google.com/apis/credentials/oauthclient?project={project_id}"
-    )
+    console_url = f"https://console.cloud.google.com/auth/clients?project={project_id}"
     if needs_external_audience_setup:
         email_hint = admin_email or "your Gmail address"
         output_fn(
             "\nIMPORTANT (Personal @gmail.com / External OAuth Consent Screen):\n"
-            f"  Open: {audience_url}\n"
-            "  1. Under Google Auth Platform -> Audience, configure User Type as 'External'\n"
-            "     (if not already configured).\n"
-            f"  2. Under 'Test users', click '+ Add users' and add {email_hint}.\n"
-            "     (Skipping this causes 'Error 403: access_denied — GYB has not completed\n"
-            "     the Google verification process'.)\n"
-            "  Note: While an External app is in Testing mode, Google expires refresh tokens\n"
-            "  after 7 days unless you publish the app or re-run 'gyb auth login'.\n"
+            "  Step A — Configure Google Auth Platform (first time on this project):\n"
+            f"    Open: {audience_url}\n"
+            '    If you see "Google Auth Platform not configured yet", click \'Get started\':\n'
+            f"      1. App Information: enter App name 'GYB', select User support email "
+            f"({email_hint}), click 'Next'.\n"
+            "      2. Audience: choose 'External', click 'Next'.\n"
+            f"      3. Contact Information: enter {email_hint}, click 'Next'.\n"
+            "      4. Finish: agree to the Google API Services User Data Policy, click\n"
+            "         'Continue', then 'Create'.\n\n"
+            "  Step B — Add yourself as a Test User:\n"
+            f"    Open: {audience_url}\n"
+            f"    Under 'Test users', click '+ Add users', add {email_hint}, and click 'Save'.\n"
+            "    (Skipping this causes 'Error 403: access_denied — GYB has not completed\n"
+            "    the Google verification process'.)\n"
+            "    Note: While an External app is in Testing mode, Google expires refresh tokens\n"
+            "    after 7 days unless you publish the app or re-run 'gyb auth login'.\n"
         )
     for _attempt in range(max_attempts):
         output_fn(
             "\nCreate your Desktop OAuth client credentials in Google Cloud Console:\n\n"
             f"  {console_url}\n\n"
-            "  1. Choose 'Desktop app' as the Application type (do NOT choose 'Web application',\n"
+            "  1. Click '+ Create client'.\n"
+            "  2. Choose 'Desktop app' as the Application type (do NOT choose 'Web application',\n"
             "     which causes 'Error 400: redirect_uri_mismatch').\n"
-            "  2. Enter a name (e.g. 'GYB') and click 'Create'.\n"
-            "  3. Copy the Client ID and Client Secret below.\n"
+            "  3. Enter a name (e.g. 'GYB') and click 'Create'.\n"
+            "  4. Copy the Client ID and Client Secret below.\n"
         )
         client_id = _prompt_nonempty("Enter your Client ID: ", input_fn)
         client_secret = _prompt_nonempty("Enter your Client Secret: ", input_fn)
@@ -494,6 +659,7 @@ def run_project_create(
     http: GybHttp | None = None,
     project_id: str | None = None,
     token_validation_uri: str | None = None,
+    is_workspace_account: bool | None = None,
     is_tty: bool | None = None,
     sleeper: Callable[[float], None] = time.sleep,
     browser_opener: Callable[[str], bool] | None = None,
@@ -549,6 +715,30 @@ def run_project_create(
         )
     )
 
+    hosted_domain_attr = getattr(client, "hosted_domain", None)
+    hosted_domain = (
+        hosted_domain_attr
+        if isinstance(hosted_domain_attr, str)
+        else None
+    )
+    if is_workspace_account is not None:
+        is_workspace = is_workspace_account
+    elif hosted_domain is not None:
+        is_workspace = bool(hosted_domain)
+    elif cloud_client is not None:
+        is_workspace = not _is_consumer_gmail_address(admin_email)
+    else:
+        is_workspace = False
+
+    if is_workspace:
+        if hosted_domain:
+            output_fn(f"Google Workspace account detected (domain: {hosted_domain}).")
+    else:
+        output_fn(
+            "Personal Google account detected (no Workspace domain); "
+            "skipping Workspace service account setup."
+        )
+
     if explicit_existing_project is not None:
         target_project_id = explicit_existing_project
         output_fn(f"Configuring existing GCP project '{target_project_id}'...")
@@ -557,7 +747,7 @@ def run_project_create(
         try:
             existing_gyb = [
                 str(p["projectId"])
-                for p in client.list_projects("id:gyb-project-*")
+                for p in client.list_projects("id:gyb-*")
                 if isinstance(p.get("projectId"), str)
                 and p["projectId"]
                 and p.get("lifecycleState") != "DELETE_REQUESTED"
@@ -572,21 +762,24 @@ def run_project_create(
                 "'gyb project delete --filter gyb' to remove unused projects.)"
             )
 
+        auto_generated = project_id is None
         target_project_id = project_id if project_id is not None else generate_project_id()
 
-        # 1. Create GCP project (with org IAM self-grant & ToS recovery)
-        _create_project_with_recovery(
+        # 1. Create GCP project (with collision retry, org IAM self-grant & ToS recovery)
+        target_project_id = _create_project_with_recovery(
             client,
             target_project_id,
             admin_email,
             sleeper=sleeper,
             input_fn=input_fn,
             output_fn=output_fn,
+            allow_regenerate_id=auto_generated,
         )
 
-    # 2. Enable bundled required APIs (including iam.googleapis.com & iamcredentials.googleapis.com)
+    # 2. Enable required APIs (Workspace enables IAM/Groups/Vault/IAP; consumer only Gmail+Drive)
+    apis_to_enable = PROJECT_REQUIRED_APIS if is_workspace else PROJECT_CONSUMER_APIS
     enabled_apis: list[str] = []
-    for api_name in PROJECT_REQUIRED_APIS:
+    for api_name in apis_to_enable:
         while True:
             output_fn(f"Enabling API {api_name}...")
             try:
@@ -600,88 +793,108 @@ def run_project_create(
                     continue
                 raise
 
-    # 3. Create (or reuse on existing project) keyless Service Account (NO keys.create call!)
-    output_fn(f"Creating keyless Service Account '{SERVICE_ACCOUNT_ID}'...")
-    try:
-        sa_info = client.create_service_account(
-            target_project_id,
-            account_id=SERVICE_ACCOUNT_ID,
-            display_name="GYB Project Service Account",
-        )
-    except ApiError as exc:
-        is_exists = exc.status_code == 409 or (
-            exc.reason is not None and exc.reason.lower() in {"alreadyexists", "already_exists"}
-        )
-        if not is_exists:
-            raise
-        sa_email = f"{SERVICE_ACCOUNT_ID}@{target_project_id}.iam.gserviceaccount.com"
-        output_fn(f"Service Account '{sa_email}' already exists; reusing it...")
-        sa_info = client.get_service_account(target_project_id, sa_email)
+    sa_info: ServiceAccountInfo | None = None
+    if is_workspace:
+        # 3. Create (or reuse on existing project) keyless Service Account (NO keys.create call!)
+        output_fn(f"Creating Service Account '{SERVICE_ACCOUNT_ID}'...")
+        try:
+            sa_info = client.create_service_account(
+                target_project_id,
+                account_id=SERVICE_ACCOUNT_ID,
+                display_name="GYB Project Service Account",
+            )
+        except ApiError as exc:
+            is_exists = exc.status_code == 409 or (
+                exc.reason is not None and exc.reason.lower() in {"alreadyexists", "already_exists"}
+            )
+            if not is_exists:
+                raise
+            sa_email_existing = f"{SERVICE_ACCOUNT_ID}@{target_project_id}.iam.gserviceaccount.com"
+            output_fn(f"Service Account '{sa_email_existing}' already exists; reusing it...")
+            sa_info = client.get_service_account(target_project_id, sa_email_existing)
 
-    # 4. Grant admin user roles/iam.serviceAccountTokenCreator on the new SA
-    output_fn(
-        f"Granting roles/iam.serviceAccountTokenCreator to user:{admin_email} on {sa_info.email}..."
-    )
-    client.grant_service_account_token_creator(sa_info.name, f"user:{admin_email}")
+        # 4. Grant admin user (and SA self-sign for GCE/Cloud Run/WIF) serviceAccountTokenCreator
+        output_fn(
+            f"Granting roles/iam.serviceAccountTokenCreator to user:{admin_email} "
+            f"on {sa_info.email}..."
+        )
+        self_member = (f"serviceAccount:{sa_info.email}",) if sa_info.email else ()
+        _grant_token_creator_with_retry(
+            client,
+            sa_info.name,
+            f"user:{admin_email}",
+            extra_members=self_member,
+            sleeper=sleeper,
+            output_fn=output_fn,
+        )
 
-    # 5. Persist project_id, service_account_email, and service_account_client_id to config.toml
+    # 5. Persist project_id (and Workspace SA metadata if created) to config.toml
     existing_project_cfg = load_project_config(opts.config_dir)
     config_path = save_project_config(
         opts.config_dir,
         ProjectConfig(
             project_id=target_project_id,
-            service_account_email=sa_info.email or None,
-            service_account_client_id=sa_info.unique_id or None,
+            service_account_email=sa_info.email if sa_info and sa_info.email else None,
+            service_account_client_id=sa_info.unique_id if sa_info and sa_info.unique_id else None,
             adc_readonly=existing_project_cfg.adc_readonly,
         ),
     )
 
-    # 6. Attempt internal IAP OAuth consent brand creation (softly ignore 400 / alreadyExists)
-    output_fn("Configuring OAuth consent screen...")
+    # 6. Attempt internal IAP OAuth consent brand creation for Workspace accounts only
     iap_brand_failed_400 = False
-    try:
-        client.create_oauth_brand(
-            target_project_id,
-            support_email=admin_email,
-            application_title="GYB",
-        )
-    except ApiError as exc:
-        if exc.status_code in {400, 409} or (
-            exc.reason is not None and exc.reason.lower() in {"badrequest", "alreadyexists"}
-        ):
-            if exc.status_code == 400 or (
-                exc.reason is not None and exc.reason.lower() == "badrequest"
+    if is_workspace:
+        output_fn("Configuring OAuth consent screen...")
+        try:
+            client.create_oauth_brand(
+                target_project_id,
+                support_email=admin_email,
+                application_title="GYB",
+            )
+        except ApiError as exc:
+            if exc.status_code in {400, 409} or (
+                exc.reason is not None and exc.reason.lower() in {"badrequest", "alreadyexists"}
             ):
-                iap_brand_failed_400 = True
-            if opts.debug:
-                output_fn(
-                    f"Skipping consent brand creation (already exists or not applicable): {exc}"
-                )
-        else:
-            raise
+                if exc.status_code == 400 or (
+                    exc.reason is not None and exc.reason.lower() == "badrequest"
+                ):
+                    iap_brand_failed_400 = True
+                if opts.debug:
+                    output_fn(
+                        f"Skipping consent brand creation (already exists or not applicable): {exc}"
+                    )
+            else:
+                raise
 
     # 7. Guide user through Desktop OAuth client creation, validate, and write client_secrets.json
     written_secrets_path = _prompt_and_write_client_secrets(
         opts.config_dir,
         target_project_id,
         admin_email=admin_email,
-        needs_external_audience_setup=_is_consumer_gmail_address(admin_email)
-        or iap_brand_failed_400,
+        needs_external_audience_setup=(not is_workspace) or iap_brand_failed_400,
         http=http_obj,
         token_uri=token_validation_uri,
         input_fn=input_fn,
         output_fn=output_fn,
     )
 
-    output_fn(
-        f"\nGYB project '{target_project_id}' is created and ready to use!\n"
-        f"  Config saved to: {config_path}\n"
-        f"  OAuth client saved to: {written_secrets_path}\n"
-        f"  Keyless Service Account: {sa_info.email}\n\n"
-        "For keyless Workspace Domain-Wide Delegation, run:\n"
-        f"  gcloud auth application-default login --impersonate-service-account={sa_info.email}\n"
-        f"  gyb auth check-service-account -e {admin_email} -s"
-    )
+    if is_workspace and sa_info is not None:
+        sa_email = sa_info.email
+        output_fn(
+            f"\nGYB project '{target_project_id}' is created and ready to use!\n"
+            f"  Config saved to: {config_path}\n"
+            f"  OAuth client saved to: {written_secrets_path}\n"
+            f"  Service Account: {sa_email}\n\n"
+            "For keyless Workspace Domain-Wide Delegation, run:\n"
+            f"  gcloud auth application-default login --impersonate-service-account={sa_email}\n"
+            f"  gyb auth check-service-account --email {admin_email} --service-account"
+        )
+    else:
+        output_fn(
+            f"\nGYB project '{target_project_id}' is created and ready to use!\n"
+            f"  Config saved to: {config_path}\n"
+            f"  OAuth client saved to: {written_secrets_path}\n\n"
+            f"Next step — sign in to Gmail:\n  gyb auth login --email {admin_email}"
+        )
 
     return ProjectCreateReport(
         project_id=target_project_id,
@@ -719,7 +932,7 @@ def _parse_project_filter(raw_filter: str) -> tuple[str, str | None]:
     if cleaned.lower() == "all":
         return ("query", None)
     if cleaned.lower() == "gyb":
-        return ("query", "id:gyb-project-*")
+        return ("query", "id:gyb-*")
     if PROJECT_ID_PATTERN.match(cleaned):
         return ("query", f"id:{cleaned}")
     raise ConfigError(

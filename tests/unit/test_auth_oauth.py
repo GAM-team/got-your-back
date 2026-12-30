@@ -591,3 +591,107 @@ def test_ssh_connection_headless_clock_skew_hint_and_global_headless_cli(
     help_res = runner.invoke(cli, ["backup", "--help"])
     assert help_res.exit_code == 0
     assert "--headless" in help_res.output
+
+
+def test_pkce_oauth_warns_and_retries_when_user_leaves_scopes_unchecked(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_client_secrets(isolated_env)
+    monkeypatch.setattr(
+        google.oauth2.id_token,
+        "verify_oauth2_token",
+        lambda *_a, **_kw: {"iss": "https://accounts.google.com", "email": "alice@gmail.com"},
+    )
+
+    # 1st attempt: user clicked Continue without checking Gmail scope (only userinfo.email granted)
+    # 2nd attempt: user checks Gmail scope -> succeeds and saves token!
+    responses = iter(
+        [
+            (
+                MagicMock(status=200),
+                json.dumps(
+                    {
+                        "access_token": "partial-tok",
+                        "refresh_token": "partial-ref",
+                        "id_token": "jwt-1",
+                        "scope": SCOPE_EMAIL,
+                    }
+                ).encode(),
+            ),
+            (
+                MagicMock(status=200),
+                json.dumps(
+                    {
+                        "access_token": "full-tok",
+                        "refresh_token": "full-ref",
+                        "id_token": "jwt-2",
+                        "scope": f"{SCOPE_EMAIL} {SCOPE_GMAIL_READONLY}",
+                    }
+                ).encode(),
+            ),
+        ]
+    )
+
+    class SequenceHttp:
+        def request(self, *_a: Any, **_kw: Any) -> tuple[Any, bytes]:
+            return next(responses)
+
+    opened_urls: list[str] = []
+
+    def _sim_browser(auth_url: str) -> bool:
+        opened_urls.append(auth_url)
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(auth_url).query)
+        cb_url = f"{qs['redirect_uri'][0]}?code=c-{len(opened_urls)}&state={qs['state'][0]}"
+        threading.Thread(
+            target=lambda: urllib.request.urlopen(cb_url, timeout=5).read(),
+            daemon=True,
+        ).start()
+        return True
+
+    out: list[str] = []
+    creds: Any = run_pkce_oauth_flow(
+        "alice@gmail.com",
+        [SCOPE_GMAIL_READONLY],
+        config_dir=isolated_env,
+        http=SequenceHttp(),  # type: ignore[arg-type]
+        browser_opener=_sim_browser,
+        input_fn=lambda _p: "",  # press Enter to retry
+        output_fn=out.append,
+    )
+    assert creds.token == "full-tok"
+    assert len(opened_urls) == 2
+    assert "include_granted_scopes=true" in opened_urls[1]
+    joined = "\n".join(out)
+    assert "check ALL permission boxes" in joined
+    assert "Not all required Google permissions were granted" in joined
+    assert SCOPE_GMAIL_READONLY in joined
+    assert token_file_path(isolated_env, "alice@gmail.com").is_file()
+
+    # Cancel ('q') when scope is still unchecked -> raises AuthError and does NOT save token
+    token_file_path(isolated_env, "alice@gmail.com").unlink()
+
+    class AlwaysPartialHttp:
+        def request(self, *_a: Any, **_kw: Any) -> tuple[Any, bytes]:
+            return (
+                MagicMock(status=200),
+                json.dumps(
+                    {
+                        "access_token": "partial-only",
+                        "id_token": "jwt-p",
+                        "scope": SCOPE_EMAIL,
+                    }
+                ).encode(),
+            )
+
+    with pytest.raises(AuthError, match="Authorization cancelled"):
+        run_pkce_oauth_flow(
+            "alice@gmail.com",
+            [SCOPE_GMAIL_READONLY],
+            config_dir=isolated_env,
+            http=AlwaysPartialHttp(),  # type: ignore[arg-type]
+            browser_opener=_sim_browser,
+            input_fn=lambda _p: "q",
+            output_fn=lambda _s: None,
+        )
+    assert not token_file_path(isolated_env, "alice@gmail.com").exists()

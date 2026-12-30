@@ -112,6 +112,39 @@ def expand_granted_scopes(granted: Collection[str]) -> frozenset[str]:
     return frozenset(expanded)
 
 
+SCOPE_DESCRIPTIONS: dict[str, str] = {
+    SCOPE_EMAIL: "View your email address",
+    SCOPE_GMAIL_READONLY: "View your email messages and settings (gmail.readonly)",
+    SCOPE_GMAIL_INSERT: "Insert messages into Gmail (gmail.insert)",
+    SCOPE_GMAIL_LABELS: "Manage Gmail labels (gmail.labels)",
+    SCOPE_GMAIL_MODIFY: "Read, compose, and modify Gmail messages and labels (gmail.modify)",
+    SCOPE_GMAIL_FULL: "Full Gmail access (mail.google.com)",
+    SCOPE_GROUPS_MIGRATION: "Insert messages into Google Groups (apps.groups.migration)",
+    SCOPE_DRIVE_APPDATA: "View Google Drive app data for storage quota (drive.appdata)",
+    SCOPE_CLOUD_PLATFORM: "Manage Google Cloud projects (cloud-platform)",
+}
+
+
+def missing_scopes(granted: Collection[str], required: Collection[str]) -> tuple[str, ...]:
+    """Return canonical required scopes not satisfied by ``granted`` (excluding ``openid``)."""
+    expanded = expand_granted_scopes(granted)
+    missing: list[str] = []
+    for raw in required:
+        canonical = normalize_scope(raw)
+        if not canonical or canonical == "openid":
+            continue
+        if canonical not in expanded and canonical not in missing:
+            missing.append(canonical)
+    return tuple(missing)
+
+
+def describe_scope(scope: str) -> str:
+    """Return a human-friendly description for a Google OAuth scope."""
+    canonical = normalize_scope(scope)
+    desc = SCOPE_DESCRIPTIONS.get(canonical)
+    return f"{desc} [{canonical}]" if desc else canonical
+
+
 def scopes_satisfied(granted: Collection[str], required: Collection[str]) -> bool:
     """Return True when ``granted`` scopes satisfy every scope in ``required``."""
     expanded = expand_granted_scopes(granted)
@@ -210,6 +243,7 @@ __all__ = [
     "DWD_READONLY_CHECK_SCOPES",
     "READONLY_GMAIL_COMMANDS",
     "SCOPE_CLOUD_PLATFORM",
+    "SCOPE_DESCRIPTIONS",
     "SCOPE_DRIVE_APPDATA",
     "SCOPE_EMAIL",
     "SCOPE_GMAIL_FULL",
@@ -222,7 +256,9 @@ __all__ = [
     "SCOPE_IMPLIES",
     "SCOPE_PRESETS",
     "canonicalize_adc_scopes",
+    "describe_scope",
     "expand_granted_scopes",
+    "missing_scopes",
     "normalize_scope",
     "scopes_for_command",
     "scopes_for_preset",

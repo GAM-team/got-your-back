@@ -11,13 +11,17 @@ from typing import Any, cast
 
 import click
 import google.auth.exceptions
-import google_auth_httplib2
 from google.oauth2 import service_account
 from google.oauth2.credentials import Credentials
 
 from gyb.actions import create_action_http, is_readonly_scope_enabled, require_email
 from gyb.api.rate_limit import AdaptiveRateLimiter, execute_with_retry
-from gyb.api.transport import GybHttp, build_google_service
+from gyb.api.transport import (
+    GybAuthRequest,
+    GybHttp,
+    ThreadSafeAuthorizedHttp,
+    build_google_service,
+)
 from gyb.auth.adc import (
     ADC_IAM_SCOPES,
     create_delegated_credentials,
@@ -284,7 +288,7 @@ def _resolve_sa_client_id(
         try:
             iam_svc = iam_service
             if iam_svc is None:
-                auth_http = google_auth_httplib2.AuthorizedHttp(source_creds, http=http)
+                auth_http = ThreadSafeAuthorizedHttp(source_creds, http=http)
                 iam_svc = build_google_service(
                     "iam",
                     "v1",
@@ -370,7 +374,7 @@ def run_check_service_account(
     """Verify Workspace Domain-Wide Delegation for ``--email`` across required scopes."""
     target_email = require_email(opts, command_name="check-service-account")
     http_obj = http if http is not None else create_action_http(opts)
-    auth_request = google_auth_httplib2.Request(http_obj)
+    auth_request = GybAuthRequest(http_obj)
     rate_limiter = limiter if limiter is not None else AdaptiveRateLimiter()
 
     use_readonly = readonly or is_readonly_scope_enabled(opts)
@@ -592,7 +596,7 @@ def run_auth_status(
     adc_type = "unconfigured"
     adc_sa_email: str | None = None
     status_http = create_action_http(opts)
-    status_auth_req = google_auth_httplib2.Request(status_http)
+    status_auth_req = GybAuthRequest(status_http)
     try:
         source_creds = load_adc_source_credentials(
             ADC_IAM_SCOPES,

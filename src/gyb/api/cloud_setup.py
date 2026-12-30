@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -13,6 +13,11 @@ from gyb.api.transport import (
     ThreadSafeAuthorizedHttp,
     build_google_service,
     create_http,
+)
+
+CONSUMER_PROJECT_APIS: tuple[str, ...] = (
+    "drive.googleapis.com",
+    "gmail.googleapis.com",
 )
 
 REQUIRED_PROJECT_APIS: tuple[str, ...] = (
@@ -52,6 +57,7 @@ class CloudSetupClient:
         config_dir: Path | None = None,
         limiter: AdaptiveRateLimiter | None = None,
         max_retries: int = 10,
+        hosted_domain: str | None = None,
     ) -> None:
         self._crm = crm_service
         self._serviceusage = serviceusage_service
@@ -61,6 +67,7 @@ class CloudSetupClient:
         self._config_dir = config_dir
         self._limiter = limiter if limiter is not None else AdaptiveRateLimiter()
         self._max_retries = max_retries
+        self.hosted_domain: str | None = hosted_domain
 
     @classmethod
     def from_credentials(
@@ -71,6 +78,7 @@ class CloudSetupClient:
         config_dir: Path | None = None,
         limiter: AdaptiveRateLimiter | None = None,
         max_retries: int = 10,
+        hosted_domain: str | None = None,
     ) -> CloudSetupClient:
         """Build a ``CloudSetupClient`` bound to bootstrap user credentials."""
         base_http = http if http is not None else create_http()
@@ -87,6 +95,7 @@ class CloudSetupClient:
             config_dir=config_dir,
             limiter=limiter,
             max_retries=max_retries,
+            hosted_domain=hosted_domain,
         )
 
     def _get_serviceusage(self) -> Any:
@@ -324,8 +333,10 @@ class CloudSetupClient:
         self,
         sa_resource_name: str,
         member: str,
+        *,
+        extra_members: Sequence[str] = (),
     ) -> dict[str, Any]:
-        """Grant ``roles/iam.serviceAccountTokenCreator`` on ``sa_resource_name`` to ``member``."""
+        """Grant ``roles/iam.serviceAccountTokenCreator`` on ``sa_resource_name``."""
         iam = self._get_iam()
         policy = cast(
             dict[str, Any],
@@ -350,6 +361,7 @@ class CloudSetupClient:
                 if isinstance(b, dict)
             ]
 
+        all_members = list(dict.fromkeys([member, *extra_members]))
         target_binding: dict[str, Any] | None = None
         for binding in bindings:
             if binding.get("role") == SERVICE_ACCOUNT_TOKEN_CREATOR_ROLE:
@@ -357,14 +369,15 @@ class CloudSetupClient:
                 break
 
         if target_binding is None:
-            bindings.append({"role": SERVICE_ACCOUNT_TOKEN_CREATOR_ROLE, "members": [member]})
+            bindings.append({"role": SERVICE_ACCOUNT_TOKEN_CREATOR_ROLE, "members": all_members})
         else:
             existing_members = target_binding.get("members")
             member_list: list[str] = []
             if isinstance(existing_members, list):
                 member_list = [str(m) for m in cast(list[object], existing_members)]
-            if member not in member_list:
-                member_list.append(member)
+            for m in all_members:
+                if m not in member_list:
+                    member_list.append(m)
             target_binding["members"] = member_list
 
         updated_policy = dict(policy)
@@ -412,6 +425,7 @@ class CloudSetupClient:
 
 
 __all__ = [
+    "CONSUMER_PROJECT_APIS",
     "REQUIRED_PROJECT_APIS",
     "SERVICE_ACCOUNT_TOKEN_CREATOR_ROLE",
     "CloudSetupClient",

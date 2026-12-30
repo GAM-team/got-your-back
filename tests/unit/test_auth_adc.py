@@ -298,3 +298,80 @@ def test_load_adc_source_credentials_wif_file_never_imports_requests(
     creds = load_adc_source_credentials(ADC_IAM_SCOPES, auth_request=MagicMock())
     assert getattr(creds, "service_account_email", None) == "wif-sa@proj.iam.gserviceaccount.com"
     assert list(getattr(creds, "scopes", ())) == list(ADC_IAM_SCOPES)
+
+
+def test_impersonated_adc_uses_source_credentials_for_iam_signer_and_maps_signblob_403(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import google.auth.impersonated_credentials
+
+    from gyb.auth.adc import create_delegated_credentials, refresh_adc_credentials
+
+    sa_email = "gyb-sa@gyb-v5na.iam.gserviceaccount.com"
+
+    class FakeBaseUserCreds(google.auth.credentials.Credentials):
+        def __init__(self) -> None:
+            super().__init__()
+            self.token = "admin-user-token"
+            self.refreshed = False
+
+        @property
+        def valid(self) -> bool:
+            return bool(self.token)
+
+        def refresh(self, request: Any) -> None:
+            self.refreshed = True
+            self.token = "admin-user-token"
+
+    base_user = FakeBaseUserCreds()
+    imp_creds = google.auth.impersonated_credentials.Credentials(
+        source_credentials=base_user,
+        target_principal=sa_email,
+        target_scopes=list(ADC_IAM_SCOPES),
+    )
+
+    signer_calls: list[dict[str, Any]] = []
+
+    class FakeSigner:
+        def __init__(self, *, request: Any, credentials: Any, service_account_email: str) -> None:
+            signer_calls.append(
+                {
+                    "credentials": credentials,
+                    "service_account_email": service_account_email,
+                }
+            )
+
+    class FakeServiceAccountCredentials:
+        def __init__(self, **_kw: Any) -> None:
+            self.refreshed = False
+
+        def refresh(self, _req: Any) -> None:
+            self.refreshed = True
+
+    monkeypatch.setattr(google.auth.iam, "Signer", FakeSigner)
+    monkeypatch.setattr(service_account, "Credentials", FakeServiceAccountCredentials)
+
+    create_delegated_credentials(
+        imp_creds,
+        sa_email=sa_email,
+        target_email="admin@pdl.jaylee.us",
+        scopes=[SCOPE_GMAIL_READONLY],
+        auth_request=MagicMock(),
+    )
+    assert len(signer_calls) == 1
+    assert signer_calls[0]["service_account_email"] == sa_email
+    # Signer receives the underlying user credentials, NOT the impersonated SA wrapper!
+    assert isinstance(signer_calls[0]["credentials"], FakeBaseUserCreds)
+
+    # IAM signBlob 403 TransportError maps to actionable AuthError (exit 9), not TransportError
+    bad_creds = MagicMock()
+    t_err_cls: Any = google.auth.exceptions.TransportError
+    bad_creds.refresh.side_effect = t_err_cls(
+        "Error calling the IAM signBlob API: Permission 'iam.serviceAccounts.signBlob' denied"
+    )
+    with pytest.raises(AuthError) as exc_info:
+        refresh_adc_credentials(bad_creds, MagicMock(), sa_email=sa_email)
+    assert exc_info.value.exit_code == 9
+    assert "roles/iam.serviceAccountTokenCreator" in str(exc_info.value)
+    assert sa_email in str(exc_info.value)

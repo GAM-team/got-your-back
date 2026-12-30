@@ -16,7 +16,7 @@ from gyb.exceptions import ApiError, PartialFailureError
 
 @click.group(
     "project",
-    help="Create or delete GCP projects configured for GYB (with keyless service accounts).",
+    help="Create or delete GCP projects configured for GYB.",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 @common_options
@@ -26,7 +26,7 @@ def project_group() -> None:
 
 @click.command(
     "create",
-    help="Create a GCP project, enable required APIs, and configure a keyless service account.",
+    help="Create a GCP project, enable required APIs, and configure a service account.",
 )
 @click.option(
     "--project-id",
@@ -70,7 +70,7 @@ def project_create_command(
     default="current",
     show_default=True,
     help=(
-        "Projects to delete: 'current', 'gyb' (id:gyb-project-*), 'all', or a specific project ID."
+        "Projects to delete: 'current', 'gyb' (id:gyb-*), 'all', or a specific project ID."
     ),
 )
 @click.option(

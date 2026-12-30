@@ -19,11 +19,10 @@ from typing import Any, cast
 
 import google.auth.exceptions
 import google.oauth2.id_token
-import google_auth_httplib2
 from google.oauth2.credentials import Credentials
 
-from gyb.api.transport import GybHttp, create_http, is_mtls_enabled
-from gyb.auth.scopes import SCOPE_EMAIL, scopes_satisfied
+from gyb.api.transport import GybAuthRequest, GybHttp, create_http, is_mtls_enabled
+from gyb.auth.scopes import SCOPE_EMAIL, describe_scope, missing_scopes, scopes_satisfied
 from gyb.auth.store import (
     DEFAULT_OAUTH_TOKEN_URI,
     MTLS_OAUTH_TOKEN_URI,
@@ -426,7 +425,7 @@ def verify_authorized_email(
             "OAuth response did not include an ID token; cannot verify authorized Google account."
         )
 
-    auth_request = google_auth_httplib2.Request(http)
+    auth_request = GybAuthRequest(http)
     id_token_mod: Any = google.oauth2.id_token
     try:
         claims = cast(
@@ -481,11 +480,18 @@ def run_pkce_oauth_flow(
     loopback_timeout: float = 300.0,
     save: bool = True,
     verify_email: bool = True,
+    max_scope_attempts: int = 3,
     browser_opener: Callable[[str], bool] = webbrowser.open,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> Credentials:
-    """Execute a 3LO OAuth 2.0 S256 PKCE authorization flow (loopback or headless paste)."""
+    """Execute a 3LO OAuth 2.0 S256 PKCE authorization flow (loopback or headless paste).
+
+    Reminds the user to check every permission box on Google's granular consent
+    screen, verifies that all requested scopes were actually granted, and offers
+    to re-open the consent screen (without saving an incomplete token) if any
+    required scope was left unchecked.
+    """
     http_obj = http if http is not None else create_http()
     secrets_obj = client_secrets if client_secrets is not None else load_client_secrets(config_dir)
 
@@ -493,86 +499,137 @@ def run_pkce_oauth_flow(
     if verify_email and SCOPE_EMAIL not in effective_scopes:
         effective_scopes.insert(0, SCOPE_EMAIL)
 
-    code_verifier, code_challenge = generate_pkce_pair()
-    state = secrets.token_urlsafe(32)
     use_headless = is_headless_environment(config_dir, headless_flag=headless)
+    total_attempts = max(1, max_scope_attempts)
+    current_include_granted = include_granted_scopes
 
-    app = _LoopbackCallbackApp()
-    server, redirect_uri = _bind_loopback_server(app)
+    for attempt in range(1, total_attempts + 1):
+        code_verifier, code_challenge = generate_pkce_pair()
+        state = secrets.token_urlsafe(32)
 
-    auth_url = build_authorization_url(
-        client_id=secrets_obj.client_id,
-        redirect_uri=redirect_uri,
-        scopes=effective_scopes,
-        state=state,
-        code_challenge=code_challenge,
-        auth_uri=secrets_obj.auth_uri,
-        login_hint=actor_email,
-        access_type=access_type,
-        include_granted_scopes=include_granted_scopes,
-    )
+        app = _LoopbackCallbackApp()
+        server, redirect_uri = _bind_loopback_server(app)
 
-    try:
-        if use_headless:
-            # Close the bound socket immediately; we only needed a clean loopback redirect port.
-            server.server_close()
-            output_fn(
-                f"\nOpen the following URL in your browser to authorize {actor_email}:\n\n"
-                f"  {auth_url}\n\n"
-                "After approving access, paste the full redirected http://127.0.0.1:... URL "
-                "(or authorization code) below.\n"
-            )
-            pasted = input_fn("Enter redirected URL or verification code: ")
-            code = parse_authorization_input(pasted, expected_state=state)
-        else:
-            output_fn(f"\nAuthorize {actor_email} by opening:\n\n  {auth_url}\n")
-            opened = browser_opener(auth_url)
-            if opened is False:
+        auth_url = build_authorization_url(
+            client_id=secrets_obj.client_id,
+            redirect_uri=redirect_uri,
+            scopes=effective_scopes,
+            state=state,
+            code_challenge=code_challenge,
+            auth_uri=secrets_obj.auth_uri,
+            login_hint=actor_email,
+            access_type=access_type,
+            include_granted_scopes=current_include_granted,
+        )
+
+        consent_reminder = (
+            "Important: On the Google consent screen, make sure to check ALL permission "
+            'boxes (or "Select all") before clicking Continue.'
+        )
+
+        try:
+            if use_headless:
+                # Close the bound socket immediately; we only needed a clean loopback redirect port.
                 server.server_close()
                 output_fn(
-                    "Could not launch a web browser automatically. Open the URL above in a "
-                    "browser, then paste the full redirected http://127.0.0.1:... URL "
+                    f"\nOpen the following URL in your browser to authorize {actor_email}:\n\n"
+                    f"  {auth_url}\n\n"
+                    f"{consent_reminder}\n"
+                    "After approving access, paste the full redirected http://127.0.0.1:... URL "
                     "(or authorization code) below.\n"
                 )
                 pasted = input_fn("Enter redirected URL or verification code: ")
                 code = parse_authorization_input(pasted, expected_state=state)
             else:
-                deadline = time.monotonic() + loopback_timeout
-                while app.last_request_uri is None:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise AuthError(
-                            "Timed out waiting for OAuth browser callback on 127.0.0.1. "
-                            "Re-run with --headless if no browser is available on this machine."
-                        )
-                    server.timeout = min(remaining, 5.0)
-                    server.handle_request()
-                code = parse_authorization_input(app.last_request_uri, expected_state=state)
-    finally:
-        server.server_close()
+                output_fn(
+                    f"\nAuthorize {actor_email} by opening:\n\n  {auth_url}\n\n{consent_reminder}\n"
+                )
+                opened = browser_opener(auth_url)
+                if opened is False:
+                    server.server_close()
+                    output_fn(
+                        "Could not launch a web browser automatically. Open the URL above in a "
+                        "browser, then paste the full redirected http://127.0.0.1:... URL "
+                        "(or authorization code) below.\n"
+                    )
+                    pasted = input_fn("Enter redirected URL or verification code: ")
+                    code = parse_authorization_input(pasted, expected_state=state)
+                else:
+                    deadline = time.monotonic() + loopback_timeout
+                    while app.last_request_uri is None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise AuthError(
+                                "Timed out waiting for OAuth browser callback on 127.0.0.1. "
+                                "Re-run with --headless if no browser is available on this machine."
+                            )
+                        server.timeout = min(remaining, 5.0)
+                        server.handle_request()
+                    code = parse_authorization_input(app.last_request_uri, expected_state=state)
+        finally:
+            server.server_close()
 
-    credentials = exchange_code_for_tokens(
-        code=code,
-        code_verifier=code_verifier,
-        redirect_uri=redirect_uri,
-        client_secrets=secrets_obj,
-        requested_scopes=effective_scopes,
-        http=http_obj,
-    )
-
-    decoded_claims: dict[str, Any] | None = None
-    if verify_email:
-        decoded_claims = verify_authorized_email(
-            credentials,
-            actor_email,
+        credentials = exchange_code_for_tokens(
+            code=code,
+            code_verifier=code_verifier,
+            redirect_uri=redirect_uri,
+            client_secrets=secrets_obj,
+            requested_scopes=effective_scopes,
             http=http_obj,
-            client_id=secrets_obj.client_id,
         )
 
-    if save:
-        save_token(config_dir, actor_email, credentials, decoded_id_token=decoded_claims)
+        decoded_claims: dict[str, Any] | None = None
+        if verify_email:
+            decoded_claims = verify_authorized_email(
+                credentials,
+                actor_email,
+                http=http_obj,
+                client_id=secrets_obj.client_id,
+            )
 
-    return credentials
+        creds_any: Any = credentials
+        raw_granted = creds_any.scopes
+        granted_list = (
+            [str(s) for s in cast(list[object] | tuple[object, ...], raw_granted)]
+            if isinstance(raw_granted, (list, tuple))
+            else []
+        )
+        missing = missing_scopes(granted_list, effective_scopes)
+        if not missing:
+            if save:
+                save_token(config_dir, actor_email, credentials, decoded_id_token=decoded_claims)
+            return credentials
+
+        missing_lines = "\n".join(f"  - {describe_scope(s)}" for s in missing)
+        output_fn(
+            f"\nWARNING: Not all required Google permissions were granted for {actor_email}.\n"
+            f"Missing permission(s):\n{missing_lines}\n\n"
+            "Google leaves permission checkboxes unchecked by default — make sure to check "
+            'EVERY permission box (or "Select all") before clicking Continue.'
+        )
+
+        if attempt >= total_attempts:
+            raise AuthError(
+                f"Authorization incomplete for {actor_email}: required permission(s) were not "
+                f"granted ({', '.join(missing)}). Token was not saved. Re-run and check all "
+                "permission boxes on the Google consent screen."
+            )
+
+        try:
+            reply = input_fn(
+                "Press Enter to reopen the Google consent screen and grant all permissions "
+                "(or type 'q' to cancel): "
+            ).strip()
+        except EOFError:
+            reply = "q"
+        if reply.lower() in {"q", "quit", "n", "no"}:
+            raise AuthError(
+                f"Authorization cancelled for {actor_email}: required permission(s) were not "
+                f"granted ({', '.join(missing)}). Token was not saved."
+            )
+        current_include_granted = True
+
+    raise AuthError(f"Authorization incomplete for {actor_email}. Token was not saved.")
 
 
 def get_oauth_credentials(
@@ -615,7 +672,7 @@ def get_oauth_credentials(
             if not stored_any.refresh_token:
                 needs_reauth = True
             else:
-                auth_request = google_auth_httplib2.Request(http_obj)
+                auth_request = GybAuthRequest(http_obj)
                 try:
                     stored_any.refresh(auth_request)
                 except google.auth.exceptions.RefreshError as exc:

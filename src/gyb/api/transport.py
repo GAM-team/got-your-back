@@ -23,6 +23,17 @@ from typing import Any, cast
 if "boringssl" in ssl.OPENSSL_VERSION.lower():
     warnings.filterwarnings("ignore", message=".*urllib3 v2 only supports OpenSSL.*")
 
+# Google Compute Engine does not offer macOS VMs; skip GCE metadata server pings on darwin
+# unless explicitly overridden via GCE_METADATA_HOST / GCE_METADATA_IP / NO_GCE_CHECK.
+if (
+    sys.platform == "darwin"
+    and "NO_GCE_CHECK" not in os.environ
+    and "GCE_METADATA_HOST" not in os.environ
+    and "GCE_METADATA_IP" not in os.environ
+):
+    os.environ["NO_GCE_CHECK"] = "true"
+
+import google.auth.exceptions
 import google_auth_httplib2
 import googleapiclient.discovery
 import googleapiclient.errors
@@ -196,12 +207,72 @@ class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
             raise
 
 
+_METADATA_HOSTS: tuple[str, ...] = (
+    "169.254.169.254",
+    "metadata.google.internal",
+    "metadata.goog",
+)
+
+
+def _is_metadata_server_url(url: str) -> bool:
+    lowered = url.lower()
+    return any(host in lowered for host in _METADATA_HOSTS)
+
+
+class GybAuthRequest(google_auth_httplib2.Request):  # type: ignore[misc]
+    """``google-auth`` request adapter honoring per-request timeouts without warnings."""
+
+    def __call__(
+        self,
+        url: str,
+        method: str = "GET",
+        body: Any = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        http_target: Any = self.http
+        if timeout is not None and isinstance(http_target, modern_httplib2.Http):
+            is_mds = _is_metadata_server_url(url)
+            effective_timeout = min(float(timeout), 0.5) if is_mds else float(timeout)
+            http_target = GybHttp(
+                timeout=effective_timeout,
+                ca_certs=getattr(http_target, "ca_certs", None),
+                tls_minimum_version=getattr(http_target, "tls_minimum_version", None),
+                tls_maximum_version=getattr(http_target, "tls_maximum_version", None),
+                enable_http2=False if is_mds else bool(getattr(http_target, "enable_http2", True)),
+                auto_downgrade_http2=True,
+                tls_groups=getattr(http_target, "tls_groups", None),
+                proxy_info=None if is_mds else getattr(http_target, "proxy_info", None),
+                user_agent=getattr(http_target, "user_agent", None),
+            )
+            certs = getattr(self.http, "certificates", None)
+            if not is_mds and certs is not None:
+                http_target.certificates = certs
+
+        try:
+            response, data = http_target.request(
+                url,
+                method=method,
+                body=body,
+                headers=headers,
+                **kwargs,
+            )
+            ga_mod: Any = google_auth_httplib2
+            return ga_mod._Response(response, data)
+        except (modern_httplib2.HttpLib2Error, http.client.HTTPException, OSError) as exc:
+            err_cls: Any = google.auth.exceptions.TransportError
+            raise err_cls(exc) from exc
+
+
 class ThreadSafeAuthorizedHttp(google_auth_httplib2.AuthorizedHttp):  # type: ignore[misc]
     """Thread-safe ``AuthorizedHttp`` coalescing credential refreshes across HTTP/2 streams."""
 
     def __init__(self, credentials: Any, *, http: Any = None, **kwargs: Any) -> None:
         cast(Any, super()).__init__(credentials, http=http, **kwargs)
         self._cred_lock = threading.Lock()
+        self_any: Any = self
+        self_any._request = GybAuthRequest(self_any.http)
 
     def request(
         self,
@@ -484,6 +555,7 @@ __all__ = [
     "DEFAULT_TLS_PROBE_MTLS_HOST",
     "MTLS_CERT_ENV",
     "MTLS_KEY_ENV",
+    "GybAuthRequest",
     "GybHttp",
     "ThreadSafeAuthorizedHttp",
     "TlsProbeResult",

@@ -262,7 +262,7 @@ Delete matching GYB Google Cloud projects via Cloud Resource Manager.
 
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--filter`, `--search`, `-q` | `current` \| `gyb` \| `all` \| `<project-id>` | `current` | Which projects to delete (`gyb` matches `gyb-project-*`) |
+| `--filter`, `--search`, `-q` | `current` \| `gyb` \| `all` \| `<project-id>` | `current` | Which projects to delete (`gyb` matches `gyb-*`, including legacy `gyb-project-*`) |
 | `--yes`, `-y` | Flag | `false` | Skip interactive confirmation |
 
 ---

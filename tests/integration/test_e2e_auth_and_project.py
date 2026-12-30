@@ -8,6 +8,7 @@ GCP project creation/deletion.
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -216,13 +217,24 @@ class TestE2EProjectCreateAndDelete:
         mock_server: MockGoogleServer,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # Stub bootstrap PKCE OAuth flow to return mock online credentials (no browser needed)
+        # Stub bootstrap PKCE OAuth flow to return mock online Workspace credentials (with hd claim)
         def fake_bootstrap_pkce(actor_email: str, scopes: Any, **kwargs: Any) -> Credentials:
-            assert list(scopes) == ["https://www.googleapis.com/auth/cloud-platform"]
+            assert list(scopes) == [
+                "openid",
+                "https://www.googleapis.com/auth/userinfo.email",
+                "https://www.googleapis.com/auth/cloud-platform",
+            ]
             assert kwargs.get("access_type") == "online"
             assert kwargs.get("save") is False
+            assert kwargs.get("verify_email") is True
+            hdr = base64.urlsafe_b64encode(b'{"alg":"RS256"}').rstrip(b"=").decode()
+            claims_raw = json.dumps({"email": actor_email, "hd": "example.com"}).encode()
+            body = base64.urlsafe_b64encode(claims_raw).rstrip(b"=").decode()
             creds_ctor: Any = Credentials
-            return cast(Credentials, creds_ctor(token="mock-bootstrap-crm-token"))
+            return cast(
+                Credentials,
+                creds_ctor(token="mock-bootstrap-crm-token", id_token=f"{hdr}.{body}.sig"),
+            )
 
         def _noop_sleep(_seconds: float) -> None:
             return None

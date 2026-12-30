@@ -416,10 +416,12 @@ class TestProjectCreateAndDelete:
 
     def test_generate_project_id_format(self) -> None:
         pid = generate_project_id()
-        assert pid.startswith("gyb-project-")
-        parts = pid.split("-")
-        assert len(parts) == 5
-        assert all(len(p) == 3 and p.isalnum() for p in parts[2:])
+        assert pid.startswith("gyb-")
+        assert len(pid) == 8
+        suffix = pid.removeprefix("gyb-")
+        assert len(suffix) == 4
+        assert suffix.isalnum()
+        assert suffix == suffix.lower()
 
     def test_project_create_guard_existing_client_secrets_exits_5(
         self,
@@ -521,6 +523,7 @@ class TestProjectCreateAndDelete:
         assert "user:admin@example.com" in org_policy_arg["bindings"][0]["members"]
 
         # Keyless SA created with account_id="gyb-sa" and tokenCreator granted
+        assert report.service_account is not None
         client.create_service_account.assert_called_once_with(
             "gyb-project-111-222-333",
             account_id=SERVICE_ACCOUNT_ID,
@@ -529,6 +532,7 @@ class TestProjectCreateAndDelete:
         client.grant_service_account_token_creator.assert_called_once_with(
             report.service_account.name,
             "user:admin@example.com",
+            extra_members=("serviceAccount:gyb-sa@gyb-project-111-222-333.iam.gserviceaccount.com",),
         )
 
         # config.toml persisted cleanly
@@ -611,9 +615,10 @@ class TestProjectCreateAndDelete:
         assert deleted.deleted_project_ids == ("gyb-project-aaa-bbb-ccc",)
         client.delete_project.assert_called_once_with("gyb-project-aaa-bbb-ccc", soft_errors=True)
 
-        # 3. Filter 'gyb' queries id:gyb-project-* and skips DELETE_REQUESTED
+        # 3. Filter 'gyb' queries id:gyb-* and skips DELETE_REQUESTED
         client.reset_mock()
         client.list_projects.return_value = [
+            {"projectId": "gyb-a1b2", "lifecycleState": "ACTIVE"},
             {"projectId": "gyb-project-111-111-111", "lifecycleState": "ACTIVE"},
             {"projectId": "gyb-project-222-222-222", "lifecycleState": "DELETE_REQUESTED"},
         ]
@@ -624,8 +629,8 @@ class TestProjectCreateAndDelete:
             is_tty=False,
             output_fn=lambda _s: None,
         )
-        client.list_projects.assert_called_once_with("id:gyb-project-*")
-        assert res_gyb.deleted_project_ids == ("gyb-project-111-111-111",)
+        client.list_projects.assert_called_once_with("id:gyb-*")
+        assert res_gyb.deleted_project_ids == ("gyb-a1b2", "gyb-project-111-111-111")
 
         # 4. Invalid filter raises ConfigError (exit 3)
         with pytest.raises(ConfigError) as exc_info:
@@ -648,6 +653,126 @@ class TestProjectCreateAndDelete:
 
     def test_required_project_apis_unified_single_source_of_truth(self) -> None:
         assert PROJECT_REQUIRED_APIS == REQUIRED_PROJECT_APIS
+
+    def test_project_create_retries_transient_iam_grant_and_collision(
+        self,
+        isolated_env: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        generated = iter(["gyb-coll", "gyb-ok99"])
+        monkeypatch.setattr("gyb.actions.project.generate_project_id", lambda: next(generated))
+
+        client = MagicMock(spec=CloudSetupClient)
+        client.list_projects.return_value = []
+        # 1st create_project collides (409); 2nd succeeds with regenerated gyb-ok99
+        client.create_project.side_effect = [
+            ApiError("Requested entity already exists", status_code=409, reason="alreadyExists"),
+            {"name": "operations/pc.gyb-ok99"},
+        ]
+        client.get_operation.return_value = {"done": True}
+        client.create_service_account.return_value = ServiceAccountInfo(
+            name="projects/gyb-ok99/serviceAccounts/gyb-sa@gyb-ok99.iam.gserviceaccount.com",
+            email="gyb-sa@gyb-ok99.iam.gserviceaccount.com",
+            unique_id="12345678901234567890",
+            project_id="gyb-ok99",
+        )
+        # Transient IAM propagation failures: 400 "does not exist", 404, 409, then success
+        client.grant_service_account_token_creator.side_effect = [
+            ApiError("User admin@pdl.jaylee.us does not exist.", status_code=400),
+            ApiError("Service account not found", status_code=404),
+            ApiError("Concurrent policy change", status_code=409),
+            {"bindings": []},
+        ]
+        client.create_oauth_brand.side_effect = ApiError(
+            "bad request", status_code=400, reason="badRequest"
+        )
+
+        fake_http = MagicMock()
+        fake_http.request.return_value = (
+            MagicMock(status=400),
+            json.dumps({"error": "invalid_grant", "error_description": "Malformed code"}).encode(),
+        )
+        inputs = iter(["cid.apps.googleusercontent.com", "secret-val"])
+        sleeps: list[float] = []
+        lines: list[str] = []
+        client.hosted_domain = "pdl.jaylee.us"
+        opts = GlobalOptions(email="admin@pdl.jaylee.us", config_dir=isolated_env)
+
+        report = run_project_create(
+            opts,
+            ProjectCreateOptions(force=False),
+            cloud_client=client,
+            http=fake_http,
+            is_tty=True,
+            sleeper=sleeps.append,
+            input_fn=lambda _p: next(inputs),
+            output_fn=lines.append,
+        )
+
+        assert report.project_id == "gyb-ok99"
+        assert client.create_project.call_count == 2
+        assert client.grant_service_account_token_creator.call_count == 4
+        # 5.0s for project LRO poll, then 2.0, 4.0, 8.0s for IAM grant exponential backoff
+        assert sleeps == [5.0, 2.0, 4.0, 8.0]
+        assert any("gyb-coll" in line and "gyb-ok99" in line for line in lines)
+        assert any("IAM propagation pending" in line for line in lines)
+        assert any(
+            "gyb auth check-service-account --email admin@pdl.jaylee.us --service-account" in line
+            for line in lines
+        )
+
+    def test_project_create_iam_grant_non_retryable_and_exhaustion(
+        self,
+        isolated_env: Path,
+    ) -> None:
+        client = MagicMock(spec=CloudSetupClient)
+        client.list_projects.return_value = []
+        client.create_project.return_value = {"name": "operations/pc.gyb-fail"}
+        client.get_operation.return_value = {"done": True}
+        client.create_service_account.return_value = ServiceAccountInfo(
+            name="projects/gyb-fail/serviceAccounts/gyb-sa@gyb-fail.iam.gserviceaccount.com",
+            email="gyb-sa@gyb-fail.iam.gserviceaccount.com",
+            unique_id="1234567890",
+            project_id="gyb-fail",
+        )
+        # Non-retryable 403 fails immediately without IAM backoff sleeps
+        client.grant_service_account_token_creator.side_effect = ApiError(
+            "Permission denied", status_code=403
+        )
+        sleeps: list[float] = []
+        opts = GlobalOptions(email="admin@example.com", config_dir=isolated_env)
+        with pytest.raises(ApiError) as exc_403:
+            run_project_create(
+                opts,
+                ProjectCreateOptions(force=False),
+                cloud_client=client,
+                project_id="gyb-fail",
+                is_tty=False,
+                sleeper=sleeps.append,
+                output_fn=lambda _s: None,
+            )
+        assert exc_403.value.status_code == 403
+        assert sleeps == [5.0]
+
+        # Exhausting all 7 exponential backoff retries (~120s total) re-raises the 400
+        client.grant_service_account_token_creator.reset_mock()
+        client.grant_service_account_token_creator.side_effect = ApiError(
+            "User ghost@gmail.com does not exist.", status_code=400
+        )
+        sleeps.clear()
+        with pytest.raises(ApiError) as exc_400:
+            run_project_create(
+                opts,
+                ProjectCreateOptions(force=False),
+                cloud_client=client,
+                project_id="gyb-fail",
+                is_tty=False,
+                sleeper=sleeps.append,
+                output_fn=lambda _s: None,
+            )
+        assert exc_400.value.status_code == 400
+        assert client.grant_service_account_token_creator.call_count == 8
+        assert sleeps == [5.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0]
         assert "gmail.googleapis.com" in REQUIRED_PROJECT_APIS
         assert "iamcredentials.googleapis.com" in REQUIRED_PROJECT_APIS
         assert "groupsmigration.googleapis.com" in REQUIRED_PROJECT_APIS
@@ -712,59 +837,170 @@ class TestProjectCreateAndDelete:
         assert res_all_fail.exit_code == 1, res_all_fail.output
         assert "Failed to delete GCP project(s)" in res_all_fail.output
 
-    def test_project_create_reuse_project_id_existing_sa_and_consumer_gmail_instructions(
+    def test_project_create_reuse_project_id_existing_sa_and_consumer_skips_sa(
         self,
         isolated_env: Path,
+        tmp_path: Path,
     ) -> None:
-        client = MagicMock(spec=CloudSetupClient)
-        client.create_service_account.side_effect = ApiError(
+        # 1. Workspace account reusing --project-id with an existing gyb-sa
+        ws_client = MagicMock(spec=CloudSetupClient)
+        ws_client.hosted_domain = "pdl.jaylee.us"
+        ws_client.create_service_account.side_effect = ApiError(
             "Service account gyb-sa already exists",
             status_code=409,
             reason="alreadyExists",
         )
-        client.get_service_account.return_value = ServiceAccountInfo(
+        ws_client.get_service_account.return_value = ServiceAccountInfo(
             name="projects/my-existing-proj/serviceAccounts/gyb-sa@my-existing-proj.iam.gserviceaccount.com",
             email="gyb-sa@my-existing-proj.iam.gserviceaccount.com",
             unique_id="12345678901234567890",
             project_id="my-existing-proj",
         )
-        client.create_oauth_brand.side_effect = ApiError(
-            "consumer project",
-            status_code=400,
-            reason="failedPrecondition",
+        ws_client.create_oauth_brand.side_effect = ApiError(
+            "brand exists",
+            status_code=409,
+            reason="alreadyExists",
         )
-
         fake_http = MagicMock()
         fake_http.request.return_value = (
             MagicMock(status=400),
             json.dumps({"error": "invalid_grant"}).encode(),
         )
         inputs = iter(["cid.apps.googleusercontent.com", "csec"])
-        lines: list[str] = []
-        opts = GlobalOptions(email="person@gmail.com", config_dir=isolated_env)
+        ws_lines: list[str] = []
+        ws_opts = GlobalOptions(email="admin@pdl.jaylee.us", config_dir=isolated_env)
 
-        report = run_project_create(
-            opts,
+        ws_report = run_project_create(
+            ws_opts,
             ProjectCreateOptions(project_id="my-existing-proj"),
-            cloud_client=client,
+            cloud_client=ws_client,
             http=fake_http,
             is_tty=True,
             sleeper=lambda _s: None,
             input_fn=lambda _p: next(inputs),
-            output_fn=lines.append,
+            output_fn=ws_lines.append,
         )
-        assert report.project_id == "my-existing-proj"
-        client.create_project.assert_not_called()
-        client.get_service_account.assert_called_once_with(
+        assert ws_report.project_id == "my-existing-proj"
+        assert ws_report.service_account is not None
+        ws_client.create_project.assert_not_called()
+        ws_client.get_service_account.assert_called_once_with(
             "my-existing-proj",
             "gyb-sa@my-existing-proj.iam.gserviceaccount.com",
         )
-        joined = "\n".join(lines)
-        assert "Configuring existing GCP project 'my-existing-proj'" in joined
-        assert "Google Auth Platform" in joined
-        assert "External" in joined
-        assert "Test users" in joined
-        assert "Desktop app" in joined
+        ws_joined = "\n".join(ws_lines)
+        assert "Configuring existing GCP project 'my-existing-proj'" in ws_joined
+        assert "Google Workspace account detected (domain: pdl.jaylee.us)." in ws_joined
+
+        # 2. Consumer account (no hd claim) skips SA, IAM grant, and IAP brand
+        consumer_dir = tmp_path / "consumer-cfg"
+        consumer_client = MagicMock(spec=CloudSetupClient)
+        consumer_client.hosted_domain = ""
+        consumer_inputs = iter(["cid2.apps.googleusercontent.com", "csec2"])
+        consumer_lines: list[str] = []
+        consumer_opts = GlobalOptions(email="consumer-nocal@gmail.com", config_dir=consumer_dir)
+
+        consumer_report = run_project_create(
+            consumer_opts,
+            ProjectCreateOptions(project_id="gyb-c123"),
+            cloud_client=consumer_client,
+            http=fake_http,
+            is_tty=True,
+            sleeper=lambda _s: None,
+            input_fn=lambda _p: next(consumer_inputs),
+            output_fn=consumer_lines.append,
+        )
+        assert consumer_report.project_id == "gyb-c123"
+        assert consumer_report.service_account is None
+        assert consumer_report.enabled_apis == ("drive.googleapis.com", "gmail.googleapis.com")
+        consumer_client.create_service_account.assert_not_called()
+        consumer_client.grant_service_account_token_creator.assert_not_called()
+        consumer_client.create_oauth_brand.assert_not_called()
+        saved_consumer_cfg = load_project_config(consumer_dir)
+        assert saved_consumer_cfg.project_id == "gyb-c123"
+        assert saved_consumer_cfg.service_account_email is None
+        consumer_joined = "\n".join(consumer_lines)
+        assert "Personal Google account detected" in consumer_joined
+        assert "Google Auth Platform" in consumer_joined
+        assert "External" in consumer_joined
+        assert "Test users" in consumer_joined
+        assert "Desktop app" in consumer_joined
+        assert "gyb auth login --email consumer-nocal@gmail.com" in consumer_joined
+
+    def test_detect_hosted_domain_id_token_and_userinfo_fallback(
+        self,
+        isolated_env: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import base64
+        from types import SimpleNamespace
+
+        from gyb.actions.project import _authenticate_bootstrap_client, _detect_hosted_domain
+
+        def _make_jwt(claims: dict[str, Any]) -> str:
+            hdr = base64.urlsafe_b64encode(b'{"alg":"RS256"}').rstrip(b"=").decode()
+            body = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+            return f"{hdr}.{body}.sig"
+
+        http = MagicMock()
+        # 1. Workspace account with hd in verified id_token -> zero extra HTTP calls
+        ws_creds = SimpleNamespace(
+            id_token=_make_jwt({"email": "admin@pdl.jaylee.us", "hd": "pdl.jaylee.us"}),
+            token="tok-ws",
+        )
+        assert _detect_hosted_domain(ws_creds, http=http) == "pdl.jaylee.us"
+        http.request.assert_not_called()
+
+        # 2. Consumer account (no hd in id_token and no hd in userinfo) -> None
+        http.request.return_value = (
+            MagicMock(status=200),
+            json.dumps({"email": "consumer-nocal@gmail.com"}).encode(),
+        )
+        consumer_creds = SimpleNamespace(
+            id_token=_make_jwt({"email": "consumer-nocal@gmail.com"}),
+            token="tok-consumer",
+        )
+        assert _detect_hosted_domain(consumer_creds, http=http) is None
+        http.request.assert_called_once()
+
+        # 3. Missing id_token falls back to userinfo hd claim
+        http.reset_mock()
+        http.request.return_value = (
+            MagicMock(status=200),
+            json.dumps({"email": "admin@corp.example", "hd": "corp.example"}).encode(),
+        )
+        fallback_creds = SimpleNamespace(id_token=None, token="tok-fb")
+        assert _detect_hosted_domain(fallback_creds, http=http) == "corp.example"
+
+        # 4. Bootstrap auth requests online-only (no refresh token), openid + email + cloud-platform
+        captured: dict[str, Any] = {}
+
+        def _fake_pkce(email: str, scopes: Any, **kwargs: Any) -> Any:
+            captured["email"] = email
+            captured["scopes"] = tuple(scopes)
+            captured["kwargs"] = kwargs
+            return ws_creds
+
+        monkeypatch.setattr("gyb.actions.project.run_pkce_oauth_flow", _fake_pkce)
+        monkeypatch.setattr(
+            "gyb.actions.project.CloudSetupClient.from_credentials",
+            lambda _c, **kw: SimpleNamespace(hosted_domain=kw.get("hosted_domain")),
+        )
+        client_res = _authenticate_bootstrap_client(
+            "admin@pdl.jaylee.us",
+            GlobalOptions(email="admin@pdl.jaylee.us", config_dir=isolated_env),
+            http=http,
+            headless=False,
+            browser_opener=None,
+            input_fn=lambda _p: "",
+            output_fn=lambda _s: None,
+        )
+        assert captured["kwargs"]["access_type"] == "online"
+        assert captured["kwargs"]["save"] is False
+        assert captured["kwargs"]["verify_email"] is True
+        assert "openid" in captured["scopes"]
+        assert "https://www.googleapis.com/auth/userinfo.email" in captured["scopes"]
+        assert "https://www.googleapis.com/auth/cloud-platform" in captured["scopes"]
+        assert client_res.hosted_domain == "pdl.jaylee.us"
 
     def test_project_create_warns_existing_gyb_projects_and_checks_config_dir_writable(
         self,

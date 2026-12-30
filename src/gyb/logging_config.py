@@ -65,6 +65,14 @@ def configure_logging(
             logger.removeHandler(existing)
             existing.close()
 
+    third_party_level = logging.DEBUG if debug else logging.ERROR
+    for noisy_logger in (
+        "google_auth_httplib2",
+        "google.auth._default",
+        "google.auth.compute_engine._metadata",
+    ):
+        logging.getLogger(noisy_logger).setLevel(third_party_level)
+
     if not debug and log_file is None:
         logger.setLevel(logging.WARNING)
         return logger
