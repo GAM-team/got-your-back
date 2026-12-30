@@ -594,6 +594,17 @@ def test_gmail_and_groups_default_rate_limiter_bounds_and_groups_503_throttling(
         in_first_minute = [ts for ts in call_times if ts < window_start + 60.0 - 1e-9]
         assert len(in_first_minute) * unit_cost <= GMAIL_PER_USER_QUOTA_PER_MINUTE
 
+    # Custom legacy 15,000 units/min project scales max_rate to 250 units/s (2.5x)
+    gmail_legacy = GmailClient.from_credentials(
+        MagicMock(),
+        http=MagicMock(),
+        quota_per_minute=15000,
+    )
+    assert gmail_legacy.limiter.rate == pytest.approx(0.95 * 250.0)
+    for _ in range(40):
+        gmail_legacy.limiter.record_success()
+    assert gmail_legacy.limiter.rate == pytest.approx(250.0)
+
     groups_default = GroupsMigrationClient.from_credentials(MagicMock(), http=MagicMock())
     assert GROUPS_DEFAULT_INITIAL_RATE == 2.0
     assert GROUPS_DEFAULT_MIN_RATE == 0.25

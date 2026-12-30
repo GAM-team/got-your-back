@@ -49,7 +49,11 @@ from gyb.auth.store import (
     token_file_path,
 )
 from gyb.config.constants import AuthMode
-from gyb.config.settings import GlobalOptions, load_project_config
+from gyb.config.settings import (
+    GlobalOptions,
+    load_project_config,
+    resolve_explicit_gmail_quota_per_minute,
+)
 from gyb.exceptions import (
     ApiError,
     AuthError,
@@ -665,6 +669,11 @@ def run_auth_status(
         output_fn(f"Configured Project ID: {project_cfg.project_id}")
     if project_cfg.service_account_client_id:
         output_fn(f"Configured Service Account Client ID: {project_cfg.service_account_client_id}")
+    explicit_quota = resolve_explicit_gmail_quota_per_minute(opts)
+    if explicit_quota is not None:
+        output_fn(f"Gmail Per-User Quota: {explicit_quota:,} units/min (configured)")
+    else:
+        output_fn("Gmail Per-User Quota: 6,000 units/min (default)")
 
     if legacy_cfgs:
         names = ", ".join(p.name for p in legacy_cfgs)

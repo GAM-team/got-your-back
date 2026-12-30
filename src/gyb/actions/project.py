@@ -828,12 +828,19 @@ def run_project_create(
 
     # 5. Persist project_id (and Workspace SA metadata if created) to config.toml
     existing_project_cfg = load_project_config(opts.config_dir)
+    preserved_quota = (
+        existing_project_cfg.gmail_quota_per_minute
+        if explicit_existing_project is not None
+        or existing_project_cfg.project_id == target_project_id
+        else None
+    )
     config_path = save_project_config(
         opts.config_dir,
         ProjectConfig(
             project_id=target_project_id,
             service_account_email=sa_info.email if sa_info and sa_info.email else None,
             service_account_client_id=sa_info.unique_id if sa_info and sa_info.unique_id else None,
+            gmail_quota_per_minute=preserved_quota,
             adc_readonly=existing_project_cfg.adc_readonly,
         ),
     )

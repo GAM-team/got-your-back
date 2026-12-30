@@ -126,6 +126,10 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
     headless = bool(_get_recorded(store, "headless"))
     readonly_scope = bool(_get_recorded(store, "readonly_scope"))
     network_storage = bool(_get_recorded(store, "network_storage"))
+    quota_raw = _get_recorded(store, "gmail_quota_per_minute")
+    gmail_quota_per_minute = (
+        quota_raw if isinstance(quota_raw, int) and not isinstance(quota_raw, bool) else None
+    )
     log_file_raw = _get_recorded(store, "log_file")
     log_file = log_file_raw.expanduser() if isinstance(log_file_raw, Path) else None
     debug = bool(_get_recorded(store, "debug"))
@@ -145,6 +149,7 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
         headless=headless,
         readonly_scope=readonly_scope,
         network_storage=network_storage,
+        gmail_quota_per_minute=gmail_quota_per_minute,
         log_file=log_file,
         debug=debug,
         quiet=quiet,
@@ -313,6 +318,20 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         help=(
             "Use network-filesystem-safe SQLite journaling (DELETE mode, longer lock timeout) "
             "and retryable .eml file I/O for NAS, SMB/NFS, or cloud-synced folders."
+        ),
+    ),
+    click.option(
+        "--gmail-quota-per-minute",
+        "gmail_quota_per_minute",
+        type=int,
+        metavar="UNITS",
+        default=None,
+        envvar="GYB_GMAIL_QUOTA_PER_MINUTE",
+        expose_value=False,
+        callback=_record_option,
+        help=(
+            "Per-user Gmail API quota units per minute for your GCP project "
+            "(default: 6000; set 15000 for legacy grandfathered projects)."
         ),
     ),
     click.option(

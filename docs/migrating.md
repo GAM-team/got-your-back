@@ -113,7 +113,24 @@ For unattended cron servers, organizations with `gcloud` re-authentication polic
 
 ---
 
-## 5. Good-to-Know Changes
+## 5. Unlock Faster Speeds on Older GCP Projects (Optional)
+
+In May 2026, Google lowered the default Gmail API per-user quota on newly created Cloud projects from `15,000` to `6,000` quota units/minute (see the [Gmail API Quota Reference](https://developers.google.com/workspace/gmail/api/reference/quota)). GYB 2 defaults to `6,000` so new projects never overshoot their limit.
+
+If you are **reusing an older Google Cloud project** created for GYB 1.x, your project may still have the grandfathered **`15,000`** limit (`2.5x` faster backups and restores):
+
+1. Open the **[Google Cloud Console — Gmail API Quotas](https://console.cloud.google.com/iam-admin/quotas?service=gmail.googleapis.com)** page and select your GYB project in the top project picker.
+2. Locate **`Queries per minute per user`** (`gmail.googleapis.com`) and check the **Value** column.
+3. If your project shows **`15,000`** (or a custom Google-approved limit), save it once in `<config-dir>/config.toml` alongside `client_secrets.json`:
+   ```toml
+   [project]
+   gmail_quota_per_minute = 15000
+   ```
+   *(You can also set `GYB_GMAIL_QUOTA_PER_MINUTE=15000` or pass `--gmail-quota-per-minute 15000`; run `gyb auth status` to confirm GYB sees it.)*
+
+---
+
+## 6. Good-to-Know Changes
 
 - **Partial failures now return exit code `7`:** Scripts can detect when one or more messages failed, and the printed HTML run report shows exactly which messages failed and why.
 - **Automated scripts (`--quiet`):** `--quiet` disables progress output and automatic HTML reports (unless you explicitly pass `--report PATH`). You can also set `GYB_NO_REPORT=1` or pass `--no-report`.

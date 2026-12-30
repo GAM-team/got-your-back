@@ -13,6 +13,7 @@ import pytest
 from gyb.config import (
     CONFIG_FILENAME,
     EXTRA_ARGS_FILENAME,
+    MIN_GMAIL_QUOTA_PER_MINUTE,
     RESERVED_LABELS,
     SYSTEM_LABELS,
     AuthMode,
@@ -27,6 +28,7 @@ from gyb.config import (
     load_project_config,
     resolve_ca_bundle,
     resolve_config_dir,
+    resolve_explicit_gmail_quota_per_minute,
     save_project_config,
 )
 from gyb.exceptions import (
@@ -327,6 +329,83 @@ class TestSettings:
         assert opts.enable_http2 is True
         with pytest.raises(dataclasses.FrozenInstanceError):
             opts.email = "other@example.com"  # type: ignore[misc]
+
+    def test_gmail_quota_per_minute_config_env_cli_precedence_and_validation(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from click.testing import CliRunner
+
+        from gyb.cli.main import cli
+
+        monkeypatch.delenv("GYB_GMAIL_QUOTA_PER_MINUTE", raising=False)
+
+        # 1. Default -> None (uses GmailClient 6,000 default)
+        assert resolve_explicit_gmail_quota_per_minute(GlobalOptions(config_dir=tmp_path)) is None
+
+        # 2. config.toml roundtrip & resolution
+        cfg = ProjectConfig(project_id="gyb-legacy", gmail_quota_per_minute=15000)
+        save_project_config(tmp_path, cfg)
+        loaded = load_project_config(tmp_path)
+        assert loaded.gmail_quota_per_minute == 15000
+        assert resolve_explicit_gmail_quota_per_minute(GlobalOptions(config_dir=tmp_path)) == 15000
+
+        # 3. Env var overrides config.toml, and CLI overrides env var
+        monkeypatch.setenv("GYB_GMAIL_QUOTA_PER_MINUTE", "12000")
+        assert resolve_explicit_gmail_quota_per_minute(GlobalOptions(config_dir=tmp_path)) == 12000
+        assert (
+            resolve_explicit_gmail_quota_per_minute(
+                GlobalOptions(config_dir=tmp_path, gmail_quota_per_minute=18000)
+            )
+            == 18000
+        )
+
+        # 4. Validation rejects values < MIN_GMAIL_QUOTA_PER_MINUTE or non-int in config.toml
+        with pytest.raises(ConfigError, match=str(MIN_GMAIL_QUOTA_PER_MINUTE)):
+            GlobalOptions(config_dir=tmp_path, gmail_quota_per_minute=10)
+
+        (tmp_path / CONFIG_FILENAME).write_text(
+            "[project]\ngmail_quota_per_minute = true\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigError, match="Expected integer"):
+            load_project_config(tmp_path)
+
+        (tmp_path / CONFIG_FILENAME).write_text(
+            "[project]\ngmail_quota_per_minute = 30\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigError, match=str(MIN_GMAIL_QUOTA_PER_MINUTE)):
+            load_project_config(tmp_path)
+
+        # 5. CLI 'auth status' displays configured quota
+        monkeypatch.delenv("GYB_GMAIL_QUOTA_PER_MINUTE", raising=False)
+        save_project_config(
+            tmp_path, ProjectConfig(project_id="gyb-legacy", gmail_quota_per_minute=15000)
+        )
+        runner = CliRunner()
+        res = runner.invoke(
+            cli,
+            ["auth", "status", "--config-dir", str(tmp_path), "--no-update-check"],
+        )
+        assert res.exit_code == 0, res.output
+        assert "15,000 units/min (configured)" in res.output
+
+        res_cli_override = runner.invoke(
+            cli,
+            [
+                "auth",
+                "status",
+                "--config-dir",
+                str(tmp_path),
+                "--gmail-quota-per-minute",
+                "9000",
+                "--no-update-check",
+            ],
+        )
+        assert res_cli_override.exit_code == 0, res_cli_override.output
+        assert "9,000 units/min (configured)" in res_cli_override.output
 
         with pytest.raises(ConfigError, match="Invalid TLS bounds"):
             GlobalOptions(

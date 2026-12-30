@@ -33,8 +33,8 @@ from gyb.api.transport import (
     is_http2_enabled,
 )
 from gyb.config.constants import ImportMode, LabelType, UploadCompression
-from gyb.config.settings import load_extra_api_args
-from gyb.exceptions import ApiError, PayloadTooLargeError
+from gyb.config.settings import MIN_GMAIL_QUOTA_PER_MINUTE, load_extra_api_args
+from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError
 from gyb.formatting import format_bytes
 
 GMAIL_API_NAME = "gmail"
@@ -67,6 +67,34 @@ GMAIL_DEFAULT_INITIAL_RATE = 95.0  # 5,700 units/min (95% of 6,000/min cap)
 GMAIL_DEFAULT_MIN_RATE = 15.0  # 0.25 raw gets/sec floor under heavy contention
 GMAIL_DEFAULT_MAX_RATE = 100.0  # 6,000 units/min per-user ceiling
 GMAIL_DEFAULT_ADDITIVE_ALPHA = 50.0
+
+
+def build_gmail_rate_limiter(
+    quota_per_minute: float | None = None,
+) -> AdaptiveRateLimiter:
+    """Build an ``AdaptiveRateLimiter`` calibrated for ``quota_per_minute`` units/min."""
+    if quota_per_minute is None:
+        return AdaptiveRateLimiter(
+            initial_rate=GMAIL_DEFAULT_INITIAL_RATE,
+            min_rate=GMAIL_DEFAULT_MIN_RATE,
+            max_rate=GMAIL_DEFAULT_MAX_RATE,
+            additive_alpha=GMAIL_DEFAULT_ADDITIVE_ALPHA,
+        )
+    if quota_per_minute < MIN_GMAIL_QUOTA_PER_MINUTE:
+        raise ConfigError(
+            f"Gmail per-user quota per minute must be >= {MIN_GMAIL_QUOTA_PER_MINUTE}, "
+            f"got {quota_per_minute}."
+        )
+    max_rate = float(quota_per_minute) / 60.0
+    initial_rate = 0.95 * max_rate
+    min_rate = min(GMAIL_DEFAULT_MIN_RATE, 0.15 * max_rate)
+    additive_alpha = 0.5 * max_rate
+    return AdaptiveRateLimiter(
+        initial_rate=initial_rate,
+        min_rate=min_rate,
+        max_rate=max_rate,
+        additive_alpha=additive_alpha,
+    )
 
 
 ImportTier = Literal["json", "multipart", "resumable"]
@@ -206,6 +234,7 @@ class GmailClient:
         user_id: str = "me",
         max_retries: int = 10,
         enable_http2: bool | None = None,
+        quota_per_minute: float | None = None,
     ) -> GmailClient:
         """Build a ``GmailClient`` from Google credentials and optional config/HTTP settings."""
         base_http = http if http is not None else create_http()
@@ -227,14 +256,7 @@ class GmailClient:
             else {"prettyPrint": debug}
         )
         default_limiter = (
-            limiter
-            if limiter is not None
-            else AdaptiveRateLimiter(
-                initial_rate=GMAIL_DEFAULT_INITIAL_RATE,
-                min_rate=GMAIL_DEFAULT_MIN_RATE,
-                max_rate=GMAIL_DEFAULT_MAX_RATE,
-                additive_alpha=GMAIL_DEFAULT_ADDITIVE_ALPHA,
-            )
+            limiter if limiter is not None else build_gmail_rate_limiter(quota_per_minute)
         )
         return cls(
             service,
@@ -885,6 +907,7 @@ __all__ = [
     "GmailImportSpec",
     "GmailLabel",
     "ImportTier",
+    "build_gmail_rate_limiter",
     "build_multipart_related",
     "gzip_compress_fast",
     "resolve_import_tier",

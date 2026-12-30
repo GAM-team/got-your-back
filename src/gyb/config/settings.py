@@ -17,6 +17,7 @@ from gyb.exceptions import ConfigError
 
 CONFIG_FILENAME = "config.toml"
 EXTRA_ARGS_FILENAME = "extra-args.txt"
+MIN_GMAIL_QUOTA_PER_MINUTE = 60
 
 
 class _CaseSensitiveConfigParser(configparser.ConfigParser):
@@ -28,11 +29,12 @@ class _CaseSensitiveConfigParser(configparser.ConfigParser):
 
 @dataclass(slots=True, frozen=True)
 class ProjectConfig:
-    """Persisted GCP project, keyless SA, and auth defaults from ``config.toml``."""
+    """Persisted GCP project, keyless SA, quota, and auth defaults from ``config.toml``."""
 
     project_id: str | None = None
     service_account_email: str | None = None
     service_account_client_id: str | None = None
+    gmail_quota_per_minute: int | None = None
     adc_readonly: bool = False
 
 
@@ -52,6 +54,19 @@ def _extract_optional_bool(mapping: dict[str, object], key: str, source: Path) -
         return False
     if not isinstance(value, bool):
         raise ConfigError(f"Expected boolean for '{key}' in {source}, got {type(value).__name__}")
+    return value
+
+
+def _extract_optional_quota_int(mapping: dict[str, object], key: str, source: Path) -> int | None:
+    value = mapping.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"Expected integer for '{key}' in {source}, got {type(value).__name__}")
+    if value < MIN_GMAIL_QUOTA_PER_MINUTE:
+        raise ConfigError(
+            f"'{key}' in {source} must be >= {MIN_GMAIL_QUOTA_PER_MINUTE}, got {value}."
+        )
     return value
 
 
@@ -87,6 +102,9 @@ def load_project_config(config_dir: Path) -> ProjectConfig:
         service_account_client_id=_extract_optional_str(
             source_map, "service_account_client_id", config_path
         ),
+        gmail_quota_per_minute=_extract_optional_quota_int(
+            source_map, "gmail_quota_per_minute", config_path
+        ),
         adc_readonly=_extract_optional_bool(auth_map, "adc_readonly", config_path),
     )
 
@@ -103,6 +121,8 @@ def save_project_config(config_dir: Path, config: ProjectConfig) -> Path:
         lines.append(f"service_account_email = {json.dumps(config.service_account_email)}")
     if config.service_account_client_id is not None:
         lines.append(f"service_account_client_id = {json.dumps(config.service_account_client_id)}")
+    if config.gmail_quota_per_minute is not None:
+        lines.append(f"gmail_quota_per_minute = {config.gmail_quota_per_minute}")
     if config.adc_readonly:
         lines.append("")
         lines.append("[auth]")
@@ -163,6 +183,7 @@ class GlobalOptions:
     headless: bool = False
     readonly_scope: bool = False
     network_storage: bool = False
+    gmail_quota_per_minute: int | None = None
     log_file: Path | None = None
     debug: bool = False
     quiet: bool = False
@@ -177,14 +198,46 @@ class GlobalOptions:
                 "Invalid TLS bounds: --tls-min-version (TLSv1_3) cannot exceed "
                 "--tls-max-version (TLSv1_2)."
             )
+        if (
+            self.gmail_quota_per_minute is not None
+            and self.gmail_quota_per_minute < MIN_GMAIL_QUOTA_PER_MINUTE
+        ):
+            raise ConfigError(
+                f"--gmail-quota-per-minute must be >= {MIN_GMAIL_QUOTA_PER_MINUTE}, "
+                f"got {self.gmail_quota_per_minute}."
+            )
+
+
+def resolve_explicit_gmail_quota_per_minute(opts: GlobalOptions) -> int | None:
+    """Resolve explicit Gmail per-user quota/min override: CLI -> env -> ``config.toml``."""
+    if opts.gmail_quota_per_minute is not None:
+        return opts.gmail_quota_per_minute
+
+    env_raw = os.environ.get("GYB_GMAIL_QUOTA_PER_MINUTE", "").strip()
+    if env_raw:
+        try:
+            parsed = int(env_raw)
+        except ValueError as exc:
+            raise ConfigError(
+                f"Invalid integer in GYB_GMAIL_QUOTA_PER_MINUTE: {env_raw!r}"
+            ) from exc
+        if parsed < MIN_GMAIL_QUOTA_PER_MINUTE:
+            raise ConfigError(
+                f"GYB_GMAIL_QUOTA_PER_MINUTE must be >= {MIN_GMAIL_QUOTA_PER_MINUTE}, got {parsed}."
+            )
+        return parsed
+
+    return load_project_config(opts.config_dir).gmail_quota_per_minute
 
 
 __all__ = [
     "CONFIG_FILENAME",
     "EXTRA_ARGS_FILENAME",
+    "MIN_GMAIL_QUOTA_PER_MINUTE",
     "GlobalOptions",
     "ProjectConfig",
     "load_extra_api_args",
     "load_project_config",
+    "resolve_explicit_gmail_quota_per_minute",
     "save_project_config",
 ]

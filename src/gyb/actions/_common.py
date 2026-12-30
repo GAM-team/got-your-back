@@ -23,7 +23,11 @@ from gyb.auth.scopes import (
 from gyb.auth.store import legacy_cfg_path, token_file_path
 from gyb.config.constants import AuthMode
 from gyb.config.paths import default_backup_folder
-from gyb.config.settings import GlobalOptions, load_project_config
+from gyb.config.settings import (
+    GlobalOptions,
+    load_project_config,
+    resolve_explicit_gmail_quota_per_minute,
+)
 from gyb.exceptions import AuthError, ConfigError, TokenRefreshError
 
 _ADMIN_DWD_URL = "https://admin.google.com/ac/owl/domainwidedelegation"
@@ -229,6 +233,7 @@ def build_gmail_client(
         config_dir=opts.config_dir,
         debug=opts.debug,
         enable_http2=opts.enable_http2,
+        quota_per_minute=resolve_explicit_gmail_quota_per_minute(opts),
     )
 
 
