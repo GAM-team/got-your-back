@@ -933,6 +933,86 @@ class TestMaintenanceUnit:
         assert "retrying as '_WeirdReserved'" in stderr_out
         assert "retrying as '_HiddenConflict'" in stderr_out
 
+    def test_restore_missing_or_rejected_system_labels_issue_452(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # Regression (#452):
+        # 1) Uninitialized target mailbox missing IMPORTANT and SENT in labels.list()
+        #    omits unavailable system labels up front with a one-time warning.
+        # 2) If messages.import still returns 400 "Invalid label: DRAFT" on an
+        #    incompatible label combination, _RestoreUploader strips DRAFT and retries
+        #    so the message restores with its remaining labels instead of being skipped.
+        mbox_dir = tmp_path / "issue-452-mbox"
+        mbox_dir.mkdir()
+        (mbox_dir / "01_imp.eml").write_bytes(
+            _make_eml(
+                "Msg 1",
+                msgid="<m1@example.com>",
+                extra_headers="X-Gmail-Labels: Inbox,Important,Sent,ProjectX",
+            )
+        )
+        (mbox_dir / "02_draft_combo.eml").write_bytes(
+            _make_eml(
+                "Msg 2",
+                msgid="<m2@example.com>",
+                extra_headers="X-Gmail-Labels: Inbox,Important,Draft,ProjectX",
+            )
+        )
+
+        fake = FakeGmailClient()
+        # Simulate uninitialized mailbox lacking IMPORTANT and SENT
+        fake.labels.pop("IMPORTANT", None)
+        fake.labels.pop("SENT", None)
+
+        seq = 0
+
+        def _reject_draft_combo(
+            raw_bytes: bytes,
+            label_ids: Sequence[str],
+            deleted: bool,
+            _unused: str | None,
+        ) -> dict[str, Any]:
+            nonlocal seq
+            if "DRAFT" in label_ids and "INBOX" in label_ids:
+                raise ApiError(
+                    "Invalid label: DRAFT",
+                    status_code=400,
+                    reason="invalidArgument",
+                )
+            seq += 1
+            mid = f"imp-{seq}"
+            fake.imported.append(
+                {
+                    "id": mid,
+                    "raw_bytes": raw_bytes,
+                    "label_ids": tuple(label_ids),
+                    "deleted": deleted,
+                }
+            )
+            return {"id": mid}
+
+        fake.single_hook = _reject_draft_combo
+
+        rep = run_restore_mbox(
+            _opts(isolated_env, email="newuser@example.com"),
+            RestoreOptions(folder=mbox_dir),
+            gmail=cast(GmailClient, fake),
+        )
+        assert rep.restored == 2
+        assert rep.skipped_errors == 0
+        id_to_name = {lbl.id: lbl.name for lbl in fake.labels.values()}
+        for imp in fake.imported:
+            names = {id_to_name[lid] for lid in imp["label_ids"]}
+            assert names == {"INBOX", "ProjectX"}
+
+        stderr_out = capsys.readouterr().err
+        assert stderr_out.count("does not have system label 'IMPORTANT'") == 1
+        assert stderr_out.count("does not have system label 'SENT'") == 1
+        assert stderr_out.count("Gmail rejected label 'DRAFT' during message import") == 1
+
     def test_restore_mbox_empty_folder_and_visibility_and_resume_hints(
         self,
         isolated_env: Path,

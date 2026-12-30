@@ -5,6 +5,7 @@ folders (``gyb restore-mbox``).
 from __future__ import annotations
 
 import datetime as dt
+import re
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -139,8 +140,31 @@ def _format_restore_summary(
     return f"Restored {restored} message(s) to {email_addr}."
 
 
+_INVALID_LABEL_ERR_RE = re.compile(r"invalid label:\s*([^\s.,;]+)", re.IGNORECASE)
+
+
 def _is_soft_import_error(err: ApiError) -> bool:
     return isinstance(err, PayloadTooLargeError) or err.status_code in {400, 413}
+
+
+def _strip_rejected_import_label(
+    err: ApiError,
+    label_ids: Sequence[str],
+) -> tuple[str, tuple[str, ...]] | None:
+    """If ``err`` is a Gmail 400 ``Invalid label: <X>`` on ``label_ids``, strip ``<X>``."""
+    if err.status_code != 400 or not label_ids:
+        return None
+    match = _INVALID_LABEL_ERR_RE.search(str(err))
+    if match is None:
+        return None
+    rejected = match.group(1).strip().strip("'\"")
+    if not rejected:
+        return None
+    rejected_upper = rejected.upper()
+    remaining = tuple(lid for lid in label_ids if lid.upper() != rejected_upper)
+    if len(remaining) == len(label_ids):
+        return None
+    return rejected, remaining
 
 
 def _validate_restore_options(
@@ -176,11 +200,13 @@ def _validate_restore_options(
 class _TargetLabelCache:
     """Caches target mailbox labels and creates missing parent/leaf user labels on demand."""
 
-    def __init__(self, client: GmailClient) -> None:
+    def __init__(self, client: GmailClient, *, quiet: bool = False) -> None:
         self._client = client
+        self._quiet = quiet
         self._system_by_upper: dict[str, str] = {}
         self._user_by_lower: dict[str, GmailLabel] = {}
         self._existing_user_names: set[str] = set()
+        self._warned_missing_system: set[str] = set()
         self.created_count = 0
         self._refresh_from_server()
 
@@ -280,6 +306,16 @@ class _TargetLabelCache:
         for lbl_name in normalized.labels:
             upper = lbl_name.upper()
             if upper in effective_system:
+                if self._system_by_upper and upper not in self._system_by_upper:
+                    if upper not in self._warned_missing_system:
+                        self._warned_missing_system.add(upper)
+                        if not self._quiet:
+                            sys.stderr.write(
+                                f"WARNING: Target mailbox does not have system label "
+                                f"{upper!r}; omitting it on restore.\n"
+                            )
+                            sys.stderr.flush()
+                    continue
                 target_id = self._system_by_upper.get(upper, upper)
             else:
                 target_id = self._ensure_user_label(lbl_name).id
@@ -331,10 +367,13 @@ class _RestoreUploader:
         max_inflight_bytes: int = DEFAULT_RESTORE_MAX_INFLIGHT_BYTES,
         import_mode: ImportMode = ImportMode.AUTO,
         upload_compression: UploadCompression = UploadCompression.AUTO,
+        quiet: bool = False,
         on_progress: Callable[[int], None] | None = None,
     ) -> None:
         self._client = client
         self._resume = resume_store
+        self._quiet = quiet
+        self._warned_stripped_labels: set[str] = set()
         self._effective_streams = 1 if not enable_http2 else max_streams
         self._window_cap = (
             1 if self._effective_streams <= 1 else min(200, self._effective_streams * 2)
@@ -392,6 +431,7 @@ class _RestoreUploader:
         self._pending = []
         self._pending_bytes = 0
 
+        specs_to_send = list(specs)
         completed_records: list[tuple[str, str | None]] = []
 
         def _on_ok(
@@ -408,61 +448,93 @@ class _RestoreUploader:
             if self._on_progress is not None:
                 self._on_progress(self.restored)
 
-        def _on_err(
-            item: StreamItem[GmailImportSpec, GmailImportSpec],
-            err: ApiError,
-        ) -> None:
-            if _is_soft_import_error(err):
-                self.skipped_errors += 1
-                spec = item.metadata
-                msg_id, subject, sender, date_hdr = extract_message_summary_headers(spec.raw_bytes)
-                is_oversized = isinstance(err, PayloadTooLargeError) or err.status_code == 413
-                category = "oversized" if is_oversized else "restore_import"
-                max_bytes = err.max_bytes if isinstance(err, PayloadTooLargeError) else None
-                if (
-                    is_oversized
-                    and max_bytes is None
-                    and callable(getattr(self._client, "get_max_message_bytes", None))
-                ):
-                    max_bytes = self._client.get_max_message_bytes()
-                failure = MessageFailure(
-                    category=category,
-                    location=spec.source_desc or f"Message {spec.item_id}",
-                    error_response=str(err),
-                    likely_cause=diagnose_failure(
-                        category=category,
-                        status_code=err.status_code,
-                        reason=err.reason,
-                        error_message=str(err),
-                        size_bytes=len(spec.raw_bytes),
-                        max_bytes=max_bytes,
-                    ),
-                    status_code=err.status_code,
-                    reason=err.reason,
-                    message_id=msg_id,
-                    subject=subject,
-                    sender=sender,
-                    date=date_hdr,
-                    size_bytes=len(spec.raw_bytes),
-                )
-                self._sequenced_failures.append(
-                    (self._seq_by_item.get(spec.item_id, self._enqueue_seq), failure)
-                )
-                print_error(
-                    f"Skipping message {format_failure_cli_detail(failure)}",
-                )
-                return
-            raise err
-
         try:
-            self._client.import_messages(
-                specs,
-                max_streams=self._effective_streams,
-                max_inflight_bytes=self._max_inflight_bytes,
-                collect_results=False,
-                on_success=_on_ok,
-                on_permanent_error=_on_err,
-            )
+            while specs_to_send:
+                retry_specs: list[GmailImportSpec] = []
+
+                def _on_err(
+                    item: StreamItem[GmailImportSpec, GmailImportSpec],
+                    err: ApiError,
+                    _retry_out: list[GmailImportSpec] = retry_specs,
+                ) -> None:
+                    spec = item.metadata
+                    stripped = _strip_rejected_import_label(err, spec.label_ids)
+                    if stripped is not None:
+                        rejected_lbl, remaining_ids = stripped
+                        warn_key = rejected_lbl.upper()
+                        if warn_key not in self._warned_stripped_labels:
+                            self._warned_stripped_labels.add(warn_key)
+                            if not self._quiet:
+                                sys.stderr.write(
+                                    f"WARNING: Gmail rejected label {rejected_lbl!r} during "
+                                    "message import; retrying without it.\n"
+                                )
+                                sys.stderr.flush()
+                        _retry_out.append(
+                            GmailImportSpec(
+                                item_id=spec.item_id,
+                                raw_bytes=spec.raw_bytes,
+                                label_ids=remaining_ids,
+                                deleted=spec.deleted,
+                                source_desc=spec.source_desc,
+                            )
+                        )
+                        return
+
+                    if _is_soft_import_error(err):
+                        self.skipped_errors += 1
+                        msg_id, subject, sender, date_hdr = extract_message_summary_headers(
+                            spec.raw_bytes
+                        )
+                        is_oversized = (
+                            isinstance(err, PayloadTooLargeError) or err.status_code == 413
+                        )
+                        category = "oversized" if is_oversized else "restore_import"
+                        max_bytes = err.max_bytes if isinstance(err, PayloadTooLargeError) else None
+                        if (
+                            is_oversized
+                            and max_bytes is None
+                            and callable(getattr(self._client, "get_max_message_bytes", None))
+                        ):
+                            max_bytes = self._client.get_max_message_bytes()
+                        failure = MessageFailure(
+                            category=category,
+                            location=spec.source_desc or f"Message {spec.item_id}",
+                            error_response=str(err),
+                            likely_cause=diagnose_failure(
+                                category=category,
+                                status_code=err.status_code,
+                                reason=err.reason,
+                                error_message=str(err),
+                                size_bytes=len(spec.raw_bytes),
+                                max_bytes=max_bytes,
+                            ),
+                            status_code=err.status_code,
+                            reason=err.reason,
+                            message_id=msg_id,
+                            subject=subject,
+                            sender=sender,
+                            date=date_hdr,
+                            size_bytes=len(spec.raw_bytes),
+                        )
+                        self._sequenced_failures.append(
+                            (self._seq_by_item.get(spec.item_id, self._enqueue_seq), failure)
+                        )
+                        print_error(
+                            f"Skipping message {format_failure_cli_detail(failure)}",
+                        )
+                        return
+                    raise err
+
+                self._client.import_messages(
+                    specs_to_send,
+                    max_streams=self._effective_streams,
+                    max_inflight_bytes=self._max_inflight_bytes,
+                    collect_results=False,
+                    on_success=_on_ok,
+                    on_permanent_error=_on_err,
+                )
+                specs_to_send = retry_specs
         finally:
             if completed_records:
                 self._resume.mark_restored_batch(completed_records)
@@ -691,7 +763,7 @@ def run_restore(
 
         completed = resume_store.completed_keys()
         total_db = repo.count_messages()
-        label_cache = _TargetLabelCache(client)
+        label_cache = _TargetLabelCache(client, quiet=opts.quiet)
         deduper = _TargetMessageIdDeduper(client) if restore_opts.dedupe else None
         effective_h2 = bool(opts.enable_http2 and getattr(client, "enable_http2", True))
         inflight_bytes = _resolve_restore_inflight_bytes(restore_opts.memory_limit_mb)
@@ -704,6 +776,7 @@ def run_restore(
             max_inflight_bytes=inflight_bytes,
             import_mode=restore_opts.import_mode,
             upload_compression=restore_opts.upload_compression,
+            quiet=opts.quiet,
             on_progress=lambda done: prog.update(f"restored {done} of {total_db} messages"),
         )
 
@@ -914,7 +987,7 @@ def run_restore_mbox(
             resume_store.reset()
 
         completed = resume_store.completed_keys()
-        label_cache = _TargetLabelCache(client)
+        label_cache = _TargetLabelCache(client, quiet=opts.quiet)
         deduper = _TargetMessageIdDeduper(client) if restore_opts.dedupe else None
         effective_h2 = bool(opts.enable_http2 and getattr(client, "enable_http2", True))
         inflight_bytes = _resolve_restore_inflight_bytes(restore_opts.memory_limit_mb)
@@ -933,6 +1006,7 @@ def run_restore_mbox(
             max_inflight_bytes=inflight_bytes,
             import_mode=restore_opts.import_mode,
             upload_compression=restore_opts.upload_compression,
+            quiet=opts.quiet,
             on_progress=_on_mbox_progress,
         )
 
