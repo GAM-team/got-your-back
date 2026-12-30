@@ -695,3 +695,66 @@ def test_pkce_oauth_warns_and_retries_when_user_leaves_scopes_unchecked(
             output_fn=lambda _s: None,
         )
     assert not token_file_path(isolated_env, "alice@gmail.com").exists()
+
+
+def test_pkce_oauth_falls_back_to_paste_when_loopback_bind_blocked(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gyb.exceptions import TransportError
+
+    _write_client_secrets(isolated_env)
+
+    def _blocked_bind(_app: Any) -> Any:
+        raise TransportError("WinError 10013: socket access forbidden")
+
+    def _verify_win(*_a: Any, **_kw: Any) -> dict[str, str]:
+        return {"iss": "https://accounts.google.com", "email": "win@example.com"}
+
+    monkeypatch.setattr("gyb.auth.oauth._bind_loopback_server", _blocked_bind)
+    monkeypatch.setattr(google.oauth2.id_token, "verify_oauth2_token", _verify_win)
+
+    captured_url: dict[str, str] = {}
+    token_bodies: list[str] = []
+
+    class FakeHttp:
+        def request(self, _uri: str, **kwargs: Any) -> tuple[Any, bytes]:
+            token_bodies.append(str(kwargs.get("body", "")))
+            return (
+                MagicMock(status=200),
+                json.dumps(
+                    {
+                        "access_token": "win-tok",
+                        "refresh_token": "win-ref",
+                        "id_token": "jwt-win",
+                        "scope": f"{SCOPE_EMAIL} {SCOPE_GMAIL_READONLY}",
+                    }
+                ).encode(),
+            )
+
+    def _open_browser(url: str) -> bool:
+        captured_url["auth_url"] = url
+        return True
+
+    def _paste_redirect(_prompt: str) -> str:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(captured_url["auth_url"]).query)
+        redir = qs["redirect_uri"][0]
+        state = qs["state"][0]
+        return f"{redir}?code=pasted-win-code&state={state}"
+
+    printed: list[str] = []
+    creds: Any = run_pkce_oauth_flow(
+        "win@example.com",
+        [SCOPE_GMAIL_READONLY],
+        config_dir=isolated_env,
+        http=FakeHttp(),  # type: ignore[arg-type]
+        browser_opener=_open_browser,
+        input_fn=_paste_redirect,
+        output_fn=printed.append,
+    )
+    assert creds.token == "win-tok"
+    assert "127.0.0.1" in captured_url["auth_url"]
+    assert any("Could not bind a local callback listener" in line for line in printed)
+    form = urllib.parse.parse_qs(token_bodies[0])
+    assert form["code"] == ["pasted-win-code"]
+    assert form["redirect_uri"] == ["http://127.0.0.1:8080/"]

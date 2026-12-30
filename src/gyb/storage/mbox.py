@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
 import email.header
 import os
 import re
@@ -156,7 +157,11 @@ class MboxReader:
         self._pending_from_line: bytes | None = None
 
         if not self._single_message:
-            self._prime_mbox()
+            try:
+                self._prime_mbox()
+            except OSError as exc:
+                self.close()
+                raise StorageError(f"Error reading mailbox file {path}: {exc}") from exc
 
     def _prime_mbox(self) -> None:
         """Advance to the initial ``From `` separator (or fall back to single-message mode)."""
@@ -191,7 +196,8 @@ class MboxReader:
 
     def close(self) -> None:
         if not self._closed:
-            self._file.close()
+            with contextlib.suppress(OSError):
+                self._file.close()
             self._closed = True
 
     @property
@@ -208,40 +214,43 @@ class MboxReader:
         if self._closed:
             raise StopIteration
 
-        if self._single_message:
-            if self._single_consumed:
-                raise StopIteration
-            self._single_consumed = True
-            raw = self._file.read()
-            self._position = self._file.tell()
-            if not raw:
-                raise StopIteration
-            normalized = raw.replace(b"\r\n", b"\n")
-            return MboxMessage(envelope_from="", raw_bytes=normalized)
-
-        if self._pending_from_line is None:
-            raise StopIteration
-
-        envelope_from = self._pending_from_line[5:].decode("utf-8", errors="replace").strip()
-        buf = bytearray()
-        in_body = False
-        while True:
-            line = self._file.readline()
-            if not line:
-                self._pending_from_line = None
+        try:
+            if self._single_message:
+                if self._single_consumed:
+                    raise StopIteration
+                self._single_consumed = True
+                raw = self._file.read()
                 self._position = self._file.tell()
-                break
-            if is_mbox_from_line(line):
-                self._pending_from_line = line.rstrip(b"\r\n")
-                self._position = self._file.tell()
-                break
-            norm_line = line[:-2] + b"\n" if line.endswith(b"\r\n") else line
-            if not in_body:
-                if norm_line == b"\n":
-                    in_body = True
-            elif _ESCAPED_FROM_RE.match(norm_line) is not None:
-                norm_line = norm_line[1:]
-            buf.extend(norm_line)
+                if not raw:
+                    raise StopIteration
+                normalized = raw.replace(b"\r\n", b"\n")
+                return MboxMessage(envelope_from="", raw_bytes=normalized)
+
+            if self._pending_from_line is None:
+                raise StopIteration
+
+            envelope_from = self._pending_from_line[5:].decode("utf-8", errors="replace").strip()
+            buf = bytearray()
+            in_body = False
+            while True:
+                line = self._file.readline()
+                if not line:
+                    self._pending_from_line = None
+                    self._position = self._file.tell()
+                    break
+                if is_mbox_from_line(line):
+                    self._pending_from_line = line.rstrip(b"\r\n")
+                    self._position = self._file.tell()
+                    break
+                norm_line = line[:-2] + b"\n" if line.endswith(b"\r\n") else line
+                if not in_body:
+                    if norm_line == b"\n":
+                        in_body = True
+                elif _ESCAPED_FROM_RE.match(norm_line) is not None:
+                    norm_line = norm_line[1:]
+                buf.extend(norm_line)
+        except OSError as exc:
+            raise StorageError(f"Error reading mailbox file {self.path}: {exc}") from exc
 
         return MboxMessage(envelope_from=envelope_from, raw_bytes=bytes(buf))
 
@@ -250,27 +259,30 @@ class MboxReader:
         if self._closed:
             raise StopIteration
 
-        if self._single_message:
-            if self._single_consumed:
+        try:
+            if self._single_message:
+                if self._single_consumed:
+                    raise StopIteration
+                self._single_consumed = True
+                self._file.seek(0, os.SEEK_END)
+                self._position = self._file.tell()
+                return
+
+            if self._pending_from_line is None:
                 raise StopIteration
-            self._single_consumed = True
-            self._file.seek(0, os.SEEK_END)
-            self._position = self._file.tell()
-            return
 
-        if self._pending_from_line is None:
-            raise StopIteration
-
-        while True:
-            line = self._file.readline()
-            if not line:
-                self._pending_from_line = None
-                self._position = self._file.tell()
-                return
-            if is_mbox_from_line(line):
-                self._pending_from_line = line.rstrip(b"\r\n")
-                self._position = self._file.tell()
-                return
+            while True:
+                line = self._file.readline()
+                if not line:
+                    self._pending_from_line = None
+                    self._position = self._file.tell()
+                    return
+                if is_mbox_from_line(line):
+                    self._pending_from_line = line.rstrip(b"\r\n")
+                    self._position = self._file.tell()
+                    return
+        except OSError as exc:
+            raise StorageError(f"Error reading mailbox file {self.path}: {exc}") from exc
 
 
 def iter_mbox_or_eml_files(root: Path) -> Iterator[Path]:

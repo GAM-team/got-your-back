@@ -242,6 +242,13 @@ def diagnose_failure(
     msg_lower = error_message.lower()
     reason_lower = (reason or "").lower()
 
+    if category == "read_error":
+        return (
+            "The local message file could not be opened or read (for example due to filesystem "
+            "permissions, antivirus quarantine, or an I/O error). Check file permissions and "
+            "storage health, then re-run to resume."
+        )
+
     if category == "missing_file":
         return (
             "The .eml file referenced in msg-db.sqlite is missing from disk (it may have been "

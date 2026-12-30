@@ -1013,7 +1013,9 @@ def run_restore_mbox(
         total_examined = 0
         skipped_already_restored = 0
         skipped_duplicates = 0
+        read_error_count = 0
         vault_deleted_count = 0
+        read_failures: list[MessageFailure] = []
 
         if restore_opts.vault:
             emit(
@@ -1029,76 +1031,96 @@ def run_restore_mbox(
         for mbox_file in mbox_files:
             emit(f"Restoring from {mbox_file}")
             active_file_label = mbox_file.name
-            with MboxReader(mbox_file) as reader:
-                idx = 1
-                while True:
-                    rel_key, legacy_keys = mbox_resume_keys(folder, mbox_file, idx)
-                    already_done = rel_key in completed or any(
-                        lk in completed for lk in legacy_keys
-                    )
-                    if already_done:
-                        try:
-                            reader.skip()
-                        except StopIteration:
-                            break
-                        total_examined += 1
-                        skipped_already_restored += 1
-                        idx += 1
-                        continue
-
-                    try:
-                        mbox_msg = next(reader)
-                    except StopIteration:
-                        break
-
-                    total_examined += 1
-                    raw_bytes = mbox_msg.raw_bytes
-                    if deduper is not None:
-                        existing_gid = deduper.find_existing_id(
-                            mbox_msg.get_header("Message-ID", decode=False)
+            examined_before_file = total_examined
+            try:
+                with MboxReader(mbox_file) as reader:
+                    idx = 1
+                    while True:
+                        rel_key, legacy_keys = mbox_resume_keys(folder, mbox_file, idx)
+                        already_done = rel_key in completed or any(
+                            lk in completed for lk in legacy_keys
                         )
-                        if existing_gid is not None:
-                            skipped_duplicates += 1
-                            resume_store.mark_restored(rel_key, existing_gid)
-                            completed.add(rel_key)
+                        if already_done:
+                            try:
+                                reader.skip()
+                            except StopIteration:
+                                break
+                            total_examined += 1
+                            skipped_already_restored += 1
                             idx += 1
                             continue
 
-                    raw_labels_str = _resolve_mbox_raw_labels(
-                        mbox_msg,
-                        xml_labels=xml_labels,
-                        csv_labels=csv_labels,
-                        strip_labels=restore_opts.strip_labels,
-                    )
-                    if restore_opts.cleanup:
-                        raw_bytes = clean_message_headers(
-                            raw_bytes,
-                            cleanup_from=restore_opts.cleanup_from,
-                            cleanup_date=effective_cleanup_date,
-                        )
+                        try:
+                            mbox_msg = next(reader)
+                        except StopIteration:
+                            break
 
-                    label_ids, is_deleted = label_cache.resolve(raw_labels_str, restore_opts)
-                    if is_deleted and not restore_opts.vault:
-                        vault_deleted_count += 1
-                    active_pct = int(reader.progress_fraction * 100)
-                    source_desc = (
-                        str(mbox_file)
-                        if mbox_file.suffix.lower() == ".eml"
-                        else f"{mbox_file} (message #{idx})"
-                    )
-                    uploader.enqueue(
-                        GmailImportSpec(
-                            item_id=rel_key,
-                            raw_bytes=raw_bytes,
-                            label_ids=label_ids,
-                            deleted=is_deleted,
-                            source_desc=source_desc,
-                        )
-                    )
-                    idx += 1
+                        total_examined += 1
+                        raw_bytes = mbox_msg.raw_bytes
+                        if deduper is not None:
+                            existing_gid = deduper.find_existing_id(
+                                mbox_msg.get_header("Message-ID", decode=False)
+                            )
+                            if existing_gid is not None:
+                                skipped_duplicates += 1
+                                resume_store.mark_restored(rel_key, existing_gid)
+                                completed.add(rel_key)
+                                idx += 1
+                                continue
 
+                        raw_labels_str = _resolve_mbox_raw_labels(
+                            mbox_msg,
+                            xml_labels=xml_labels,
+                            csv_labels=csv_labels,
+                            strip_labels=restore_opts.strip_labels,
+                        )
+                        if restore_opts.cleanup:
+                            raw_bytes = clean_message_headers(
+                                raw_bytes,
+                                cleanup_from=restore_opts.cleanup_from,
+                                cleanup_date=effective_cleanup_date,
+                            )
+
+                        label_ids, is_deleted = label_cache.resolve(raw_labels_str, restore_opts)
+                        if is_deleted and not restore_opts.vault:
+                            vault_deleted_count += 1
+                        active_pct = int(reader.progress_fraction * 100)
+                        source_desc = (
+                            str(mbox_file)
+                            if mbox_file.suffix.lower() == ".eml"
+                            else f"{mbox_file} (message #{idx})"
+                        )
+                        uploader.enqueue(
+                            GmailImportSpec(
+                                item_id=rel_key,
+                                raw_bytes=raw_bytes,
+                                label_ids=label_ids,
+                                deleted=is_deleted,
+                                source_desc=source_desc,
+                            )
+                        )
+                        idx += 1
+            except StorageError as exc:
+                if total_examined == examined_before_file:
+                    total_examined += 1
+                read_error_count += 1
+                err_msg = str(exc)
+                read_failures.append(
+                    MessageFailure(
+                        category="read_error",
+                        location=str(mbox_file),
+                        error_response=err_msg,
+                        likely_cause=diagnose_failure(
+                            category="read_error",
+                            error_message=err_msg,
+                        ),
+                    )
+                )
+                print_error(f"{err_msg}; skipping.")
+            finally:
                 uploader.flush()
 
+        total_skipped_errors = uploader.skipped_errors + read_error_count
         if vault_deleted_count:
             emit(
                 f"Note: {vault_deleted_count} message(s) carried Vault '^DELETED' metadata "
@@ -1111,11 +1133,11 @@ def run_restore_mbox(
                 skipped_already_restored=skipped_already_restored,
                 skipped_duplicates=skipped_duplicates,
                 skipped_missing_files=0,
-                skipped_errors=uploader.skipped_errors,
+                skipped_errors=total_skipped_errors,
             )
         )
 
-    all_failures = tuple(uploader.failures)
+    all_failures = (*read_failures, *uploader.failures)
     report_path = _write_restore_html_report(
         action="restore-mbox",
         title=f"GYB MBOX Restore Report — {email_addr}",
@@ -1129,7 +1151,7 @@ def run_restore_mbox(
         skipped_already_restored=skipped_already_restored,
         skipped_duplicates=skipped_duplicates,
         skipped_missing_files=0,
-        skipped_errors=uploader.skipped_errors,
+        skipped_errors=total_skipped_errors,
         labels_created=label_cache.created_count,
         bytes_restored=uploader.bytes_restored,
         max_bytes=_resolve_client_max_bytes(client),
@@ -1146,7 +1168,7 @@ def run_restore_mbox(
         skipped_already_restored=skipped_already_restored,
         restored=uploader.restored,
         skipped_missing_files=0,
-        skipped_errors=uploader.skipped_errors,
+        skipped_errors=total_skipped_errors,
         labels_created=label_cache.created_count,
         skipped_duplicates=skipped_duplicates,
         bytes_restored=uploader.bytes_restored,

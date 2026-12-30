@@ -1047,6 +1047,57 @@ class TestMaintenanceUnit:
         assert stderr_out.count("does not have system label 'SENT'") == 1
         assert stderr_out.count("Gmail rejected label 'DRAFT' during message import") == 1
 
+    def test_restore_mbox_and_group_survive_unreadable_eml_file(
+        self,
+        isolated_env: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # Regression (PR #517): an unreadable/corrupt .eml raising OSError/EIO must
+        # record a read_error failure and continue restoring sibling files.
+        mbox_dir = tmp_path / "io-err-mbox"
+        mbox_dir.mkdir()
+        good_a = mbox_dir / "01_good.eml"
+        bad_b = mbox_dir / "02_bad.eml"
+        good_c = mbox_dir / "03_good.eml"
+        good_a.write_bytes(_make_eml("Good A", msgid="<ga@example.com>"))
+        bad_b.write_bytes(_make_eml("Bad B", msgid="<bb@example.com>"))
+        good_c.write_bytes(_make_eml("Good C", msgid="<gc@example.com>"))
+
+        orig_open: Any = Path.open
+
+        def _failing_open(self_path: Path, *args: Any, **kwargs: Any) -> Any:
+            if self_path.resolve() == bad_b.resolve() and args and args[0] == "rb":
+                raise OSError(5, "Input/output error")
+            return orig_open(self_path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", _failing_open)
+
+        fake_gmail = FakeGmailClient()
+        rep_mbox = run_restore_mbox(
+            _opts(isolated_env, email="dest@example.com"),
+            RestoreOptions(folder=mbox_dir),
+            gmail=cast(GmailClient, fake_gmail),
+        )
+        assert rep_mbox.restored == 2
+        assert rep_mbox.skipped_errors == 1
+        assert len(rep_mbox.failures) == 1
+        assert rep_mbox.failures[0].category == "read_error"
+        assert "02_bad.eml" in rep_mbox.failures[0].location
+
+        fake_groups = FakeGroupsClient()
+        rep_grp = run_restore_group(
+            _opts(isolated_env, email="grp@example.com", use_admin="admin@example.com"),
+            RestoreGroupOptions(folder=mbox_dir),
+            groups_client=cast(GroupsMigrationClient, fake_groups),
+        )
+        assert rep_grp.restored == 2
+        assert rep_grp.skipped_errors == 1
+        assert len(rep_grp.failures) == 1
+        assert rep_grp.failures[0].category == "read_error"
+        assert "Input/output error" in capsys.readouterr().err
+
     def test_restore_mbox_empty_folder_and_visibility_and_resume_hints(
         self,
         isolated_env: Path,

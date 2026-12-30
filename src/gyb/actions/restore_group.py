@@ -530,66 +530,87 @@ def run_restore_group(
 
         for mbox_file in mbox_files:
             emit(f"Restoring to group {group_email} from {mbox_file}")
-            with MboxReader(mbox_file) as reader:
-                idx = 1
-                while True:
-                    rel_key, legacy_keys = mbox_resume_keys(folder, mbox_file, idx)
-                    already_done = rel_key in completed or any(
-                        lk in completed for lk in legacy_keys
-                    )
-                    if already_done:
+            examined_before_file = total_examined
+            try:
+                with MboxReader(mbox_file) as reader:
+                    idx = 1
+                    while True:
+                        rel_key, legacy_keys = mbox_resume_keys(folder, mbox_file, idx)
+                        already_done = rel_key in completed or any(
+                            lk in completed for lk in legacy_keys
+                        )
+                        if already_done:
+                            try:
+                                reader.skip()
+                            except StopIteration:
+                                break
+                            total_examined += 1
+                            skipped_already_restored += 1
+                            idx += 1
+                            continue
+
                         try:
-                            reader.skip()
+                            mbox_msg = next(reader)
                         except StopIteration:
                             break
+
                         total_examined += 1
-                        skipped_already_restored += 1
-                        idx += 1
-                        continue
+                        raw_bytes = mbox_msg.raw_bytes
+                        if group_opts.cleanup:
+                            raw_bytes = clean_message_headers(
+                                raw_bytes,
+                                cleanup_from=group_opts.cleanup_from,
+                                cleanup_date=effective_cleanup_date,
+                            )
+                        if group_opts.subject_prefix:
+                            raw_bytes = add_subject_prefix(raw_bytes, group_opts.subject_prefix)
 
-                    try:
-                        mbox_msg = next(reader)
-                    except StopIteration:
-                        break
-
-                    total_examined += 1
-                    raw_bytes = mbox_msg.raw_bytes
-                    if group_opts.cleanup:
-                        raw_bytes = clean_message_headers(
-                            raw_bytes,
-                            cleanup_from=group_opts.cleanup_from,
-                            cleanup_date=effective_cleanup_date,
+                        loc = (
+                            str(mbox_file)
+                            if mbox_file.suffix.lower() == ".eml"
+                            else f"{mbox_file} (message #{idx})"
                         )
-                    if group_opts.subject_prefix:
-                        raw_bytes = add_subject_prefix(raw_bytes, group_opts.subject_prefix)
+                        outcome, failure = _upload_single_group_message(
+                            client,
+                            resume_store,
+                            group_email=group_email,
+                            item_key=rel_key,
+                            location=loc,
+                            raw_bytes=raw_bytes,
+                            max_bytes=max_bytes,
+                        )
+                        if outcome == "restored":
+                            restored += 1
+                            bytes_restored += len(raw_bytes)
+                        elif outcome == "oversized":
+                            skipped_oversized += 1
+                        else:
+                            skipped_errors += 1
+                        if failure is not None:
+                            failures.append(failure)
 
-                    loc = (
-                        str(mbox_file)
-                        if mbox_file.suffix.lower() == ".eml"
-                        else f"{mbox_file} (message #{idx})"
+                        pct = int(reader.progress_fraction * 100)
+                        prog.update(
+                            f"restored {restored} message(s) from {mbox_file.name} ({pct}%)"
+                        )
+                        idx += 1
+            except StorageError as exc:
+                if total_examined == examined_before_file:
+                    total_examined += 1
+                skipped_errors += 1
+                err_msg = str(exc)
+                failures.append(
+                    MessageFailure(
+                        category="read_error",
+                        location=str(mbox_file),
+                        error_response=err_msg,
+                        likely_cause=diagnose_failure(
+                            category="read_error",
+                            error_message=err_msg,
+                        ),
                     )
-                    outcome, failure = _upload_single_group_message(
-                        client,
-                        resume_store,
-                        group_email=group_email,
-                        item_key=rel_key,
-                        location=loc,
-                        raw_bytes=raw_bytes,
-                        max_bytes=max_bytes,
-                    )
-                    if outcome == "restored":
-                        restored += 1
-                        bytes_restored += len(raw_bytes)
-                    elif outcome == "oversized":
-                        skipped_oversized += 1
-                    else:
-                        skipped_errors += 1
-                    if failure is not None:
-                        failures.append(failure)
-
-                    pct = int(reader.progress_fraction * 100)
-                    prog.update(f"restored {restored} message(s) from {mbox_file.name} ({pct}%)")
-                    idx += 1
+                )
+                print_error(f"{err_msg}; skipping.")
 
         prog.finish(
             _format_group_restore_summary(

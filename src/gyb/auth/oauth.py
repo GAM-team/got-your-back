@@ -508,7 +508,16 @@ def run_pkce_oauth_flow(
         state = secrets.token_urlsafe(32)
 
         app = _LoopbackCallbackApp()
-        server, redirect_uri = _bind_loopback_server(app)
+        server: wsgiref.simple_server.WSGIServer | None = None
+        loopback_blocked = False
+        if use_headless:
+            redirect_uri = f"http://{LOOPBACK_HOST}:{LOOPBACK_FALLBACK_PORTS[0]}/"
+        else:
+            try:
+                server, redirect_uri = _bind_loopback_server(app)
+            except TransportError:
+                loopback_blocked = True
+                redirect_uri = f"http://{LOOPBACK_HOST}:{LOOPBACK_FALLBACK_PORTS[0]}/"
 
         auth_url = build_authorization_url(
             client_id=secrets_obj.client_id,
@@ -529,14 +538,25 @@ def run_pkce_oauth_flow(
 
         try:
             if use_headless:
-                # Close the bound socket immediately; we only needed a clean loopback redirect port.
-                server.server_close()
                 output_fn(
                     f"\nOpen the following URL in your browser to authorize {actor_email}:\n\n"
                     f"  {auth_url}\n\n"
                     f"{consent_reminder}\n"
                     "After approving access, paste the full redirected http://127.0.0.1:... URL "
                     "(or authorization code) below.\n"
+                )
+                pasted = input_fn("Enter redirected URL or verification code: ")
+                code = parse_authorization_input(pasted, expected_state=state)
+            elif loopback_blocked or server is None:
+                output_fn(
+                    f"\nAuthorize {actor_email} by opening:\n\n  {auth_url}\n\n{consent_reminder}\n"
+                )
+                browser_opener(auth_url)
+                output_fn(
+                    "Note: Could not bind a local callback listener on 127.0.0.1 (local ports "
+                    "blocked by OS or firewall). After approving access, your browser will show "
+                    "an unable-to-connect page — copy the full http://127.0.0.1:... URL from "
+                    "your browser's address bar and paste it below.\n"
                 )
                 pasted = input_fn("Enter redirected URL or verification code: ")
                 code = parse_authorization_input(pasted, expected_state=state)
@@ -561,13 +581,15 @@ def run_pkce_oauth_flow(
                         if remaining <= 0:
                             raise AuthError(
                                 "Timed out waiting for OAuth browser callback on 127.0.0.1. "
-                                "Re-run with --headless if no browser is available on this machine."
+                                "Re-run with --no-browser if no browser is available on this "
+                                "machine."
                             )
                         server.timeout = min(remaining, 5.0)
                         server.handle_request()
                     code = parse_authorization_input(app.last_request_uri, expected_state=state)
         finally:
-            server.server_close()
+            if server is not None:
+                server.server_close()
 
         credentials = exchange_code_for_tokens(
             code=code,
