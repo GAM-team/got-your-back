@@ -95,18 +95,19 @@ def _emit_group_legacy_resume_notice(
     if not resume_store.had_legacy_v1_records:
         return None
     count = resume_store.legacy_v1_count
+    bak_note = f" (backup saved at {resume_store.backup_path})" if resume_store.backup_path else ""
     if resume_store.imported_legacy_v1:
         msg = (
             f"Imported {count} legacy 1.9x resume entry/entries from "
-            f"{resume_store.db_path.name} (--trust-v1-resume)."
+            f"{resume_store.db_path.name} (--trust-v1-resume){bak_note}."
         )
         emit(msg)
         return msg
 
     warn_msg = (
-        f"WARNING: Ignoring {count} legacy 1.9x entry/entries in {resume_store.db_path.name} "
-        "because GYB 1.9x could mark failed uploads as restored. Pass --trust-v1-resume to "
-        "skip messages recorded by GYB 1.9x."
+        f"WARNING: Ignoring {count} legacy 1.9x entry/entries in {resume_store.db_path.name}"
+        f"{bak_note} because GYB 1.9x could mark failed uploads as restored. Pass "
+        "--trust-v1-resume to skip messages recorded by GYB 1.9x."
     )
     if not quiet:
         sys.stderr.write(f"{warn_msg}\n")

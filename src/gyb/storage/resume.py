@@ -12,7 +12,12 @@ from typing import Self
 
 from gyb.config.paths import resolve_config_dir
 from gyb.exceptions import SchemaVersionError
-from gyb.storage.migrations import apply_rw_pragmas
+from gyb.storage.migrations import (
+    apply_rw_pragmas,
+    create_v1_backup,
+    restore_from_v1_backup,
+    sqlite_ro_uri,
+)
 
 RESUME_SCHEMA_VERSION = 200
 
@@ -66,15 +71,41 @@ class RestoreResumeStore:
         self.had_legacy_v1_records = False
         self.legacy_v1_count = 0
         self.imported_legacy_v1 = False
+        self.backup_path: Path | None = None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._closed = False
+        if self._needs_legacy_v1_backup():
+            self.backup_path = create_v1_backup(self.db_path)
         self._conn = sqlite3.connect(self.db_path)
         try:
             self.journal_mode = apply_rw_pragmas(self._conn, network_storage=network_storage)
             self._initialize_or_upgrade()
         except Exception:
             self._conn.close()
+            if self.backup_path is not None:
+                restore_from_v1_backup(self.db_path, self.backup_path)
             raise
+
+    def _needs_legacy_v1_backup(self) -> bool:
+        """Return True if ``db_path`` is an existing legacy 1.9x ``restored_messages`` DB."""
+        if not self.db_path.is_file() or self.db_path.stat().st_size == 0:
+            return False
+        conn = sqlite3.connect(sqlite_ro_uri(self.db_path), uri=True)
+        try:
+            row = conn.execute("PRAGMA user_version").fetchone()
+            user_version = int(row[0]) if row is not None else 0
+            if user_version != 0:
+                return False
+            has_legacy = (
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'restored_messages'"
+                ).fetchone()
+                is not None
+            )
+            return has_legacy
+        finally:
+            conn.close()
 
     def _initialize_or_upgrade(self) -> None:
         row = self._conn.execute("PRAGMA user_version").fetchone()

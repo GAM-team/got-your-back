@@ -20,6 +20,7 @@ def test_fresh_resume_store_lifecycle(tmp_path: Path) -> None:
     assert db_path == tmp_path / "target@example.com-restored.sqlite"
 
     with RestoreResumeStore(db_path) as store:
+        assert store.backup_path is None
         assert store.completed_keys() == set()
 
         store.mark_restored("1", "gmail_id_1")
@@ -64,9 +65,22 @@ def test_legacy_19x_resume_db_ignored_by_default_and_trusted_on_opt_in(
         assert store.had_legacy_v1_records is True
         assert store.legacy_v1_count == len(sample_keys)
         assert store.imported_legacy_v1 is False
+        assert store.backup_path == untrusted_path.with_name(f"{untrusted_path.name}.v1.bak")
+        assert store.backup_path is not None
+        assert store.backup_path.is_file()
         assert store.completed_keys() == set()
         store.mark_restored("new-key", "gid-99")
         assert store.completed_keys() == {"new-key"}
+
+    # Verify .v1.bak preserves the untouched 1.9x restored_messages rows (#588 item 3)
+    bak_conn = sqlite3.connect(f"file:{untrusted_path}.v1.bak?mode=ro", uri=True)
+    try:
+        assert bak_conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        assert bak_conn.execute("PRAGMA user_version").fetchone()[0] == 0
+        bak_rows = [r[0] for r in bak_conn.execute("SELECT message_num FROM restored_messages")]
+        assert bak_rows == sample_keys
+    finally:
+        bak_conn.close()
 
     conn = sqlite3.connect(untrusted_path)
     try:
@@ -91,10 +105,18 @@ def test_legacy_19x_resume_db_ignored_by_default_and_trusted_on_opt_in(
         )
     conn.close()
 
+    # Pre-existing .v1.bak is never clobbered
+    sentinel = trusted_path.with_name(f"{trusted_path.name}.v1.bak")
+    sentinel.write_bytes(b"PRE_EXISTING_V1_BAK")
+
     with RestoreResumeStore(trusted_path, trust_v1_resume=True) as store:
         assert store.had_legacy_v1_records is True
         assert store.legacy_v1_count == len(sample_keys)
         assert store.imported_legacy_v1 is True
+        assert store.backup_path is not None
+        assert store.backup_path != sentinel
+        assert store.backup_path.is_file()
+        assert sentinel.read_bytes() == b"PRE_EXISTING_V1_BAK"
         assert store.completed_keys() == {str(k) for k in sample_keys}
 
 

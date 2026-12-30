@@ -463,7 +463,7 @@ def create_v1_backup(db_path: Path) -> Path:
         ) from exc
 
 
-def _restore_from_backup(db_path: Path, backup_path: Path) -> None:
+def restore_from_v1_backup(db_path: Path, backup_path: Path) -> None:
     """Atomically restore ``db_path`` from ``backup_path`` and remove stale journal files."""
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{db_path.name}.restore-",
@@ -731,7 +731,7 @@ def migrate_v1_to_v200(
         except sqlite3.Error:
             pass
         conn.close()
-        _restore_from_backup(db_path, backup_path)
+        restore_from_v1_backup(db_path, backup_path)
         raise StorageError(
             f"Migration from v{legacy_ver} to v{SCHEMA_VERSION} failed and was rolled back "
             f"from {backup_path}: {exc}"
@@ -775,4 +775,5 @@ __all__ = [
     "migrate_v1_to_v200",
     "normalize_rel_path",
     "parse_legacy_timestamp_ms",
+    "restore_from_v1_backup",
 ]
