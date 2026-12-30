@@ -56,6 +56,28 @@ class StorageError(GybError):
     exit_code: int = 8
 
 
+class IntegrityError(StorageError):
+    """Stored message file failed SHA-256 integrity verification against ``msg-db.sqlite``."""
+
+    exit_code: int = 8
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        expected_sha256: str = "",
+        actual_sha256: str = "",
+        expected_bytes: int | None = None,
+        actual_bytes: int | None = None,
+        exit_code: int | None = None,
+    ) -> None:
+        super().__init__(message, exit_code=exit_code)
+        self.expected_sha256 = expected_sha256
+        self.actual_sha256 = actual_sha256
+        self.expected_bytes = expected_bytes
+        self.actual_bytes = actual_bytes
+
+
 class PartialFailureError(GybError):
     """Operation completed with one or more per-item failures, skips, or integrity errors."""
 
@@ -122,6 +144,7 @@ __all__ = [
     "ConfigError",
     "DelegationCheckFailedError",
     "GybError",
+    "IntegrityError",
     "MissingClientSecretsError",
     "PartialFailureError",
     "PayloadTooLargeError",

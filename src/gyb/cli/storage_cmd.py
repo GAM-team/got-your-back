@@ -175,6 +175,13 @@ def upgrade_db_command(
     default=False,
     help="Overwrite existing output .mbox file(s).",
 )
+@click.option(
+    "--skip-hash-check",
+    "skip_hash_check",
+    is_flag=True,
+    default=False,
+    help="Skip SHA-256 verification of .eml files against msg-db.sqlite during export.",
+)
 @report_options
 @common_options
 @click.pass_context
@@ -187,6 +194,7 @@ def export_mbox_command(
     before: str | None,
     max_size_mb: int,
     overwrite: bool,
+    skip_hash_check: bool,
     report: str | None,
     no_report: bool,
 ) -> None:
@@ -209,13 +217,15 @@ def export_mbox_command(
             before=before,
             max_size_mb=max_size_mb,
             overwrite=overwrite,
+            skip_hash_check=skip_hash_check,
             report=rep_opts,
         ),
     )
-    if export_report.skipped_missing_files:
+    if export_report.skipped_missing_files or export_report.skipped_corrupt_files:
         raise PartialFailureError(
-            f"MBOX export completed with {export_report.skipped_missing_files} "
-            "missing/unreadable file(s)."
+            f"MBOX export completed with "
+            f"{export_report.skipped_missing_files + export_report.skipped_corrupt_files} "
+            "missing/corrupt/unreadable file(s)."
         )
 
 

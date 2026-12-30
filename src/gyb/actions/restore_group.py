@@ -23,7 +23,13 @@ from gyb.api.rate_limit import AdaptiveRateLimiter
 from gyb.auth.scopes import scopes_for_command
 from gyb.cli.output import ProgressReporter, print_error
 from gyb.config.settings import GlobalOptions
-from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError, StorageError
+from gyb.exceptions import (
+    ApiError,
+    ConfigError,
+    IntegrityError,
+    PayloadTooLargeError,
+    StorageError,
+)
 from gyb.formatting import format_bytes
 from gyb.reporting import (
     MessageFailure,
@@ -59,6 +65,7 @@ class RestoreGroupOptions:
     cleanup_from: str = DEFAULT_RESTORE_CLEANUP_FROM
     subject_prefix: str | None = None
     read_only: bool = False
+    skip_hash_check: bool = False
     report: ReportOptions | None = None
 
 
@@ -466,21 +473,47 @@ def run_restore_group(
 
                 eml_path = folder / msg.rel_path
                 try:
-                    raw_bytes = repo.read_raw_message(msg)
-                except StorageError as exc:
-                    skipped_missing_files += 1
-                    err_msg = (
-                        f"file {eml_path} does not exist for message {msg.id}; skipping."
-                        if "not found" in str(exc).lower()
-                        else str(exc)
+                    raw_bytes = repo.read_raw_message(
+                        msg,
+                        verify_integrity=not group_opts.skip_hash_check,
                     )
+                except IntegrityError as exc:
+                    skipped_errors += 1
+                    err_msg = f"{exc}; skipping."
                     failures.append(
                         MessageFailure(
-                            category="missing_file",
+                            category="corrupt_file",
                             location=str(eml_path),
                             error_response=err_msg,
                             likely_cause=diagnose_failure(
-                                category="missing_file",
+                                category="corrupt_file",
+                                error_message=err_msg,
+                            ),
+                            message_id=msg.rfc822_msgid,
+                            size_bytes=(
+                                exc.actual_bytes if exc.actual_bytes is not None else msg.size_bytes
+                            ),
+                        )
+                    )
+                    print_error(err_msg)
+                    continue
+                except StorageError as exc:
+                    is_missing = "not found" in str(exc).lower()
+                    if is_missing:
+                        skipped_missing_files += 1
+                        cat = "missing_file"
+                        err_msg = f"file {eml_path} does not exist for message {msg.id}; skipping."
+                    else:
+                        skipped_errors += 1
+                        cat = "read_error"
+                        err_msg = f"{exc}; skipping."
+                    failures.append(
+                        MessageFailure(
+                            category=cat,
+                            location=str(eml_path),
+                            error_response=err_msg,
+                            likely_cause=diagnose_failure(
+                                category=cat,
                                 error_message=err_msg,
                             ),
                             message_id=msg.rfc822_msgid,

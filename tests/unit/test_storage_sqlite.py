@@ -229,6 +229,30 @@ def test_read_raw_message_guards_traversal_and_missing(tmp_path: Path) -> None:
         with pytest.raises(StorageError, match="not found"):
             repo.read_raw_message(missing_msg)
 
+        # Stored SHA-256 mismatch raises IntegrityError unless verify_integrity=False (#588 #6)
+        from gyb.exceptions import IntegrityError
+
+        repo.store_messages(
+            [
+                NewBackupMessage(
+                    gmail_id="18f2000000000001",
+                    thread_id=None,
+                    internal_date_ms=1_700_000_000_000,
+                    raw_bytes=_make_raw_eml("<intact@example.com>", body="intact payload"),
+                    labels=[],
+                )
+            ]
+        )
+        stored_msg = next(repo.iter_messages_for_restore())
+        eml_file = folder / stored_msg.rel_path
+        eml_file.write_bytes(b"From: damaged@example.com\r\n\r\ntampered\r\n")
+
+        with pytest.raises(IntegrityError, match="SHA-256 integrity mismatch") as exc_info:
+            repo.read_raw_message(stored_msg)
+        assert exc_info.value.expected_sha256 == stored_msg.sha256
+        assert exc_info.value.actual_bytes == len(eml_file.read_bytes())
+        assert repo.read_raw_message(stored_msg, verify_integrity=False).endswith(b"tampered\r\n")
+
 
 def test_reindex_populates_metadata_indexes_untracked_and_detects_corruption(
     tmp_path: Path,

@@ -103,6 +103,7 @@ _SUBCOMMAND_ONLY_FLAGS: frozenset[str] = frozenset(
         "--extra-reserved-labels",
         "--extra-system-labels",
         "--read-only",
+        "--skip-hash-check",
         "--dedupe",
         "--subject-prefix",
         "--report",

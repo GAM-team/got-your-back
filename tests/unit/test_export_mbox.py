@@ -147,3 +147,53 @@ def test_export_mbox_reads_legacy_v6_strictly_read_only_and_cli_works(
     assert not (legacy_copy / f"{DB_FILENAME}.v1.bak").exists()
     with MboxReader(out_path) as reader:
         assert len(list(reader)) == 11
+
+
+def test_export_mbox_rejects_corrupt_eml_with_exit_7(
+    isolated_env: Path,
+    tmp_path: Path,
+    cli_runner: CliRunner,
+) -> None:
+    folder = tmp_path / "bkp-corrupt-export"
+    with SqliteBackupRepository(folder, account_email="alice@example.com") as repo:
+        repo.store_messages(
+            [
+                NewBackupMessage(
+                    gmail_id="cccc000000000001",
+                    thread_id=None,
+                    internal_date_ms=1_704_067_200_000,
+                    raw_bytes=_make_eml("Good", "alice@example.com", "Good body"),
+                    labels=[("INBOX", LabelType.SYSTEM)],
+                ),
+                NewBackupMessage(
+                    gmail_id="cccc000000000002",
+                    thread_id=None,
+                    internal_date_ms=1_704_067_300_000,
+                    raw_bytes=_make_eml("Will Corrupt", "alice@example.com", "Original body"),
+                    labels=[("INBOX", LabelType.SYSTEM)],
+                ),
+            ]
+        )
+        msgs = {m.gmail_id: m for m in repo.iter_messages_for_restore()}
+        bad_eml = folder / msgs["cccc000000000002"].rel_path
+        bad_eml.write_bytes(b"From: x@y\r\nSubject: Damaged\r\n\r\nbit-rot\r\n")
+
+    out_mbox = tmp_path / "corrupt-test.mbox"
+    res = cli_runner.invoke(
+        cli,
+        [
+            "export-mbox",
+            "-f",
+            str(folder),
+            "-o",
+            str(out_mbox),
+            "--no-report",
+            "--no-update-check",
+        ],
+    )
+    assert res.exit_code == 7, res.output
+    assert "SHA-256 integrity mismatch" in res.output
+    with MboxReader(out_mbox) as reader:
+        exported = list(reader)
+    assert len(exported) == 1
+    assert exported[0].get_header("Subject") == "Good"

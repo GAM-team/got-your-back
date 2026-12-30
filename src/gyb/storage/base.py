@@ -98,7 +98,12 @@ class BackupRepository(Protocol):
 
     def iter_messages_for_restore(self) -> Iterator[StoredMessage]: ...
 
-    def read_raw_message(self, msg: StoredMessage) -> bytes: ...
+    def read_raw_message(
+        self,
+        msg: StoredMessage,
+        *,
+        verify_integrity: bool = True,
+    ) -> bytes: ...
 
     def count_messages(self) -> int: ...
 

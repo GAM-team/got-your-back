@@ -185,6 +185,13 @@ _SHARED_RESTORE_DECORATORS: tuple[_OptionDecorator, ...] = (
         default=False,
         help="Read backup folder without writing to it (stores resume state under config dir).",
     ),
+    click.option(
+        "--skip-hash-check",
+        "skip_hash_check",
+        is_flag=True,
+        default=False,
+        help="Skip SHA-256 verification of .eml files against msg-db.sqlite during restore.",
+    ),
 )
 
 
@@ -246,6 +253,7 @@ def restore_command(
     compress_uploads: bool,
     no_compress_uploads: bool,
     read_only: bool,
+    skip_hash_check: bool,
     report: str | None,
     no_report: bool,
 ) -> None:
@@ -284,6 +292,7 @@ def restore_command(
             import_mode=ImportMode(import_mode.lower()),
             upload_compression=comp_mode,
             read_only=read_only,
+            skip_hash_check=skip_hash_check,
             report=rep_opts,
         ),
     )
@@ -324,6 +333,7 @@ def restore_mbox_command(
     compress_uploads: bool,
     no_compress_uploads: bool,
     read_only: bool,
+    skip_hash_check: bool,
     report: str | None,
     no_report: bool,
 ) -> None:
@@ -362,6 +372,7 @@ def restore_mbox_command(
             import_mode=ImportMode(import_mode.lower()),
             upload_compression=comp_mode,
             read_only=read_only,
+            skip_hash_check=skip_hash_check,
             report=rep_opts,
         ),
     )
@@ -439,6 +450,13 @@ def restore_mbox_command(
     default=False,
     help="Read backup folder without writing to it (stores resume state under config dir).",
 )
+@click.option(
+    "--skip-hash-check",
+    "skip_hash_check",
+    is_flag=True,
+    default=False,
+    help="Skip SHA-256 verification of .eml files against msg-db.sqlite during restore.",
+)
 @report_options
 @common_options
 @click.pass_context
@@ -452,6 +470,7 @@ def restore_group_command(
     cleanup_from: str,
     subject_prefix: str | None,
     read_only: bool,
+    skip_hash_check: bool,
     report: str | None,
     no_report: bool,
 ) -> None:
@@ -475,6 +494,7 @@ def restore_group_command(
             cleanup_from=cleanup_from,
             subject_prefix=subject_prefix,
             read_only=read_only,
+            skip_hash_check=skip_hash_check,
             report=rep_opts,
         ),
     )

@@ -25,7 +25,13 @@ from gyb.api.gmail import (
 from gyb.cli.output import ProgressReporter, print_error
 from gyb.config.constants import SYSTEM_LABELS, ImportMode, LabelType, UploadCompression
 from gyb.config.settings import GlobalOptions
-from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError, StorageError
+from gyb.exceptions import (
+    ApiError,
+    ConfigError,
+    IntegrityError,
+    PayloadTooLargeError,
+    StorageError,
+)
 from gyb.formatting import format_bytes
 from gyb.reporting import (
     MessageFailure,
@@ -86,6 +92,7 @@ class RestoreOptions:
     import_mode: ImportMode = ImportMode.AUTO
     upload_compression: UploadCompression = UploadCompression.AUTO
     read_only: bool = False
+    skip_hash_check: bool = False
     report: ReportOptions | None = None
 
 
@@ -819,6 +826,7 @@ def run_restore(
         skipped_already_restored = 0
         skipped_duplicates = 0
         skipped_missing_files = 0
+        local_read_errors = 0
         vault_deleted_count = 0
         missing_failures: list[MessageFailure] = []
 
@@ -842,21 +850,47 @@ def run_restore(
 
             eml_path = folder / msg.rel_path
             try:
-                raw_bytes = repo.read_raw_message(msg)
-            except StorageError as exc:
-                skipped_missing_files += 1
-                err_msg = (
-                    f"file {eml_path} does not exist for message {msg.id}; skipping."
-                    if "not found" in str(exc).lower()
-                    else str(exc)
+                raw_bytes = repo.read_raw_message(
+                    msg,
+                    verify_integrity=not restore_opts.skip_hash_check,
                 )
+            except IntegrityError as exc:
+                local_read_errors += 1
+                err_msg = f"{exc}; skipping."
                 missing_failures.append(
                     MessageFailure(
-                        category="missing_file",
+                        category="corrupt_file",
                         location=str(eml_path),
                         error_response=err_msg,
                         likely_cause=diagnose_failure(
-                            category="missing_file",
+                            category="corrupt_file",
+                            error_message=err_msg,
+                        ),
+                        message_id=msg.rfc822_msgid,
+                        size_bytes=exc.actual_bytes
+                        if exc.actual_bytes is not None
+                        else msg.size_bytes,
+                    )
+                )
+                print_error(err_msg)
+                continue
+            except StorageError as exc:
+                is_missing = "not found" in str(exc).lower()
+                if is_missing:
+                    skipped_missing_files += 1
+                    cat = "missing_file"
+                    err_msg = f"file {eml_path} does not exist for message {msg.id}; skipping."
+                else:
+                    local_read_errors += 1
+                    cat = "read_error"
+                    err_msg = f"{exc}; skipping."
+                missing_failures.append(
+                    MessageFailure(
+                        category=cat,
+                        location=str(eml_path),
+                        error_response=err_msg,
+                        likely_cause=diagnose_failure(
+                            category=cat,
                             error_message=err_msg,
                         ),
                         message_id=msg.rfc822_msgid,
@@ -904,6 +938,7 @@ def run_restore(
                 f"Note: {vault_deleted_count} message(s) carried Vault '^DELETED' metadata "
                 "and were imported with deleted=True (hidden from Gmail UI, visible only in Vault)."
             )
+        total_skipped_errors = uploader.skipped_errors + local_read_errors
         prog.finish(
             _format_restore_summary(
                 email_addr,
@@ -911,7 +946,7 @@ def run_restore(
                 skipped_already_restored=skipped_already_restored,
                 skipped_duplicates=skipped_duplicates,
                 skipped_missing_files=skipped_missing_files,
-                skipped_errors=uploader.skipped_errors,
+                skipped_errors=total_skipped_errors,
             )
         )
 
@@ -929,7 +964,7 @@ def run_restore(
         skipped_already_restored=skipped_already_restored,
         skipped_duplicates=skipped_duplicates,
         skipped_missing_files=skipped_missing_files,
-        skipped_errors=uploader.skipped_errors,
+        skipped_errors=total_skipped_errors,
         labels_created=label_cache.created_count,
         bytes_restored=uploader.bytes_restored,
         max_bytes=_resolve_client_max_bytes(client),
@@ -949,7 +984,7 @@ def run_restore(
         skipped_already_restored=skipped_already_restored,
         restored=uploader.restored,
         skipped_missing_files=skipped_missing_files,
-        skipped_errors=uploader.skipped_errors,
+        skipped_errors=total_skipped_errors,
         labels_created=label_cache.created_count,
         skipped_duplicates=skipped_duplicates,
         migrated_from_v1=migrated,

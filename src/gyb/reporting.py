@@ -242,6 +242,15 @@ def diagnose_failure(
     msg_lower = error_message.lower()
     reason_lower = (reason or "").lower()
 
+    if category == "corrupt_file":
+        return (
+            "The .eml file on disk failed SHA-256 verification against the hash recorded in "
+            "msg-db.sqlite (for example due to disk bit-rot, file truncation, incomplete sync, "
+            "or antivirus modification). Run 'gyb reindex --verify-hashes' to audit the backup, "
+            "restore an intact copy of the file, or pass '--skip-hash-check' only if the file "
+            "was intentionally edited."
+        )
+
     if category == "read_error":
         return (
             "The local message file could not be opened or read (for example due to filesystem "
@@ -414,6 +423,8 @@ def _category_label(category: str) -> str:
         "decode_error": "Payload Decode",
         "restore_import": "Restore Import",
         "missing_file": "Missing File",
+        "corrupt_file": "Corrupt File (SHA-256)",
+        "read_error": "Local Read Error",
         "oversized": "Oversized",
         "group_upload": "Group Upload",
     }

@@ -925,3 +925,97 @@ class TestE2EProblemMboxHtmlReport:
         assert t1_outcomes[0].restored == 11
         # Exactly 11 messages uploaded — zero duplicates!
         assert len(mock_google_server.messages) == 11
+
+    def test_e2e_restore_refuses_damaged_eml_and_exits_7(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        mock_google_server: MockGoogleServer,
+        tmp_path: Path,
+    ) -> None:
+        """Reproduces #588 item 6: a damaged .eml whose bytes do not match the SHA-256
+        in msg-db.sqlite must NOT be uploaded or marked restored, and restore must exit 7.
+        """
+        from gyb.config.constants import LabelType
+        from gyb.storage.base import NewBackupMessage
+
+        _seed_mock_credentials(isolated_env, TARGET_EMAIL, mock_google_server)
+        folder = tmp_path / "damaged-eml-backup"
+        good_raw = (
+            b"From: sender@example.com\r\n"
+            b"To: restore-target@pdl.jaylee.us\r\n"
+            b"Subject: Intact Message\r\n"
+            b"Date: Tue, 29 Dec 2026 10:00:00 +0000\r\n"
+            b"Message-ID: <intact-1@example.com>\r\n\r\n"
+            b"Intact body.\r\n"
+        )
+        orig_raw = (
+            b"From: sender@example.com\r\n"
+            b"To: restore-target@pdl.jaylee.us\r\n"
+            b"Subject: Will Be Damaged\r\n"
+            b"Date: Tue, 29 Dec 2026 10:01:00 +0000\r\n"
+            b"Message-ID: <damaged-2@example.com>\r\n\r\n"
+            b"Original undamaged body.\r\n"
+        )
+        with SqliteBackupRepository(folder, account_email="source@example.com") as repo:
+            repo.store_messages(
+                [
+                    NewBackupMessage(
+                        gmail_id="dddd000000000001",
+                        thread_id=None,
+                        internal_date_ms=1_704_067_200_000,
+                        raw_bytes=good_raw,
+                        labels=[("INBOX", LabelType.SYSTEM)],
+                    ),
+                    NewBackupMessage(
+                        gmail_id="dddd000000000002",
+                        thread_id=None,
+                        internal_date_ms=1_704_067_300_000,
+                        raw_bytes=orig_raw,
+                        labels=[("INBOX", LabelType.SYSTEM)],
+                    ),
+                ]
+            )
+            by_gid = {m.gmail_id: m for m in repo.iter_messages_for_restore()}
+            damaged_path = folder / by_gid["dddd000000000002"].rel_path
+            damaged_path.write_bytes(orig_raw + b"CORRUPTED_BYTES\r\n")
+
+        report_file = tmp_path / "damaged-report.html"
+        res = cli_runner.invoke(
+            cli,
+            [
+                "restore",
+                "-e",
+                TARGET_EMAIL,
+                "-f",
+                str(folder),
+                "--report",
+                str(report_file),
+                "--no-update-check",
+            ],
+        )
+        assert res.exit_code == 7, res.output
+        assert "SHA-256 integrity mismatch" in res.output
+        assert str(damaged_path.name) in res.output
+        # Only the intact message was uploaded!
+        assert len(mock_google_server.messages) == 1
+        html_text = report_file.read_text(encoding="utf-8")
+        assert "Corrupt File (SHA-256)" in html_text
+        assert "SHA-256" in html_text
+
+        # Explicit --skip-hash-check allows force-restoring the modified message
+        res_skip = cli_runner.invoke(
+            cli,
+            [
+                "restore",
+                "-e",
+                TARGET_EMAIL,
+                "-f",
+                str(folder),
+                "--skip-hash-check",
+                "--no-report",
+                "--no-update-check",
+            ],
+        )
+        assert res_skip.exit_code == 0, res_skip.output
+        assert len(mock_google_server.messages) == 2

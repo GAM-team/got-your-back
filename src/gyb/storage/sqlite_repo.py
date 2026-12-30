@@ -18,7 +18,7 @@ from types import TracebackType
 from typing import Self
 
 from gyb.config.constants import LabelType
-from gyb.exceptions import AccountMismatchError, SchemaVersionError, StorageError
+from gyb.exceptions import AccountMismatchError, IntegrityError, SchemaVersionError, StorageError
 from gyb.storage.base import (
     BackupRepository,
     MigrationReport,
@@ -652,11 +652,29 @@ class SqliteBackupRepository(BackupRepository):
                     is_chat=is_chat,
                 )
 
-    def read_raw_message(self, msg: StoredMessage) -> bytes:
+    def read_raw_message(
+        self,
+        msg: StoredMessage,
+        *,
+        verify_integrity: bool = True,
+    ) -> bytes:
         full_path = self._resolve_safe_path(msg.rel_path)
         if not full_path.is_file():
             raise StorageError(f"Message file not found: {full_path}")
-        return _read_file_bytes(full_path, network_storage=self.network_storage)
+        raw_bytes = _read_file_bytes(full_path, network_storage=self.network_storage)
+        if verify_integrity and msg.sha256 is not None:
+            actual_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+            if actual_sha256 != msg.sha256.lower():
+                raise IntegrityError(
+                    f"SHA-256 integrity mismatch for {full_path}: expected "
+                    f"{msg.sha256.lower()}, got {actual_sha256} "
+                    f"({len(raw_bytes):,} bytes on disk)",
+                    expected_sha256=msg.sha256.lower(),
+                    actual_sha256=actual_sha256,
+                    expected_bytes=msg.size_bytes,
+                    actual_bytes=len(raw_bytes),
+                )
+        return raw_bytes
 
     def count_messages(self) -> int:
         if self._is_legacy_ro:

@@ -19,7 +19,7 @@ import click
 from gyb.actions import default_backup_folder
 from gyb.cli.output import ProgressReporter, print_error
 from gyb.config.settings import GlobalOptions
-from gyb.exceptions import ConfigError, StorageError
+from gyb.exceptions import ConfigError, IntegrityError, StorageError
 from gyb.formatting import format_bytes
 from gyb.reporting import (
     MessageFailure,
@@ -55,6 +55,7 @@ class ExportMboxOptions:
     before: str | None = None
     max_size_mb: int = 0
     overwrite: bool = False
+    skip_hash_check: bool = False
     report: ReportOptions | None = None
 
 
@@ -71,6 +72,7 @@ class ExportMboxReport:
     bytes_written: int
     failures: tuple[MessageFailure, ...] = ()
     report_path: Path | None = None
+    skipped_corrupt_files: int = 0
 
 
 def _parse_date_bound_ms(
@@ -341,6 +343,7 @@ def run_export_mbox(
     exported = 0
     skipped_filtered = 0
     skipped_missing_files = 0
+    skipped_corrupt_files = 0
     failures: list[MessageFailure] = []
 
     writer = _AtomicMboxWriter(output_path, max_bytes=max_bytes, overwrite=export_opts.overwrite)
@@ -373,21 +376,46 @@ def run_export_mbox(
 
                 eml_path = folder / msg.rel_path
                 try:
-                    raw_bytes = repo.read_raw_message(msg)
-                except StorageError as exc:
-                    skipped_missing_files += 1
-                    err_msg = (
-                        f"file {eml_path} does not exist for message {msg.id}; skipping."
-                        if "not found" in str(exc).lower()
-                        else str(exc)
+                    raw_bytes = repo.read_raw_message(
+                        msg,
+                        verify_integrity=not export_opts.skip_hash_check,
                     )
+                except IntegrityError as exc:
+                    skipped_corrupt_files += 1
+                    err_msg = f"{exc}; skipping."
                     failures.append(
                         MessageFailure(
-                            category="missing_file",
+                            category="corrupt_file",
                             location=str(eml_path),
                             error_response=err_msg,
                             likely_cause=diagnose_failure(
-                                category="missing_file",
+                                category="corrupt_file",
+                                error_message=err_msg,
+                            ),
+                            message_id=msg.rfc822_msgid,
+                            size_bytes=(
+                                exc.actual_bytes if exc.actual_bytes is not None else msg.size_bytes
+                            ),
+                        )
+                    )
+                    print_error(err_msg)
+                    continue
+                except StorageError as exc:
+                    skipped_missing_files += 1
+                    is_missing = "not found" in str(exc).lower()
+                    cat = "missing_file" if is_missing else "read_error"
+                    err_msg = (
+                        f"file {eml_path} does not exist for message {msg.id}; skipping."
+                        if is_missing
+                        else f"{exc}; skipping."
+                    )
+                    failures.append(
+                        MessageFailure(
+                            category=cat,
+                            location=str(eml_path),
+                            error_response=err_msg,
+                            likely_cause=diagnose_failure(
+                                category=cat,
                                 error_message=err_msg,
                             ),
                             message_id=msg.rfc822_msgid,
@@ -421,9 +449,12 @@ def run_export_mbox(
         summary_parts.append(f"({skipped_filtered} filtered out)")
     if skipped_missing_files:
         summary_parts.append(f"({skipped_missing_files} missing/unreadable)")
+    if skipped_corrupt_files:
+        summary_parts.append(f"({skipped_corrupt_files} corrupt SHA-256)")
     prog.finish(" ".join(summary_parts) + ".")
 
     finished_at = dt.datetime.now(dt.UTC).astimezone()
+    bad_files = skipped_missing_files + skipped_corrupt_files
     stats = (
         ReportStat("Messages Examined", f"{total_examined:,}"),
         ReportStat("Exported to MBOX", f"{exported:,}", tone="ok" if exported else "neutral"),
@@ -431,9 +462,9 @@ def run_export_mbox(
         ReportStat("MBOX Data Written", format_bytes(writer.total_bytes)),
         ReportStat("Output Files", f"{len(completed_files):,}"),
         ReportStat(
-            "Missing / Unreadable Files",
-            f"{skipped_missing_files:,}",
-            tone="error" if skipped_missing_files else "ok",
+            "Missing / Corrupt / Unreadable",
+            f"{bad_files:,}",
+            tone="error" if bad_files else "ok",
         ),
     )
     meta: list[tuple[str, str]] = [
@@ -464,6 +495,7 @@ def run_export_mbox(
                 stats=stats,
                 metadata=tuple(meta),
                 failures=tuple(failures),
+                exit_code=7 if bad_files else 0,
             ),
             report_opts,
         )
@@ -483,6 +515,7 @@ def run_export_mbox(
         bytes_written=writer.total_bytes,
         failures=tuple(failures),
         report_path=report_path,
+        skipped_corrupt_files=skipped_corrupt_files,
     )
 
 
