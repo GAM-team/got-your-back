@@ -395,14 +395,21 @@ def test_groups_migration_client_size_gate_and_upload() -> None:
         client.insert_message("grp@example.com", b"A" * (10 * 1024 + 1))
     svc.archive.return_value.insert.assert_not_called()
 
-    # Valid upload uses resumable message/rfc822 MediaIoBaseUpload
+    # Small (< 4 MiB) upload uses 1-RTT direct message/rfc822 MediaIoBaseUpload (resumable=False)
     res = client.insert_message("grp@example.com", b"From: u@example.com\r\n\r\nHi")
     assert res == {"responseCode": "SUCCESS"}
     _, kwargs = svc.archive.return_value.insert.call_args
     assert kwargs["groupId"] == "grp@example.com"
     assert isinstance(kwargs["media_body"], googleapiclient.http.MediaIoBaseUpload)
     assert kwargs["media_body"].mimetype() == "message/rfc822"
-    assert kwargs["media_body"].resumable() is True
+    assert kwargs["media_body"].resumable() is False
+
+    # >= 4 MiB upload uses chunked resumable=True
+    svc._rootDesc["resources"]["archive"]["methods"]["insert"]["mediaUpload"]["maxSize"] = "25MB"
+    big_client = GroupsMigrationClient(svc, limiter=_make_limiter())
+    big_client.insert_message("grp@example.com", b"B" * (4 * 1024 * 1024))
+    _, big_kwargs = svc.archive.return_value.insert.call_args
+    assert big_kwargs["media_body"].resumable() is True
 
 
 def test_drive_quota_client_parses_report() -> None:
@@ -612,10 +619,10 @@ def test_gmail_and_groups_default_rate_limiter_bounds_and_groups_503_throttling(
     assert gmail_legacy.limiter.rate == pytest.approx(250.0)
 
     groups_default = GroupsMigrationClient.from_credentials(MagicMock(), http=MagicMock())
-    assert GROUPS_DEFAULT_INITIAL_RATE == 2.0
+    assert GROUPS_DEFAULT_INITIAL_RATE == 5.0
     assert GROUPS_DEFAULT_MIN_RATE == 0.25
     assert GROUPS_DEFAULT_MAX_RATE == 10.0
-    assert groups_default._limiter.rate == pytest.approx(2.0)  # pyright: ignore[reportPrivateUsage]
+    assert groups_default._limiter.rate == pytest.approx(5.0)  # pyright: ignore[reportPrivateUsage]
 
     # GroupsMigrationClient.insert_message treats HTTP 503 as a throttle signal (#571)
     lim = _make_limiter()

@@ -100,7 +100,7 @@ Both commands share the same options:
 | `--cleanup-from` | `ADDR` | `GYB Restore <gyb-restore@gyb-restore.local>` | Fallback `From` header value for `--cleanup` |
 | `--extra-reserved-labels` | `LABEL` *(repeatable)* | — | Additional reserved label names to prefix with `_` |
 | `--extra-system-labels` | `LABEL` *(repeatable)* | — | Additional Gmail system label names to pass through directly |
-| `--batch-size` | `1..1000` | `8` | Maximum concurrent uploads (`1` under `--no-http2`) |
+| `--batch-size` | `1..1000` | `12` | Maximum concurrent uploads (`1` under `--no-http2`) |
 | `--memory-limit` | `MB` (`>=0`) | `0` *(32 MiB cap)* | In-flight restore memory cap in MiB |
 | `--import-mode` | `auto` \| `json` \| `multipart` \| `resumable` | `auto` | Upload framing (`auto`: `<1 MiB` JSON, `1–8 MiB` multipart, `>=8 MiB` resumable) |
 | `--upload-compression` | `auto` \| `on` \| `off` | `auto` | Request body gzip compression (`auto` adapts to size and link speed) |

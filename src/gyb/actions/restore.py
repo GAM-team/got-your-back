@@ -54,7 +54,7 @@ from gyb.storage.mime import (
 from gyb.storage.resume import RestoreResumeStore, mbox_resume_keys, resolve_resume_db_path
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
 
-DEFAULT_RESTORE_MAX_STREAMS = 8
+DEFAULT_RESTORE_MAX_STREAMS = 12
 DEFAULT_RESTORE_MAX_INFLIGHT_BYTES = 32 * 1024 * 1024  # 32 MiB default restore stream buffer
 
 
@@ -376,7 +376,7 @@ class _RestoreUploader:
         self._warned_stripped_labels: set[str] = set()
         self._effective_streams = 1 if not enable_http2 else max_streams
         self._window_cap = (
-            1 if self._effective_streams <= 1 else min(200, self._effective_streams * 2)
+            1 if self._effective_streams <= 1 else min(500, max(128, self._effective_streams * 12))
         )
         # Commit incrementally per completion on local WAL (loss <= 0-1 items on crash),
         # or in small batches on network storage to avoid lock thrashing over SMB/NFS.
@@ -1028,97 +1028,100 @@ def run_restore_mbox(
                 "will appear in 'All Mail' (not Inbox)."
             )
 
-        for mbox_file in mbox_files:
-            emit(f"Restoring from {mbox_file}")
-            active_file_label = mbox_file.name
-            examined_before_file = total_examined
-            try:
-                with MboxReader(mbox_file) as reader:
-                    idx = 1
-                    while True:
-                        rel_key, legacy_keys = mbox_resume_keys(folder, mbox_file, idx)
-                        already_done = rel_key in completed or any(
-                            lk in completed for lk in legacy_keys
-                        )
-                        if already_done:
-                            try:
-                                reader.skip()
-                            except StopIteration:
-                                break
-                            total_examined += 1
-                            skipped_already_restored += 1
-                            idx += 1
-                            continue
-
-                        try:
-                            mbox_msg = next(reader)
-                        except StopIteration:
-                            break
-
-                        total_examined += 1
-                        raw_bytes = mbox_msg.raw_bytes
-                        if deduper is not None:
-                            existing_gid = deduper.find_existing_id(
-                                mbox_msg.get_header("Message-ID", decode=False)
+        try:
+            for mbox_file in mbox_files:
+                emit(f"Restoring from {mbox_file}")
+                active_file_label = mbox_file.name
+                examined_before_file = total_examined
+                try:
+                    with MboxReader(mbox_file) as reader:
+                        idx = 1
+                        while True:
+                            rel_key, legacy_keys = mbox_resume_keys(folder, mbox_file, idx)
+                            already_done = rel_key in completed or any(
+                                lk in completed for lk in legacy_keys
                             )
-                            if existing_gid is not None:
-                                skipped_duplicates += 1
-                                resume_store.mark_restored(rel_key, existing_gid)
-                                completed.add(rel_key)
+                            if already_done:
+                                try:
+                                    reader.skip()
+                                except StopIteration:
+                                    break
+                                total_examined += 1
+                                skipped_already_restored += 1
                                 idx += 1
                                 continue
 
-                        raw_labels_str = _resolve_mbox_raw_labels(
-                            mbox_msg,
-                            xml_labels=xml_labels,
-                            csv_labels=csv_labels,
-                            strip_labels=restore_opts.strip_labels,
-                        )
-                        if restore_opts.cleanup:
-                            raw_bytes = clean_message_headers(
-                                raw_bytes,
-                                cleanup_from=restore_opts.cleanup_from,
-                                cleanup_date=effective_cleanup_date,
-                            )
+                            try:
+                                mbox_msg = next(reader)
+                            except StopIteration:
+                                break
 
-                        label_ids, is_deleted = label_cache.resolve(raw_labels_str, restore_opts)
-                        if is_deleted and not restore_opts.vault:
-                            vault_deleted_count += 1
-                        active_pct = int(reader.progress_fraction * 100)
-                        source_desc = (
-                            str(mbox_file)
-                            if mbox_file.suffix.lower() == ".eml"
-                            else f"{mbox_file} (message #{idx})"
-                        )
-                        uploader.enqueue(
-                            GmailImportSpec(
-                                item_id=rel_key,
-                                raw_bytes=raw_bytes,
-                                label_ids=label_ids,
-                                deleted=is_deleted,
-                                source_desc=source_desc,
+                            total_examined += 1
+                            raw_bytes = mbox_msg.raw_bytes
+                            if deduper is not None:
+                                existing_gid = deduper.find_existing_id(
+                                    mbox_msg.get_header("Message-ID", decode=False)
+                                )
+                                if existing_gid is not None:
+                                    skipped_duplicates += 1
+                                    resume_store.mark_restored(rel_key, existing_gid)
+                                    completed.add(rel_key)
+                                    idx += 1
+                                    continue
+
+                            raw_labels_str = _resolve_mbox_raw_labels(
+                                mbox_msg,
+                                xml_labels=xml_labels,
+                                csv_labels=csv_labels,
+                                strip_labels=restore_opts.strip_labels,
                             )
-                        )
-                        idx += 1
-            except StorageError as exc:
-                if total_examined == examined_before_file:
-                    total_examined += 1
-                read_error_count += 1
-                err_msg = str(exc)
-                read_failures.append(
-                    MessageFailure(
-                        category="read_error",
-                        location=str(mbox_file),
-                        error_response=err_msg,
-                        likely_cause=diagnose_failure(
+                            if restore_opts.cleanup:
+                                raw_bytes = clean_message_headers(
+                                    raw_bytes,
+                                    cleanup_from=restore_opts.cleanup_from,
+                                    cleanup_date=effective_cleanup_date,
+                                )
+
+                            label_ids, is_deleted = label_cache.resolve(
+                                raw_labels_str, restore_opts
+                            )
+                            if is_deleted and not restore_opts.vault:
+                                vault_deleted_count += 1
+                            active_pct = int(reader.progress_fraction * 100)
+                            source_desc = (
+                                str(mbox_file)
+                                if mbox_file.suffix.lower() == ".eml"
+                                else f"{mbox_file} (message #{idx})"
+                            )
+                            uploader.enqueue(
+                                GmailImportSpec(
+                                    item_id=rel_key,
+                                    raw_bytes=raw_bytes,
+                                    label_ids=label_ids,
+                                    deleted=is_deleted,
+                                    source_desc=source_desc,
+                                )
+                            )
+                            idx += 1
+                except StorageError as exc:
+                    if total_examined == examined_before_file:
+                        total_examined += 1
+                    read_error_count += 1
+                    err_msg = str(exc)
+                    read_failures.append(
+                        MessageFailure(
                             category="read_error",
-                            error_message=err_msg,
-                        ),
+                            location=str(mbox_file),
+                            error_response=err_msg,
+                            likely_cause=diagnose_failure(
+                                category="read_error",
+                                error_message=err_msg,
+                            ),
+                        )
                     )
-                )
-                print_error(f"{err_msg}; skipping.")
-            finally:
-                uploader.flush()
+                    print_error(f"{err_msg}; skipping.")
+        finally:
+            uploader.flush()
 
         total_skipped_errors = uploader.skipped_errors + read_error_count
         if vault_deleted_count:

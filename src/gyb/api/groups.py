@@ -18,12 +18,14 @@ from gyb.api.transport import (
     create_http,
 )
 from gyb.config.settings import load_extra_api_args
+from gyb.exceptions import PayloadTooLargeError
+from gyb.formatting import format_bytes
 
 GROUPS_API_NAME = "groupsmigration"
 GROUPS_API_VERSION = "v1"
 GROUPS_DEFAULT_MAX_BYTES = 25 * 1024 * 1024  # 25 MiB (26,214,400 bytes)
 GROUPS_RESUMABLE_CHUNK_BYTES = 4 * 1024 * 1024  # 4 MiB
-GROUPS_DEFAULT_INITIAL_RATE = 2.0
+GROUPS_DEFAULT_INITIAL_RATE = 5.0
 GROUPS_DEFAULT_MIN_RATE = 0.25
 GROUPS_DEFAULT_MAX_RATE = 10.0
 
@@ -145,16 +147,26 @@ class GroupsMigrationClient:
         group_id: str,
         raw_bytes: bytes,
     ) -> dict[str, Any]:
-        """Upload an RFC 822 message into a Workspace Group archive via resumable upload."""
+        """Upload an RFC 822 message into a Workspace Group archive (1-RTT <4 MiB)."""
+        raw_len = len(raw_bytes)
         max_bytes = self.get_max_message_bytes()
-        self._limiter.acquire_upload_gate(len(raw_bytes), max_bytes=max_bytes)
+        if raw_len > max_bytes:
+            raise PayloadTooLargeError(
+                f"Message ({format_bytes(raw_len)}; {raw_len:,} bytes) exceeds Groups Migration "
+                f"limit of {format_bytes(max_bytes)} ({max_bytes:,} bytes).",
+                payload_bytes=raw_len,
+                max_bytes=max_bytes,
+            )
+
+        use_resumable = raw_len >= GROUPS_RESUMABLE_CHUNK_BYTES
+        upload_weight = max(1.0, raw_len / (1024 * 1024))
 
         def _upload() -> dict[str, Any]:
             media = googleapiclient.http.MediaIoBaseUpload(
                 BytesIO(raw_bytes),
                 mimetype="message/rfc822",
-                chunksize=GROUPS_RESUMABLE_CHUNK_BYTES,
-                resumable=True,
+                chunksize=GROUPS_RESUMABLE_CHUNK_BYTES if use_resumable else -1,
+                resumable=use_resumable,
             )
             params: dict[str, Any] = dict(self._extra_args)
             params["groupId"] = group_id
@@ -164,6 +176,7 @@ class GroupsMigrationClient:
         return execute_with_retry(
             _upload,
             limiter=self._limiter,
+            weight=upload_weight,
             max_retries=self._max_retries,
             # Groups Migration frequently signals rate limits with HTTP 503.
             throttle_status_codes=(503,),

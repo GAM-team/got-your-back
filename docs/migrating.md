@@ -37,7 +37,7 @@ Put the action first as a subcommand. Put global flags (`--email`, `--service-ac
 - **Legacy flag aliases still work:** `--local-folder` (`--folder`), `--config-folder` (`--config-dir`), and `--noresume` (`--no-resume`) are all still accepted.
 - **Confirmation on deletes:** `gyb purge`, `gyb purge-labels`, and `gyb delete-projects` prompt interactively and require `--yes` in scripts (use `--dry-run` to preview first).
 - **Repeatable label flags:** Pass `--extra-reserved-labels` and `--extra-system-labels` once per label (`--extra-reserved-labels A --extra-reserved-labels B`).
-- **Concurrency (`--batch-size`):** Controls maximum parallel transfers (defaults: `16` for backup, `8` for restore). Remove old `--batch-size 100` overrides unless you specifically need them.
+- **Concurrency (`--batch-size`):** Controls maximum parallel transfers (defaults: `16` for backup, `12` for restore). Remove old `--batch-size 100` overrides unless you specifically need them.
 
 For every command, option, environment variable, and exit code, see the [Command & Options Reference](commands.md).
 

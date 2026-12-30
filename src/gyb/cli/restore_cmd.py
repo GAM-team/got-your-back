@@ -15,7 +15,7 @@ from gyb.exceptions import ConfigError, PartialFailureError
 from gyb.reporting import resolve_report_options
 from gyb.storage.mime import DEFAULT_RESTORE_CLEANUP_FROM
 
-DEFAULT_RESTORE_CLI_STREAMS = 8
+DEFAULT_RESTORE_CLI_STREAMS = 12
 
 F = TypeVar("F", bound=Callable[..., Any])
 _OptionDecorator = Callable[[Callable[..., Any]], Callable[..., Any]]
