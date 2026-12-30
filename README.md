@@ -80,6 +80,7 @@ gyb backup --email user@yourdomain.com --service-account
 | :--- | :--- |
 | **[What's New in GYB 2](docs/whats-new-in-v2.md)** | Top new features, performance & reliability wins, HTML reports, network storage, and security upgrades |
 | **[Installation & Setup Guide](docs/installation.md)** | Windows, macOS, Linux, and Python installs; upgrading; first-time personal Gmail and Google Workspace Admin setup |
+| **[Workspace Service Accounts](docs/workspace-service-accounts.md)** | Keyless options for Google Workspace admins: `gcloud`, GCP VMs, Workload Identity Federation, quick local-key OIDC WIF for cron servers, and static-key fallback |
 | **[User Guide & Workflows](docs/usage.md)** | Backups, restores, Gmail search filters, Google Takeout & Vault MBOX restores, Workspace Groups, HTML reports, and NAS/network drives |
 | **[Command & Options Reference](docs/commands.md)** | Complete source of truth for every subcommand, CLI flag, environment variable, config file, and exit code |
 | **[Migrating from GYB 1.x](docs/migrating.md)** | Side-by-side 1.9x → 2 command table, automatic database & token upgrades, and service account migration |

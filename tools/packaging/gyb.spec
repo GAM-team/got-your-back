@@ -58,6 +58,7 @@ a = Analysis(
     hiddenimports=[
         "modern_httplib2.auto",
         "socks",
+        "google.auth.aws",
         "google.auth.compute_engine",
         "google.auth.crypt._cryptography_rsa",
         "google.auth.external_account",
@@ -65,6 +66,7 @@ a = Analysis(
         "google.auth.iam",
         "google.auth.identity_pool",
         "google.auth.impersonated_credentials",
+        "google.auth.pluggable",
         "google.oauth2.id_token",
         "google.oauth2.service_account",
     ],

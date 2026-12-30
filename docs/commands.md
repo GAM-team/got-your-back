@@ -277,6 +277,7 @@ Delete matching GYB Google Cloud projects via Cloud Resource Manager.
 | `GYB_NO_REPORT` | Set to `1` / `true` / `yes` / `on` to disable automatic HTML reports (overridden by `--report PATH`) |
 | `GYB_NO_UPDATE_CHECK` | Set to `1` / `true` / `yes` / `on` to disable startup release checks |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to a Google Cloud ADC JSON file (keyless external account / WIF config or service account JSON key) |
+| `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES` | Set to `1` when using executable-sourced Workload Identity Federation (`--executable-command`) |
 | `SSL_CERT_FILE` | Default path for `--ca-file` custom CA certificate PEM bundle |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | Standard proxy routing configuration |
 | `MODERN_HTTPLIB2_ENABLE_HTTP2`, `HTTPLIB2_ENABLE_HTTP2` | Set to `0` / `false` / `no` / `off` to disable HTTP/2 (same as `--no-http2`) |

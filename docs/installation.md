@@ -103,7 +103,7 @@ gyb project create --email you@gmail.com
 Follow the on-screen prompts. GYB creates a Google Cloud project, enables the required Google APIs, and opens the Google Cloud Console so you can create an OAuth Desktop Client and paste the **Client ID** and **Client Secret** back into GYB (saved as `client_secrets.json` in your GYB config folder).
 
 > **Personal `@gmail.com` Accounts (External OAuth Consent):**
-> Google requires non-Workspace projects to be set to **External** user type, which starts in **Testing** mode. While in Testing mode, add your own `@gmail.com` address under **OAuth consent screen → Audience / Test users** so Google lets you sign in. You do **not** need to publish your app publicly.
+> On a new project, open **Google Auth Platform → Audience**, click **Get started** to configure your app (`External`), and add your own `@gmail.com` address under **Test users** so Google lets you sign in. You do **not** need to publish your app publicly.
 
 ### Step 2: Sign In and Verify Access
 
@@ -147,20 +147,19 @@ GYB creates a Google Cloud project, enables the required APIs, creates a service
 
 ### Step 2: Choose How GYB Authenticates to Google Cloud
 
-GYB 2 supports flexible Google Cloud **Application Default Credentials (ADC)** so you can pick the safest authentication option for your environment:
+GYB 2 supports Google Cloud **Application Default Credentials (ADC)** so you can pick the right authentication method for interactive workstations vs. unattended backup servers:
 
-- **Local workstation (recommended — keyless):** Install the [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk/docs/install) and sign in with service-account impersonation:
+- **Admin workstation (interactive):**
   ```bash
   gcloud auth application-default login \
     --impersonate-service-account=gyb-sa@<your-project-id>.iam.gserviceaccount.com
   ```
-- **Automated CI/CD (keyless, e.g. GitHub Actions):** Use `google-github-actions/auth@v3` with Workload Identity Federation (`create_credentials_file: true`, `export_environment_variables: true`).
-- **Google Cloud VMs / Cloud Run / GKE:** Attach the service account directly to your VM or workload; GYB detects it automatically.
-- **Standard `gcloud` login without impersonation flag:** Run `gcloud auth application-default login` and pass `--service-account-email <sa@...>` (or let GYB read it from `config.toml`).
-- **Existing service account JSON key file:** Point the standard environment variable at your key file:
-  ```bash
-  export GOOGLE_APPLICATION_CREDENTIALS="/path/to/oauth2service.json"
-  ```
+  *(Note: If your organization requires periodic `gcloud` re-authentication, don't use this on unattended cron servers — use one of the headless server options below instead.)*
+- **Google Cloud VMs / Cloud Run / GKE:** Attach `gyb-sa@<your-project-id>.iam.gserviceaccount.com` directly to the VM or workload.
+- **Unattended on-prem / cloud / CI servers (keyless):** Use Workload Identity Federation — including a **5-step local-key OIDC shortcut** for standalone servers without an enterprise IdP.
+- **Last resort (static JSON key):** Export `GOOGLE_APPLICATION_CREDENTIALS="/secure/path/oauth2service.json"`.
+
+See **[Workspace Service Accounts & Keyless Authentication](workspace-service-accounts.md)** for step-by-step instructions for every option.
 
 ### Step 3: Authorize and Verify Domain-Wide Delegation
 

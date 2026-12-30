@@ -101,7 +101,7 @@ $env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\oauth2service.json"
 gyb check-service-account --email user@yourdomain.com --service-account
 ```
 
-For CI/CD or Google Cloud VM setups, see the [Installation & Setup Guide](installation.md#4-first-time-setup-google-workspace-admins).
+For unattended cron servers, organizations with `gcloud` re-authentication policies, Google Cloud VMs, or a simple local-key Workload Identity Federation setup (without an external IdP), see **[Workspace Service Accounts & Keyless Authentication](workspace-service-accounts.md)**.
 
 ---
 
