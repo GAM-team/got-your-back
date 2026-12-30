@@ -74,6 +74,13 @@ _SHARED_RESTORE_DECORATORS: tuple[_OptionDecorator, ...] = (
         help="Reset restore progress tracking and re-import all messages from scratch.",
     ),
     click.option(
+        "--trust-v1-resume",
+        "trust_v1_resume",
+        is_flag=True,
+        default=False,
+        help=("Trust unverified GYB 1.9x '-restored.sqlite' entries instead of re-verifying them."),
+    ),
+    click.option(
         "--dedupe",
         "dedupe",
         is_flag=True,
@@ -225,6 +232,7 @@ def restore_command(
     strip_labels: bool,
     vault: bool,
     no_resume: bool,
+    trust_v1_resume: bool,
     dedupe: bool,
     cleanup: bool,
     cleanup_date: str | None,
@@ -264,6 +272,7 @@ def restore_command(
             strip_labels=strip_labels,
             vault=vault,
             no_resume=no_resume,
+            trust_v1_resume=trust_v1_resume,
             dedupe=dedupe,
             cleanup=cleanup,
             cleanup_date=cleanup_date,
@@ -301,6 +310,7 @@ def restore_mbox_command(
     strip_labels: bool,
     vault: bool,
     no_resume: bool,
+    trust_v1_resume: bool,
     dedupe: bool,
     cleanup: bool,
     cleanup_date: str | None,
@@ -340,6 +350,7 @@ def restore_mbox_command(
             strip_labels=strip_labels,
             vault=vault,
             no_resume=no_resume,
+            trust_v1_resume=trust_v1_resume,
             dedupe=dedupe,
             cleanup=cleanup,
             cleanup_date=cleanup_date,
@@ -381,6 +392,13 @@ def restore_mbox_command(
     is_flag=True,
     default=False,
     help="Reset restore progress tracking and re-upload all messages.",
+)
+@click.option(
+    "--trust-v1-resume",
+    "trust_v1_resume",
+    is_flag=True,
+    default=False,
+    help="Trust unverified GYB 1.9x '-restored.sqlite' entries instead of re-uploading them.",
 )
 @click.option(
     "--cleanup",
@@ -428,6 +446,7 @@ def restore_group_command(
     ctx: click.Context,
     folder: Path | None,
     no_resume: bool,
+    trust_v1_resume: bool,
     cleanup: bool,
     cleanup_date: str | None,
     cleanup_from: str,
@@ -450,6 +469,7 @@ def restore_group_command(
         RestoreGroupOptions(
             folder=folder,
             no_resume=no_resume,
+            trust_v1_resume=trust_v1_resume,
             cleanup=cleanup,
             cleanup_date=cleanup_date,
             cleanup_from=cleanup_from,

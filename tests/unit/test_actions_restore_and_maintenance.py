@@ -516,16 +516,17 @@ class TestRestoreActionUnit:
                 gmail=cast(GmailClient, fake),
             )
 
-    def test_legacy_v1_resume_db_auto_imported_and_no_resume_resets(
+    def test_legacy_v1_resume_db_ignored_by_default_and_trusted_with_flag(
         self,
         isolated_env: Path,
         tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         folder = tmp_path / "legacy-resume"
         shutil.copytree(SAMPLES_GYB_DIR, folder)
         target = "dest@example.com"
 
-        # Seed a legacy 1.9x <target>-restored.sqlite marking message_num 1..9 done
+        # Seed a legacy 1.9x <target>-restored.sqlite (which in 1.98 could include failed 403s)
         legacy_resume = folder / f"{target}-restored.sqlite"
         with sqlite3.connect(legacy_resume) as conn:
             conn.execute("CREATE TABLE restored_messages (message_num INTEGER PRIMARY KEY)")
@@ -534,16 +535,29 @@ class TestRestoreActionUnit:
                 [(i,) for i in range(1, 10)],
             )
 
+        # Default (#588 item 2): warns and re-verifies all 11 messages instead of trusting 1.9x
         fake = FakeGmailClient()
         rep = run_restore(
             _opts(isolated_env, email=target),
             RestoreOptions(folder=folder),
             gmail=cast(GmailClient, fake),
         )
-        assert rep.skipped_already_restored == 9
-        assert rep.restored == 2  # messages 10 and 11
+        assert rep.skipped_already_restored == 0
+        assert rep.restored == 11
+        err_out = capsys.readouterr().err
+        assert "Ignoring 9 legacy 1.9x" in err_out
+        assert "--trust-v1-resume" in err_out
 
-        # --no-resume re-imports all 11
+        # Subsequent v200 run skips all 11 normally; --no-resume resets and re-imports all 11
+        fake.imported.clear()
+        rep_resumed = run_restore(
+            _opts(isolated_env, email=target),
+            RestoreOptions(folder=folder),
+            gmail=cast(GmailClient, fake),
+        )
+        assert rep_resumed.skipped_already_restored == 11
+        assert rep_resumed.restored == 0
+
         fake.imported.clear()
         rep2 = run_restore(
             _opts(isolated_env, email=target),
@@ -552,6 +566,31 @@ class TestRestoreActionUnit:
         )
         assert rep2.skipped_already_restored == 0
         assert rep2.restored == 11
+
+        # Explicit opt-in (--trust-v1-resume) honors the 9 legacy entries
+        folder_trusted = tmp_path / "legacy-resume-trusted"
+        shutil.copytree(SAMPLES_GYB_DIR, folder_trusted)
+        with sqlite3.connect(folder_trusted / f"{target}-restored.sqlite") as conn:
+            conn.execute("CREATE TABLE restored_messages (message_num INTEGER PRIMARY KEY)")
+            conn.executemany(
+                "INSERT INTO restored_messages (message_num) VALUES (?)",
+                [(i,) for i in range(1, 10)],
+            )
+        fake.imported.clear()
+        rep_trusted = run_restore(
+            _opts(isolated_env, email=target),
+            RestoreOptions(folder=folder_trusted, trust_v1_resume=True),
+            gmail=cast(GmailClient, fake),
+        )
+        assert rep_trusted.skipped_already_restored == 9
+        assert rep_trusted.restored == 2
+
+        with pytest.raises(ConfigError, match="Cannot combine --no-resume with --trust-v1-resume"):
+            run_restore(
+                _opts(isolated_env, email=target),
+                RestoreOptions(folder=folder_trusted, no_resume=True, trust_v1_resume=True),
+                gmail=cast(GmailClient, fake),
+            )
 
 
 class TestRestoreMboxUnit:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +52,7 @@ class RestoreGroupOptions:
 
     folder: Path | None = None
     no_resume: bool = False
+    trust_v1_resume: bool = False
     cleanup: bool = False
     cleanup_date: str | None = None
     cleanup_from: str = DEFAULT_RESTORE_CLEANUP_FROM
@@ -82,6 +84,34 @@ class RestoreGroupReport:
 
 def _noop_emit(_msg: str) -> None:
     return None
+
+
+def _emit_group_legacy_resume_notice(
+    resume_store: RestoreResumeStore,
+    *,
+    quiet: bool,
+    emit: Callable[[str], None],
+) -> str | None:
+    if not resume_store.had_legacy_v1_records:
+        return None
+    count = resume_store.legacy_v1_count
+    if resume_store.imported_legacy_v1:
+        msg = (
+            f"Imported {count} legacy 1.9x resume entry/entries from "
+            f"{resume_store.db_path.name} (--trust-v1-resume)."
+        )
+        emit(msg)
+        return msg
+
+    warn_msg = (
+        f"WARNING: Ignoring {count} legacy 1.9x entry/entries in {resume_store.db_path.name} "
+        "because GYB 1.9x could mark failed uploads as restored. Pass --trust-v1-resume to "
+        "skip messages recorded by GYB 1.9x."
+    )
+    if not quiet:
+        sys.stderr.write(f"{warn_msg}\n")
+        sys.stderr.flush()
+    return warn_msg
 
 
 def _format_group_restore_summary(
@@ -258,6 +288,7 @@ def _write_group_html_report(
     failures: Sequence[MessageFailure],
     migrated: bool = False,
     snapshot_path: Path | None = None,
+    extra_notes: Sequence[str] = (),
 ) -> Path | None:
     finished_at = dt.datetime.now(dt.UTC).astimezone()
     total_failures = skipped_errors + skipped_missing_files + skipped_oversized
@@ -285,6 +316,7 @@ def _write_group_html_report(
         notes.append(
             f"Upgraded legacy SQLite database to v200 (snapshot preserved at {snapshot_path})."
         )
+    notes.extend(extra_notes)
 
     try:
         return write_html_report(
@@ -327,6 +359,8 @@ def run_restore_group(
     """Restore messages from a GYB SQLite backup or mbox/eml folder into a Workspace Group."""
     started_at = dt.datetime.now(dt.UTC).astimezone()
     group_email = require_email(opts, command_name="restore-group")
+    if group_opts.no_resume and group_opts.trust_v1_resume:
+        raise ConfigError("Cannot combine --no-resume with --trust-v1-resume.")
     if opts.use_admin is None or not opts.use_admin.strip():
         raise ConfigError(
             "'gyb restore-group' requires --use-admin <admin@yourdomain.com> "
@@ -388,7 +422,11 @@ def run_restore_group(
                 read_only=group_opts.read_only,
                 network_storage=opts.network_storage,
             ) as repo,
-            RestoreResumeStore(resume_path, network_storage=opts.network_storage) as resume_store,
+            RestoreResumeStore(
+                resume_path,
+                network_storage=opts.network_storage,
+                trust_v1_resume=group_opts.trust_v1_resume,
+            ) as resume_store,
         ):
             migrated = bool(repo.migration_report and repo.migration_report.migrated)
             snapshot_path = repo.migration_report.backup_path if repo.migration_report else None
@@ -398,6 +436,11 @@ def run_restore_group(
                     f"to v{repo.migration_report.new_version} "
                     f"(backup saved at {snapshot_path})."
                 )
+            legacy_resume_note = _emit_group_legacy_resume_notice(
+                resume_store,
+                quiet=opts.quiet,
+                emit=emit,
+            )
 
             if group_opts.no_resume:
                 resume_store.reset()
@@ -497,6 +540,7 @@ def run_restore_group(
             failures=failures,
             migrated=migrated,
             snapshot_path=snapshot_path,
+            extra_notes=(legacy_resume_note,) if legacy_resume_note else (),
         )
         if report_path is not None:
             emit(f"HTML report written to: {report_path}")
@@ -523,7 +567,16 @@ def run_restore_group(
     mbox_files = list(iter_mbox_or_eml_files(folder))
     if not mbox_files:
         raise ConfigError(f"No .mbox, .mbx, or .eml files found in: {folder}")
-    with RestoreResumeStore(resume_path, network_storage=opts.network_storage) as resume_store:
+    with RestoreResumeStore(
+        resume_path,
+        network_storage=opts.network_storage,
+        trust_v1_resume=group_opts.trust_v1_resume,
+    ) as resume_store:
+        legacy_resume_note = _emit_group_legacy_resume_notice(
+            resume_store,
+            quiet=opts.quiet,
+            emit=emit,
+        )
         if group_opts.no_resume:
             resume_store.reset()
         completed = resume_store.completed_keys()
@@ -640,6 +693,7 @@ def run_restore_group(
         bytes_restored=bytes_restored,
         max_bytes=max_bytes,
         failures=failures,
+        extra_notes=(legacy_resume_note,) if legacy_resume_note else (),
     )
     if report_path is not None:
         emit(f"HTML report written to: {report_path}")

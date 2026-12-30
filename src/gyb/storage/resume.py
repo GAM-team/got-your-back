@@ -53,9 +53,19 @@ def mbox_resume_keys(root: Path, file_path: Path, index_1based: int) -> tuple[st
 class RestoreResumeStore:
     """SQLite store tracking restored item keys for resumable restores."""
 
-    def __init__(self, db_path: Path, *, network_storage: bool = False) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        network_storage: bool = False,
+        trust_v1_resume: bool = False,
+    ) -> None:
         self.db_path = db_path
         self.network_storage = network_storage
+        self.trust_v1_resume = trust_v1_resume
+        self.had_legacy_v1_records = False
+        self.legacy_v1_count = 0
+        self.imported_legacy_v1 = False
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._closed = False
         self._conn = sqlite3.connect(self.db_path)
@@ -107,17 +117,24 @@ class RestoreResumeStore:
                 """
             )
             if has_legacy:
-                self._conn.execute(
-                    """
-                    INSERT OR IGNORE INTO restored_items (
-                        item_key, restored_gmail_id, restored_at_ms
+                self.had_legacy_v1_records = True
+                count_row = self._conn.execute(
+                    "SELECT COUNT(*) FROM restored_messages WHERE message_num IS NOT NULL"
+                ).fetchone()
+                self.legacy_v1_count = int(count_row[0]) if count_row is not None else 0
+                if self.trust_v1_resume:
+                    self._conn.execute(
+                        """
+                        INSERT OR IGNORE INTO restored_items (
+                            item_key, restored_gmail_id, restored_at_ms
+                        )
+                        SELECT CAST(message_num AS TEXT), NULL, ?
+                        FROM restored_messages
+                        WHERE message_num IS NOT NULL
+                        """,
+                        (now_ms,),
                     )
-                    SELECT CAST(message_num AS TEXT), NULL, ?
-                    FROM restored_messages
-                    WHERE message_num IS NOT NULL
-                    """,
-                    (now_ms,),
-                )
+                    self.imported_legacy_v1 = True
                 self._conn.execute("DROP TABLE restored_messages")
             self._conn.execute(f"PRAGMA user_version = {RESUME_SCHEMA_VERSION}")
 

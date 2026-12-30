@@ -74,6 +74,7 @@ class RestoreOptions:
     strip_labels: bool = False
     vault: bool = False
     no_resume: bool = False
+    trust_v1_resume: bool = False
     dedupe: bool = False
     cleanup: bool = False
     cleanup_date: str | None = None
@@ -175,6 +176,8 @@ def _validate_restore_options(
 ) -> None:
     if restore_opts.label_prefix and restore_opts.strip_labels:
         raise ConfigError("Cannot combine --label-prefix with --strip-labels.")
+    if restore_opts.no_resume and restore_opts.trust_v1_resume:
+        raise ConfigError("Cannot combine --no-resume with --trust-v1-resume.")
     if not (1 <= restore_opts.max_streams <= MAX_CONCURRENT_STREAMS):
         raise ConfigError(
             f"--batch-size must be between 1 and {MAX_CONCURRENT_STREAMS}, "
@@ -598,6 +601,35 @@ def _format_upload_compression_meta(
     return mode_str
 
 
+def _emit_legacy_resume_notice(
+    resume_store: RestoreResumeStore,
+    *,
+    quiet: bool,
+    emit: Callable[[str], None],
+) -> str | None:
+    if not resume_store.had_legacy_v1_records:
+        return None
+    count = resume_store.legacy_v1_count
+    if resume_store.imported_legacy_v1:
+        msg = (
+            f"Imported {count} legacy 1.9x resume entry/entries from "
+            f"{resume_store.db_path.name} (--trust-v1-resume)."
+        )
+        emit(msg)
+        return msg
+
+    warn_msg = (
+        f"WARNING: Ignoring {count} legacy 1.9x entry/entries in {resume_store.db_path.name} "
+        "because GYB 1.9x could mark failed imports as restored. Messages will be re-verified "
+        "on import (Gmail deduplicates existing messages automatically; pass --dedupe to "
+        "pre-check by Message-ID or --trust-v1-resume to trust 1.9x records)."
+    )
+    if not quiet:
+        sys.stderr.write(f"{warn_msg}\n")
+        sys.stderr.flush()
+    return warn_msg
+
+
 def _write_restore_html_report(
     *,
     action: str,
@@ -620,6 +652,7 @@ def _write_restore_html_report(
     failures: Sequence[MessageFailure],
     migrated: bool = False,
     snapshot_path: Path | None = None,
+    extra_notes: Sequence[str] = (),
 ) -> Path | None:
     finished_at = dt.datetime.now(dt.UTC).astimezone()
     total_failures = skipped_errors + skipped_missing_files
@@ -664,6 +697,7 @@ def _write_restore_html_report(
         notes.append(
             f"Upgraded legacy SQLite database to v200 (snapshot preserved at {snapshot_path})."
         )
+    notes.extend(extra_notes)
     if restore_opts.vault:
         notes.append(
             "Imported with --vault (deleted=True): messages are hidden from Gmail UI and visible "
@@ -747,7 +781,11 @@ def run_restore(
             read_only=restore_opts.read_only,
             network_storage=opts.network_storage,
         ) as repo,
-        RestoreResumeStore(resume_path, network_storage=opts.network_storage) as resume_store,
+        RestoreResumeStore(
+            resume_path,
+            network_storage=opts.network_storage,
+            trust_v1_resume=restore_opts.trust_v1_resume,
+        ) as resume_store,
     ):
         migrated = bool(repo.migration_report and repo.migration_report.migrated)
         snapshot_path = repo.migration_report.backup_path if repo.migration_report else None
@@ -757,6 +795,11 @@ def run_restore(
                 f"to v{repo.migration_report.new_version} "
                 f"(backup saved at {snapshot_path})."
             )
+        legacy_resume_note = _emit_legacy_resume_notice(
+            resume_store,
+            quiet=opts.quiet,
+            emit=emit,
+        )
 
         if restore_opts.no_resume:
             resume_store.reset()
@@ -902,6 +945,7 @@ def run_restore(
         failures=all_failures,
         migrated=migrated,
         snapshot_path=snapshot_path,
+        extra_notes=(legacy_resume_note,) if legacy_resume_note else (),
     )
     if report_path is not None:
         emit(f"HTML report written to: {report_path}")
@@ -982,7 +1026,16 @@ def run_restore_mbox(
         config_dir=opts.config_dir,
     )
 
-    with RestoreResumeStore(resume_path, network_storage=opts.network_storage) as resume_store:
+    with RestoreResumeStore(
+        resume_path,
+        network_storage=opts.network_storage,
+        trust_v1_resume=restore_opts.trust_v1_resume,
+    ) as resume_store:
+        legacy_resume_note = _emit_legacy_resume_notice(
+            resume_store,
+            quiet=opts.quiet,
+            emit=emit,
+        )
         if restore_opts.no_resume:
             resume_store.reset()
 
@@ -1160,6 +1213,7 @@ def run_restore_mbox(
         max_bytes=_resolve_client_max_bytes(client),
         compression_meta=_format_upload_compression_meta(restore_opts, client),
         failures=all_failures,
+        extra_notes=(legacy_resume_note,) if legacy_resume_note else (),
     )
     if report_path is not None:
         emit(f"HTML report written to: {report_path}")

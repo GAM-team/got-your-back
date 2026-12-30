@@ -44,13 +44,14 @@ def test_fresh_resume_store_lifecycle(tmp_path: Path) -> None:
         ("TEXT", ["a1b2c3d4e5", "f6e7d8c9b0"]),
     ],
 )
-def test_auto_upgrade_legacy_19x_resume_db(
+def test_legacy_19x_resume_db_ignored_by_default_and_trusted_on_opt_in(
     tmp_path: Path,
     column_type: str,
     sample_keys: list[int | str],
 ) -> None:
-    db_path = tmp_path / "user@example.com-restored.sqlite"
-    conn = sqlite3.connect(db_path)
+    # 1. Default (trust_v1_resume=False): unverified 1.9x rows are NOT trusted (#588 item 2)
+    untrusted_path = tmp_path / "untrusted-restored.sqlite"
+    conn = sqlite3.connect(untrusted_path)
     with conn:
         conn.execute(f"CREATE TABLE restored_messages (message_num {column_type} PRIMARY KEY)")
         conn.executemany(
@@ -59,13 +60,15 @@ def test_auto_upgrade_legacy_19x_resume_db(
         )
     conn.close()
 
-    with RestoreResumeStore(db_path) as store:
-        expected = {str(k) for k in sample_keys}
-        assert store.completed_keys() == expected
+    with RestoreResumeStore(untrusted_path) as store:
+        assert store.had_legacy_v1_records is True
+        assert store.legacy_v1_count == len(sample_keys)
+        assert store.imported_legacy_v1 is False
+        assert store.completed_keys() == set()
         store.mark_restored("new-key", "gid-99")
-        assert "new-key" in store.completed_keys()
+        assert store.completed_keys() == {"new-key"}
 
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(untrusted_path)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == RESUME_SCHEMA_VERSION
         tables = {
@@ -76,6 +79,23 @@ def test_auto_upgrade_legacy_19x_resume_db(
         assert "restored_items" in tables
     finally:
         conn.close()
+
+    # 2. Opt-in (trust_v1_resume=True): imports legacy rows into restored_items
+    trusted_path = tmp_path / "trusted-restored.sqlite"
+    conn = sqlite3.connect(trusted_path)
+    with conn:
+        conn.execute(f"CREATE TABLE restored_messages (message_num {column_type} PRIMARY KEY)")
+        conn.executemany(
+            "INSERT INTO restored_messages (message_num) VALUES (?)",
+            [(k,) for k in sample_keys],
+        )
+    conn.close()
+
+    with RestoreResumeStore(trusted_path, trust_v1_resume=True) as store:
+        assert store.had_legacy_v1_records is True
+        assert store.legacy_v1_count == len(sample_keys)
+        assert store.imported_legacy_v1 is True
+        assert store.completed_keys() == {str(k) for k in sample_keys}
 
 
 def test_read_only_source_places_resume_db_in_config_dir(tmp_path: Path) -> None:

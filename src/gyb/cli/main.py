@@ -92,6 +92,7 @@ _SUBCOMMAND_ONLY_FLAGS: frozenset[str] = frozenset(
         "--spam-trash",
         "--noresume",
         "--no-resume",
+        "--trust-v1-resume",
         "--label-restored",
         "--label-prefix",
         "--strip-labels",
