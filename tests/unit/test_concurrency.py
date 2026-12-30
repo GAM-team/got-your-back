@@ -85,7 +85,15 @@ def test_execute_streams_no_http2_falls_back_to_sequential_inline_execution() ->
 
 def test_execute_streams_isolates_item_errors_and_propagates_fatal_errors() -> None:
     assert is_fatal_api_error(ApiError("unauth", status_code=401)) is True
-    assert is_fatal_api_error(ApiError("denied", status_code=403, reason="forbidden")) is True
+    assert (
+        is_fatal_api_error(
+            ApiError("missing scope", status_code=403, reason="insufficientPermissions")
+        )
+        is True
+    )
+    assert (
+        is_fatal_api_error(ApiError("policy block", status_code=403, reason="forbidden")) is False
+    )
     assert (
         is_fatal_api_error(ApiError("throttled", status_code=403, reason="userRateLimitExceeded"))
         is False

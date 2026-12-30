@@ -144,10 +144,6 @@ def _format_restore_summary(
 _INVALID_LABEL_ERR_RE = re.compile(r"invalid label:\s*([^\s.,;]+)", re.IGNORECASE)
 
 
-def _is_soft_import_error(err: ApiError) -> bool:
-    return isinstance(err, PayloadTooLargeError) or err.status_code in {400, 413}
-
-
 def _strip_rejected_import_label(
     err: ApiError,
     label_ids: Sequence[str],
@@ -484,50 +480,45 @@ class _RestoreUploader:
                         )
                         return
 
-                    if _is_soft_import_error(err):
-                        self.skipped_errors += 1
-                        msg_id, subject, sender, date_hdr = extract_message_summary_headers(
-                            spec.raw_bytes
-                        )
-                        is_oversized = (
-                            isinstance(err, PayloadTooLargeError) or err.status_code == 413
-                        )
-                        category = "oversized" if is_oversized else "restore_import"
-                        max_bytes = err.max_bytes if isinstance(err, PayloadTooLargeError) else None
-                        if (
-                            is_oversized
-                            and max_bytes is None
-                            and callable(getattr(self._client, "get_max_message_bytes", None))
-                        ):
-                            max_bytes = self._client.get_max_message_bytes()
-                        failure = MessageFailure(
+                    self.skipped_errors += 1
+                    msg_id, subject, sender, date_hdr = extract_message_summary_headers(
+                        spec.raw_bytes
+                    )
+                    is_oversized = isinstance(err, PayloadTooLargeError) or err.status_code == 413
+                    category = "oversized" if is_oversized else "restore_import"
+                    max_bytes = err.max_bytes if isinstance(err, PayloadTooLargeError) else None
+                    if (
+                        is_oversized
+                        and max_bytes is None
+                        and callable(getattr(self._client, "get_max_message_bytes", None))
+                    ):
+                        max_bytes = self._client.get_max_message_bytes()
+                    failure = MessageFailure(
+                        category=category,
+                        location=spec.source_desc or f"Message {spec.item_id}",
+                        error_response=str(err),
+                        likely_cause=diagnose_failure(
                             category=category,
-                            location=spec.source_desc or f"Message {spec.item_id}",
-                            error_response=str(err),
-                            likely_cause=diagnose_failure(
-                                category=category,
-                                status_code=err.status_code,
-                                reason=err.reason,
-                                error_message=str(err),
-                                size_bytes=len(spec.raw_bytes),
-                                max_bytes=max_bytes,
-                            ),
                             status_code=err.status_code,
                             reason=err.reason,
-                            message_id=msg_id,
-                            subject=subject,
-                            sender=sender,
-                            date=date_hdr,
+                            error_message=str(err),
                             size_bytes=len(spec.raw_bytes),
-                        )
-                        self._sequenced_failures.append(
-                            (self._seq_by_item.get(spec.item_id, self._enqueue_seq), failure)
-                        )
-                        print_error(
-                            f"Skipping message {format_failure_cli_detail(failure)}",
-                        )
-                        return
-                    raise err
+                            max_bytes=max_bytes,
+                        ),
+                        status_code=err.status_code,
+                        reason=err.reason,
+                        message_id=msg_id,
+                        subject=subject,
+                        sender=sender,
+                        date=date_hdr,
+                        size_bytes=len(spec.raw_bytes),
+                    )
+                    self._sequenced_failures.append(
+                        (self._seq_by_item.get(spec.item_id, self._enqueue_seq), failure)
+                    )
+                    print_error(
+                        f"Skipping message {format_failure_cli_detail(failure)}",
+                    )
 
                 self._client.import_messages(
                     specs_to_send,

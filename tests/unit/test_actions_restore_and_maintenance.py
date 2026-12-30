@@ -180,6 +180,14 @@ class FakeGmailClient:
                 )
             except ApiError as err:
                 if is_fatal_api_error(err):
+                    loc = spec.source_desc or spec.item_id
+                    if loc and loc not in str(err):
+                        raise ApiError(
+                            f"{err} (while processing {loc})",
+                            status_code=err.status_code,
+                            reason=err.reason,
+                            exit_code=err.exit_code,
+                        ) from err
                     raise
                 result.failed_count += 1
                 if collect_results:
@@ -504,12 +512,50 @@ class TestRestoreActionUnit:
         assert rep.skipped_errors == 2
         assert "ERROR: Skipping message" in capsys.readouterr().err
 
-        # 403 must NOT be swallowed
-        def _fail_403(*_args: Any) -> dict[str, Any]:
-            raise ApiError("Insufficient Permission", status_code=403, reason="forbidden")
+        # Per-message 403 (e.g. policy/DLP 'forbidden') is isolated, named, and skipped (#588 #4)
+        fake.imported.clear()
+        msg_call = 0
 
-        fake.single_hook = _fail_403
-        with pytest.raises(ApiError, match="Insufficient Permission"):
+        def _fail_one_403(
+            raw: bytes,
+            lids: Sequence[str],
+            deleted: bool,
+            _tid: str | None,
+        ) -> dict[str, Any]:
+            nonlocal msg_call
+            msg_call += 1
+            if msg_call == 1:
+                raise ApiError(
+                    "Message blocked by Workspace policy", status_code=403, reason="forbidden"
+                )
+            fake.imported.append(
+                {"id": "imp-ok", "raw_bytes": raw, "label_ids": lids, "deleted": deleted}
+            )
+            return {"id": "imp-ok"}
+
+        fake.single_hook = _fail_one_403
+        rep_403 = run_restore(
+            _opts(isolated_env, email="b@example.com"),
+            RestoreOptions(folder=folder),
+            gmail=cast(GmailClient, fake),
+        )
+        err_403 = capsys.readouterr().err
+        assert rep_403.restored == 1
+        assert rep_403.skipped_errors == 1
+        assert "bbbb000000000002.eml" in err_403
+        assert "HTTP 403" in err_403
+        assert len(rep_403.failures) == 1
+        assert rep_403.failures[0].status_code == 403
+        assert "bbbb000000000002.eml" in rep_403.failures[0].location
+
+        # Credential-level 403 (insufficientPermissions) still aborts immediately with path context
+        def _fail_auth_403(*_args: Any) -> dict[str, Any]:
+            raise ApiError(
+                "Insufficient Permission", status_code=403, reason="insufficientPermissions"
+            )
+
+        fake.single_hook = _fail_auth_403
+        with pytest.raises(ApiError, match=r"Insufficient Permission.*bbbb000000000002\.eml"):
             run_restore(
                 _opts(isolated_env, email="b@example.com"),
                 RestoreOptions(folder=folder),

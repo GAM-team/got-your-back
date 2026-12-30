@@ -17,6 +17,7 @@ from gyb.actions import (
     require_email,
     resolve_credentials,
 )
+from gyb.api.concurrency import is_fatal_api_error
 from gyb.api.groups import GroupsMigrationClient
 from gyb.api.rate_limit import AdaptiveRateLimiter
 from gyb.auth.scopes import scopes_for_command
@@ -233,6 +234,15 @@ def _upload_single_group_message(
         print_error(format_failure_cli_detail(failure))
         return ("oversized", failure)
     except ApiError as exc:
+        if is_fatal_api_error(exc):
+            if location not in str(exc):
+                raise ApiError(
+                    f"{exc} (while processing {location})",
+                    status_code=exc.status_code,
+                    reason=exc.reason,
+                    exit_code=exc.exit_code,
+                ) from exc
+            raise
         if exc.status_code == 413:
             err_msg = f"Message rejected as oversized ({exc}); skipping."
             failure = _build_failure(
@@ -243,17 +253,15 @@ def _upload_single_group_message(
             )
             print_error(format_failure_cli_detail(failure))
             return ("oversized", failure)
-        if exc.status_code == 400:
-            err_msg = f"Skipping group message after API error: {exc}"
-            failure = _build_failure(
-                "group_upload",
-                err_msg,
-                status_code=exc.status_code,
-                reason=exc.reason,
-            )
-            print_error(format_failure_cli_detail(failure))
-            return ("error", failure)
-        raise
+        err_msg = f"Skipping group message after API error: {exc}"
+        failure = _build_failure(
+            "group_upload",
+            err_msg,
+            status_code=exc.status_code,
+            reason=exc.reason,
+        )
+        print_error(format_failure_cli_detail(failure))
+        return ("error", failure)
 
     response_code = str(resp.get("responseCode", "")).strip().upper()
     if response_code != "SUCCESS":

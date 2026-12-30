@@ -804,3 +804,51 @@ class TestE2EProblemMboxHtmlReport:
         assert "multipart" in html_text
         assert "compressed, saved" in html_text
         assert "16.00 MB" in html_text
+
+    def test_e2e_restore_survives_single_message_403_and_reports_message(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        mock_google_server: MockGoogleServer,
+        tmp_path: Path,
+    ) -> None:
+        """Reproduces #588 item 4: a 403 on one message during restore skips & names
+        that message, restores the rest, and exits 7 instead of aborting anonymously.
+        """
+        _seed_mock_credentials(isolated_env, TARGET_EMAIL, mock_google_server)
+        work = tmp_path / "restore-403"
+        shutil.copytree(SAMPLES_GYB_FORMAT, work)
+        report_file = tmp_path / "restore-403-report.html"
+
+        mock_google_server.inject_failures(
+            "/messages/import",
+            status=403,
+            reason="forbidden",
+            count=1,
+            message="Message rejected by Workspace policy",
+        )
+
+        res = cli_runner.invoke(
+            cli,
+            [
+                "restore",
+                "-e",
+                TARGET_EMAIL,
+                "-f",
+                str(work),
+                "--batch-size",
+                "1",
+                "--report",
+                str(report_file),
+                "--no-update-check",
+            ],
+        )
+        assert res.exit_code == 7, res.output
+        assert len(mock_google_server.messages) == 10
+        assert ".eml" in res.output
+        assert "HTTP 403" in res.output
+
+        html_text = report_file.read_text(encoding="utf-8")
+        assert "HTTP 403" in html_text
+        assert "403 Forbidden" in html_text
+        assert ".eml" in html_text

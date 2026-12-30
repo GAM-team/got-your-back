@@ -332,6 +332,17 @@ def diagnose_failure(
             "with '--cleanup'."
         )
 
+    if status_code == 403 and reason_lower not in {
+        "ratelimitexceeded",
+        "userratelimitexceeded",
+        "quotaexceeded",
+    }:
+        return (
+            "Google refused to import this message with HTTP 403 Forbidden (for example due to a "
+            "Google Workspace compliance/DLP rule, sender or domain policy restriction, or "
+            "mailbox policy). Inspect the message headers/attachments and Workspace admin logs."
+        )
+
     if status_code == 404 or reason_lower == "notfound":
         return (
             "The message was no longer found in Gmail when GYB fetched it (it was likely deleted "
@@ -818,7 +829,10 @@ def format_failure_cli_detail(failure: MessageFailure) -> str:
     if failure.size_bytes is not None:
         meta_bits.append(format_bytes(failure.size_bytes))
     meta_suffix = f" [{', '.join(meta_bits)}]" if meta_bits else ""
-    return f"{failure.location}{meta_suffix}: {failure.error_response}"
+    err_detail = failure.error_response
+    if failure.status_code is not None and str(failure.status_code) not in err_detail:
+        err_detail = f"HTTP {failure.status_code}: {err_detail}"
+    return f"{failure.location}{meta_suffix}: {err_detail}"
 
 
 __all__ = [

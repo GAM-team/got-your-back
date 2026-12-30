@@ -17,6 +17,16 @@ TOut = TypeVar("TOut")
 DEFAULT_MAX_INFLIGHT_BYTES = 8 * 1024 * 1024
 MAX_CONCURRENT_STREAMS = 1000
 
+FATAL_AUTH_403_REASONS: frozenset[str] = frozenset(
+    {
+        "insufficientPermissions",
+        "accessNotConfigured",
+        "unauthorizedClient",
+        "dailyLimitExceededUnreg",
+        "sslRequired",
+    }
+)
+
 
 @dataclass(slots=True, frozen=True)
 class StreamItem(Generic[TInput, TMeta]):
@@ -43,10 +53,40 @@ class StreamResult(Generic[TMeta, TOut]):
 
 
 def is_fatal_api_error(err: ApiError) -> bool:
-    """Return True for auth/permission ``ApiError``s that must abort all streams."""
+    """Return True for credential/project-level auth ``ApiError``s that must abort all streams.
+
+    Per-message HTTP 403 rejections (such as ``forbidden`` or ``domainPolicy`` on a
+    specific message's content, sender, or DLP rule) return ``False`` so callers can
+    record and skip the offending message without aborting the entire run.
+    """
     if err.status_code == 401:
         return True
-    return bool(err.status_code == 403 and err.reason not in THROTTLE_REASONS)
+    if err.status_code != 403 or err.reason in THROTTLE_REASONS:
+        return False
+    if err.reason in FATAL_AUTH_403_REASONS:
+        return True
+    msg_lower = str(err).lower()
+    return any(
+        marker in msg_lower
+        for marker in (
+            "insufficient permission",
+            "insufficient authentication scopes",
+            "api has not been used",
+            "has not been enabled",
+        )
+    )
+
+
+def _attach_item_context(err: ApiError, item: StreamItem[Any, Any]) -> ApiError:
+    loc = getattr(item.metadata, "source_desc", None) or item.item_id
+    if not loc or str(loc) in str(err):
+        return err
+    return ApiError(
+        f"{err} (while processing {loc})",
+        status_code=err.status_code,
+        reason=err.reason,
+        exit_code=err.exit_code,
+    )
 
 
 def execute_streams(
@@ -81,7 +121,7 @@ def execute_streams(
                 out = worker_fn(item)
             except ApiError as err:
                 if is_fatal_api_error(err):
-                    raise
+                    raise _attach_item_context(err, item) from err
                 result.failed_count += 1
                 if collect_results:
                     result.failed.append((item.metadata, err))
@@ -110,7 +150,7 @@ def execute_streams(
             out = worker_fn(first_item)
         except ApiError as err:
             if is_fatal_api_error(err):
-                raise
+                raise _attach_item_context(err, first_item) from err
             result.failed_count += 1
             if collect_results:
                 result.failed.append((first_item.metadata, err))
@@ -194,7 +234,7 @@ def execute_streams(
                     out = fut.result()
                 except ApiError as err:
                     if is_fatal_api_error(err):
-                        raise
+                        raise _attach_item_context(err, item) from err
                     result.failed_count += 1
                     if collect_results:
                         indexed_failed.append((seq_idx, item.metadata, err))
@@ -224,6 +264,7 @@ def execute_streams(
 
 __all__ = [
     "DEFAULT_MAX_INFLIGHT_BYTES",
+    "FATAL_AUTH_403_REASONS",
     "MAX_CONCURRENT_STREAMS",
     "StreamItem",
     "StreamResult",
