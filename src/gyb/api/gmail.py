@@ -33,7 +33,11 @@ from gyb.api.transport import (
     is_http2_enabled,
 )
 from gyb.config.constants import ImportMode, LabelType, UploadCompression
-from gyb.config.settings import MIN_GMAIL_QUOTA_PER_MINUTE, load_extra_api_args
+from gyb.config.settings import (
+    MIN_GMAIL_QUOTA_PER_MINUTE,
+    GmailQuotaSetting,
+    load_extra_api_args,
+)
 from gyb.exceptions import ApiError, ConfigError, PayloadTooLargeError
 from gyb.formatting import format_bytes
 
@@ -54,11 +58,15 @@ GMAIL_AUTO_GZIP_INITIAL_CAP_BYTES = 4 * 1024 * 1024  # 4 MiB cap prior to throug
 # Gmail v1 per-method quota-unit costs & AIMD bounds aligned 1:1 with Google's
 # official Gmail API quota reference:
 #   https://developers.google.com/workspace/gmail/api/reference/quota
-# Per-user limit: 6,000 quota units / minute (100.0 quota units / second).
+# Standard projects (post-May-2026): 'Units per minute per user' = 6,000 (100.0 u/s).
+# Grandfathered projects: 'Units per minute per user' = Unlimited, governed by
+#   'Previous quota: Units per minute per user' = 15,000 (250.0 u/s, messages.get = 5u).
 GMAIL_PER_USER_QUOTA_PER_MINUTE = 6000.0
+GMAIL_PREVIOUS_PER_USER_QUOTA_PER_MINUTE = 15000.0
 GMAIL_LABELS_LIST_WEIGHT = 1.0  # labels.list / labels.get / getProfile: 1 unit
 GMAIL_LABELS_MUTATE_WEIGHT = 5.0  # labels.create / labels.update / labels.delete: 5 units
 GMAIL_LIST_WEIGHT = 5.0  # messages.list: 5 units
+GMAIL_LEGACY_GET_WEIGHT = 5.0  # Previous-quota messages.get (all formats): 5 units
 GMAIL_GET_MINIMAL_WEIGHT = 20.0  # messages.get (format=minimal|metadata): 20 units
 GMAIL_IMPORT_WEIGHT = 25.0  # messages.import / messages.insert: 25 units
 GMAIL_BATCH_DELETE_WEIGHT = 50.0  # messages.batchDelete / messages.batchModify: 50 units
@@ -70,9 +78,9 @@ GMAIL_DEFAULT_ADDITIVE_ALPHA = 50.0
 
 
 def build_gmail_rate_limiter(
-    quota_per_minute: float | None = None,
+    quota_per_minute: GmailQuotaSetting | float | None = None,
 ) -> AdaptiveRateLimiter:
-    """Build an ``AdaptiveRateLimiter`` calibrated for ``quota_per_minute`` units/min."""
+    """Build an ``AdaptiveRateLimiter`` calibrated for ``quota_per_minute``."""
     if quota_per_minute is None:
         return AdaptiveRateLimiter(
             initial_rate=GMAIL_DEFAULT_INITIAL_RATE,
@@ -80,12 +88,17 @@ def build_gmail_rate_limiter(
             max_rate=GMAIL_DEFAULT_MAX_RATE,
             additive_alpha=GMAIL_DEFAULT_ADDITIVE_ALPHA,
         )
-    if quota_per_minute < MIN_GMAIL_QUOTA_PER_MINUTE:
+    effective_units = (
+        GMAIL_PREVIOUS_PER_USER_QUOTA_PER_MINUTE
+        if quota_per_minute == "unlimited"
+        else float(quota_per_minute)
+    )
+    if effective_units < MIN_GMAIL_QUOTA_PER_MINUTE:
         raise ConfigError(
             f"Gmail per-user quota per minute must be >= {MIN_GMAIL_QUOTA_PER_MINUTE}, "
             f"got {quota_per_minute}."
         )
-    max_rate = float(quota_per_minute) / 60.0
+    max_rate = effective_units / 60.0
     initial_rate = 0.95 * max_rate
     min_rate = min(GMAIL_DEFAULT_MIN_RATE, 0.15 * max_rate)
     additive_alpha = 0.5 * max_rate
@@ -206,6 +219,7 @@ class GmailClient:
         enable_http2: bool = True,
         import_mode: ImportMode = ImportMode.AUTO,
         upload_compression: UploadCompression = UploadCompression.AUTO,
+        legacy_quota_weights: bool = False,
     ) -> None:
         self._service = service
         self._limiter = limiter
@@ -215,6 +229,12 @@ class GmailClient:
         self._enable_http2 = enable_http2
         self._import_mode = import_mode
         self._upload_compression = upload_compression
+        self._get_raw_weight = (
+            GMAIL_LEGACY_GET_WEIGHT if legacy_quota_weights else GMAIL_GET_RAW_WEIGHT
+        )
+        self._get_minimal_weight = (
+            GMAIL_LEGACY_GET_WEIGHT if legacy_quota_weights else GMAIL_GET_MINIMAL_WEIGHT
+        )
         self._req_build_lock = threading.Lock()
         self._telemetry_lock = threading.Lock()
         self._ema_upload_bps: float | None = None
@@ -234,7 +254,7 @@ class GmailClient:
         user_id: str = "me",
         max_retries: int = 10,
         enable_http2: bool | None = None,
-        quota_per_minute: float | None = None,
+        quota_per_minute: GmailQuotaSetting | float | None = None,
     ) -> GmailClient:
         """Build a ``GmailClient`` from Google credentials and optional config/HTTP settings."""
         base_http = http if http is not None else create_http()
@@ -265,6 +285,7 @@ class GmailClient:
             user_id=user_id,
             max_retries=max_retries,
             enable_http2=effective_h2,
+            legacy_quota_weights=(quota_per_minute == "unlimited"),
         )
 
     @property
@@ -469,7 +490,7 @@ class GmailClient:
             return execute_with_retry(
                 _do_get,
                 limiter=self._limiter,
-                weight=GMAIL_GET_RAW_WEIGHT,
+                weight=self._get_raw_weight,
                 max_retries=self._max_retries,
             )
 
@@ -526,7 +547,7 @@ class GmailClient:
             return execute_with_retry(
                 _do_min_get,
                 limiter=self._limiter,
-                weight=GMAIL_GET_MINIMAL_WEIGHT,
+                weight=self._get_minimal_weight,
                 max_retries=self._max_retries,
             )
 
@@ -899,9 +920,11 @@ __all__ = [
     "GMAIL_JSON_IMPORT_THRESHOLD_BYTES",
     "GMAIL_LABELS_LIST_WEIGHT",
     "GMAIL_LABELS_MUTATE_WEIGHT",
+    "GMAIL_LEGACY_GET_WEIGHT",
     "GMAIL_LIST_WEIGHT",
     "GMAIL_MULTIPART_IMPORT_THRESHOLD_BYTES",
     "GMAIL_PER_USER_QUOTA_PER_MINUTE",
+    "GMAIL_PREVIOUS_PER_USER_QUOTA_PER_MINUTE",
     "GMAIL_RESUMABLE_CHUNK_BYTES",
     "GmailClient",
     "GmailImportSpec",

@@ -15,7 +15,7 @@ from gyb import __version__
 from gyb.api.transport import is_env_http2_disabled
 from gyb.config.constants import AuthMode, TlsVersion
 from gyb.config.paths import resolve_config_dir
-from gyb.config.settings import GlobalOptions
+from gyb.config.settings import GlobalOptions, GmailQuotaSetting, parse_gmail_quota_setting
 from gyb.exceptions import ConfigError
 from gyb.logging_config import configure_logging
 from gyb.update_check import check_for_update
@@ -127,8 +127,10 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
     readonly_scope = bool(_get_recorded(store, "readonly_scope"))
     network_storage = bool(_get_recorded(store, "network_storage"))
     quota_raw = _get_recorded(store, "gmail_quota_per_minute")
-    gmail_quota_per_minute = (
-        quota_raw if isinstance(quota_raw, int) and not isinstance(quota_raw, bool) else None
+    gmail_quota_per_minute: GmailQuotaSetting | None = (
+        parse_gmail_quota_setting(quota_raw, source_desc="--gmail-quota-per-minute")
+        if quota_raw is not None
+        else None
     )
     log_file_raw = _get_recorded(store, "log_file")
     log_file = log_file_raw.expanduser() if isinstance(log_file_raw, Path) else None
@@ -323,15 +325,15 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
     click.option(
         "--gmail-quota-per-minute",
         "gmail_quota_per_minute",
-        type=int,
-        metavar="UNITS",
+        type=str,
+        metavar="UNITS|unlimited",
         default=None,
         envvar="GYB_GMAIL_QUOTA_PER_MINUTE",
         expose_value=False,
         callback=_record_option,
         help=(
-            "Per-user Gmail API quota units per minute for your GCP project "
-            "(default: 6000; set 15000 for legacy grandfathered projects)."
+            "Per-user Gmail API quota ('Units per minute per user' in GCP Console: "
+            "default 6000, or 'unlimited' for grandfathered pre-May-2026 projects)."
         ),
     ),
     click.option(

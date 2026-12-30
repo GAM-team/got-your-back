@@ -115,18 +115,18 @@ For unattended cron servers, organizations with `gcloud` re-authentication polic
 
 ## 5. Unlock Faster Speeds on Older GCP Projects (Optional)
 
-In May 2026, Google lowered the default Gmail API per-user quota on newly created Cloud projects from `15,000` to `6,000` quota units/minute (see the [Gmail API Quota Reference](https://developers.google.com/workspace/gmail/api/reference/quota)). GYB 2 defaults to `6,000` so new projects never overshoot their limit.
+In May 2026, Google added a stricter **`Units per minute per user` = `6,000`** quota (with higher `messages.get` unit costs) on newly created Cloud projects, while setting **`Units per minute per user` = `Unlimited`** on existing grandfathered projects so they remain governed only by **`Previous quota: Units per minute per user` (`15,000`)** (see the [Gmail API Quota Reference](https://developers.google.com/workspace/gmail/api/reference/quota)). GYB 2 defaults to `6,000` so new projects never overshoot their limit.
 
-If you are **reusing an older Google Cloud project** created for GYB 1.x, your project may still have the grandfathered **`15,000`** limit (`2.5x` faster backups and restores):
+If you are **reusing an older Google Cloud project** created for GYB 1.x:
 
-1. Open the **[Google Cloud Console — Gmail API Quotas](https://console.cloud.google.com/iam-admin/quotas?service=gmail.googleapis.com)** page and select your GYB project in the top project picker.
-2. Locate **`Queries per minute per user`** (`gmail.googleapis.com`) and check the **Value** column.
-3. If your project shows **`15,000`** (or a custom Google-approved limit), save it once in `<config-dir>/config.toml` alongside `client_secrets.json`:
+1. Open **[Google Cloud Console — Gmail API Quotas](https://console.cloud.google.com/apis/api/gmail.googleapis.com/quotas)** (`APIs & Services` → `Enabled APIs & services` → `Gmail API` → `Quotas & System Limits`) and select your GYB project in the top project picker.
+2. Check the **Value** column on the **`Units per minute per user`** row *(note: do **not** confuse this with `Previous quota: Units per minute per user`, which displays `15,000` even on brand-new projects)*.
+3. If **`Units per minute per user`** says **`Unlimited`**, save `gmail_quota_per_minute = "unlimited"` in `<config-dir>/config.toml` alongside `client_secrets.json`:
    ```toml
    [project]
-   gmail_quota_per_minute = 15000
+   gmail_quota_per_minute = "unlimited"
    ```
-   *(You can also set `GYB_GMAIL_QUOTA_PER_MINUTE=15000` or pass `--gmail-quota-per-minute 15000`; run `gyb auth status` to confirm GYB sees it.)*
+   *(If Google granted a custom numeric increase on `Units per minute per user`, set that integer instead, such as `gmail_quota_per_minute = 20000`. You can also use `GYB_GMAIL_QUOTA_PER_MINUTE=unlimited` or `--gmail-quota-per-minute unlimited`; run `gyb auth status` to verify.)*
 
 ---
 

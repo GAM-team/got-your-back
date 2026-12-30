@@ -32,9 +32,11 @@ from gyb.api.gmail import (
     GMAIL_JSON_IMPORT_THRESHOLD_BYTES,
     GMAIL_LABELS_LIST_WEIGHT,
     GMAIL_LABELS_MUTATE_WEIGHT,
+    GMAIL_LEGACY_GET_WEIGHT,
     GMAIL_LIST_WEIGHT,
     GMAIL_MULTIPART_IMPORT_THRESHOLD_BYTES,
     GMAIL_PER_USER_QUOTA_PER_MINUTE,
+    GMAIL_PREVIOUS_PER_USER_QUOTA_PER_MINUTE,
     GMAIL_RESUMABLE_CHUNK_BYTES,
     GmailClient,
     GmailImportSpec,
@@ -594,12 +596,16 @@ def test_gmail_and_groups_default_rate_limiter_bounds_and_groups_503_throttling(
         in_first_minute = [ts for ts in call_times if ts < window_start + 60.0 - 1e-9]
         assert len(in_first_minute) * unit_cost <= GMAIL_PER_USER_QUOTA_PER_MINUTE
 
-    # Custom legacy 15,000 units/min project scales max_rate to 250 units/s (2.5x)
+    # Grandfathered 'unlimited' project uses 15,000 Previous-quota ceiling + 5u messages.get
+    assert GMAIL_PREVIOUS_PER_USER_QUOTA_PER_MINUTE == 15000.0
+    assert GMAIL_LEGACY_GET_WEIGHT == 5.0
     gmail_legacy = GmailClient.from_credentials(
         MagicMock(),
         http=MagicMock(),
-        quota_per_minute=15000,
+        quota_per_minute="unlimited",
     )
+    assert gmail_legacy._get_raw_weight == 5.0  # pyright: ignore[reportPrivateUsage]
+    assert gmail_legacy._get_minimal_weight == 5.0  # pyright: ignore[reportPrivateUsage]
     assert gmail_legacy.limiter.rate == pytest.approx(0.95 * 250.0)
     for _ in range(40):
         gmail_legacy.limiter.record_success()
