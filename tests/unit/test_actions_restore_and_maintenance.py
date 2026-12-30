@@ -272,7 +272,16 @@ class TestCliValidationAndRegistration:
         for args in (
             ["restore", "-e", "u@e.com", "-f", str(missing), "--no-update-check"],
             ["restore-mbox", "-e", "u@e.com", "--local-folder", str(missing), "--no-update-check"],
-            ["restore-group", "-e", "g@e.com", "-f", str(missing), "--no-update-check"],
+            [
+                "restore-group",
+                "-e",
+                "g@e.com",
+                "--use-admin",
+                "admin@e.com",
+                "-f",
+                str(missing),
+                "--no-update-check",
+            ],
             ["reindex", "-f", str(missing), "--no-update-check"],
             ["upgrade-db", "-f", str(missing), "--no-update-check"],
         ):
@@ -691,24 +700,49 @@ class TestRestoreGroupUnit:
 
         fake_groups.hook = _hook
         rep = run_restore_group(
-            _opts(isolated_env, email="grp@example.com"),
+            _opts(isolated_env, email="grp@example.com", use_admin="admin@example.com"),
             RestoreGroupOptions(folder=mbox_dir),
             groups_client=cast(GroupsMigrationClient, fake_groups),
         )
         assert rep.source_format == "mbox"
-        assert rep.actor_email == "grp@example.com"
+        assert rep.actor_email == "admin@example.com"
         assert rep.restored == 1
         assert rep.skipped_errors == 1
 
         # Resume skips a.eml and retries b.eml (now succeeding when hook removed)
         fake_groups.hook = None
         rep2 = run_restore_group(
-            _opts(isolated_env, email="grp@example.com"),
+            _opts(isolated_env, email="grp@example.com", use_admin="admin@example.com"),
             RestoreGroupOptions(folder=mbox_dir),
             groups_client=cast(GroupsMigrationClient, fake_groups),
         )
         assert rep2.skipped_already_restored == 1
         assert rep2.restored == 1
+
+    def test_restore_group_requires_use_admin_issue_364(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+        tmp_path: Path,
+    ) -> None:
+        # Regression (#364): omitting --use-admin fails immediately with exit 3
+        # instead of prompting OAuth login as the Google Group address.
+        mbox_dir = tmp_path / "grp-no-admin"
+        mbox_dir.mkdir()
+        (mbox_dir / "a.eml").write_bytes(_make_eml("Post"))
+        res = cli_runner.invoke(
+            cli,
+            [
+                "restore-group",
+                "--email",
+                "group@example.com",
+                "--folder",
+                str(mbox_dir),
+                "--no-update-check",
+            ],
+        )
+        assert res.exit_code == 3, res.output
+        assert "--use-admin" in res.output
 
 
 class TestMaintenanceUnit:
@@ -1100,7 +1134,7 @@ class TestMaintenanceUnit:
         empty_dir.mkdir()
         with pytest.raises(ConfigError, match=r"No \.mbox, \.mbx, or \.eml files found"):
             run_restore_group(
-                _opts(isolated_env, email="grp@example.com"),
+                _opts(isolated_env, email="grp@example.com", use_admin="admin@example.com"),
                 RestoreGroupOptions(folder=empty_dir),
                 groups_client=cast(GroupsMigrationClient, FakeGroupsClient()),
             )
@@ -1116,7 +1150,7 @@ class TestMaintenanceUnit:
 
         fake_groups.hook = _fail_code
         rep1 = run_restore_group(
-            _opts(isolated_env, email="grp@example.com"),
+            _opts(isolated_env, email="grp@example.com", use_admin="admin@example.com"),
             RestoreGroupOptions(folder=mbox_dir),
             groups_client=cast(GroupsMigrationClient, fake_groups),
         )
@@ -1126,7 +1160,7 @@ class TestMaintenanceUnit:
         # Next run retries because failed responseCode was NOT marked restored
         fake_groups.hook = None
         rep2 = run_restore_group(
-            _opts(isolated_env, email="grp@example.com"),
+            _opts(isolated_env, email="grp@example.com", use_admin="admin@example.com"),
             RestoreGroupOptions(folder=mbox_dir),
             groups_client=cast(GroupsMigrationClient, fake_groups),
         )
@@ -1198,7 +1232,7 @@ class TestMaintenanceUnit:
 
         fake_groups = FakeGroupsClient()
         rep = run_restore_group(
-            _opts(isolated_env, email="archive@example.com"),
+            _opts(isolated_env, email="archive@example.com", use_admin="admin@example.com"),
             RestoreGroupOptions(folder=mbox_dir, subject_prefix="[jdoe]"),
             groups_client=cast(GroupsMigrationClient, fake_groups),
         )

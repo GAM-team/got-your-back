@@ -181,3 +181,43 @@ def test_clean_message_headers_strips_nul_bytes_and_repairs_oversized_headers() 
     assert "stripped nul bytes" in changes
     assert "removed oversized bcc" in changes
     assert "truncated oversized x-giant" in changes
+
+
+def test_clean_message_headers_raw_utf8_emoji_and_duplicate_from_headers() -> None:
+    # Regression (#433, #359): raw unencoded UTF-8 / Korean / emoji / ® in From:
+    # returns email.header.Header under compat32 and must decode + RFC2047-encode cleanly.
+    for display, addr in [
+        ('"(주)한웰이쇼핑"', "help@daisomall.co.kr"),
+        ("🔥Keto_Rapid_Diet🔥", "promo@example.org"),
+        ("Brand® Team", "brand@example.com"),
+    ]:
+        raw_utf8 = (
+            f"From: {display} <{addr}>\r\n"
+            "Date: Tue, 16 Apr 2019 17:48:21 +0000\r\n"
+            "Message-ID: <utf8-from@example.com>\r\n\r\n"
+            "Body\r\n"
+        ).encode()
+        cleaned = clean_message_headers(raw_utf8)
+        parsed = email.message_from_bytes(cleaned, policy=email.policy.compat32)
+        from_headers = parsed.get_all("From") or []
+        assert len(from_headers) == 1
+        assert isinstance(from_headers[0], str)
+        decoded_name, parsed_addr = email.utils.parseaddr(from_headers[0])
+        assert parsed_addr == addr
+        decoded_display = str(email.header.make_header(email.header.decode_header(decoded_name)))
+        assert decoded_display == display.strip('"')
+        assert "replaced from" in str(parsed["X-GYB-Changes"])
+
+    # Regression (#358): duplicate From: headers are collapsed into a single valid From:
+    raw_dup = (
+        b"From: Invalid Sender Without At\r\n"
+        b"From: Real Sender <real@example.com>\r\n"
+        b"Date: Tue, 16 Apr 2019 17:48:21 +0000\r\n"
+        b"Message-ID: <dup-from@example.com>\r\n\r\n"
+        b"Body\r\n"
+    )
+    cleaned_dup = clean_message_headers(raw_dup)
+    parsed_dup = email.message_from_bytes(cleaned_dup, policy=email.policy.compat32)
+    assert parsed_dup.get_all("From") == ["Real Sender <real@example.com>"]
+    assert "deduplicated from" in str(parsed_dup["X-GYB-Changes"])
+    assert "Invalid Sender Without At" in str(parsed_dup["X-GYB-Orig-Msg-From"])

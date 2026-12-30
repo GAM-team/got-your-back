@@ -155,7 +155,12 @@ else
 fi
 
 echo_yellow "Checking GitHub URL $release_url for $gybversion GYB release ($check_type)..."
-release_json=$(curl -s $GHCLIENT "$release_url")
+release_json=$(curl -s -S -L -f $GHCLIENT "$release_url" 2>&1)
+curl_rc=$?
+if (( $curl_rc != 0 )) || [ -z "$release_json" ]; then
+  echo_red "ERROR: Failed to fetch GYB release metadata from $release_url (curl exit $curl_rc): $release_json"
+  exit 1
+fi
 
 echo_yellow "Getting file and download URL..."
 # Python is sadly the nearest to universal way to safely handle JSON with Bash
@@ -168,7 +173,12 @@ import sys
 attrib = sys.argv[1]
 gybversion = sys.argv[2]
 
-release = json.load(sys.stdin)
+try:
+  release = json.load(sys.stdin)
+except Exception as exc:
+  print('ERROR: Failed to parse GitHub release JSON ({0})'.format(exc))
+  sys.exit(0)
+
 if type(release) is list:
   for a_release in release:
     if a_release['prerelease'] and gybversion != 'prerelease':
@@ -184,7 +194,7 @@ try:
       break
   else:
     print('ERROR: Attribute: {0} for $gybfile version {1} not found'.format(attrib, gybversion))
-except KeyError:
+except (KeyError, TypeError):
   print('ERROR: assets value not found in JSON value of:\n\n%s' % release)"
 
 pycmd="python3"
@@ -197,18 +207,18 @@ $pycmd -V >/dev/null 2>&1
 rc=$?
 if (( $rc != 0 )); then
   echo_red "ERROR: No version of python installed."
-  exit
+  exit 1
 fi
 
 browser_download_url=$(echo "$release_json" | $pycmd -c "$pycode" browser_download_url $gybversion)
 if [[ ${browser_download_url:0:5} = "ERROR" ]]; then
   echo_red "${browser_download_url}"
-  exit
+  exit 1
 fi
 name=$(echo "$release_json" | $pycmd -c "$pycode" name $gybversion)
 if [[ ${name:0:5} = "ERROR" ]]; then
   echo_red "${name}"
-  exit
+  exit 1
 fi
 # Temp dir for archive (cleaned up automatically on any exit)
 temp_archive_dir=$(mktemp -d 2>/dev/null || mktemp -d -t 'mytmpdir')

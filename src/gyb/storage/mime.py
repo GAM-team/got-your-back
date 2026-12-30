@@ -9,6 +9,7 @@ import email.policy
 import email.utils
 import io
 import re
+from collections.abc import Sequence
 
 DEFAULT_CLEANUP_FROM = "gyb-restore@gyb-restore.local"
 DEFAULT_RESTORE_CLEANUP_FROM = "GYB Restore <gyb-restore@gyb-restore.local>"
@@ -31,8 +32,49 @@ def _extract_fallback_addr(fallback_from: str) -> str:
     return DEFAULT_CLEANUP_FROM
 
 
+def _decode_header_value(val: str | email.header.Header) -> str:
+    """Decode a ``compat32`` header value (``str`` or ``Header``) cleanly to ``str``."""
+    if isinstance(val, str):
+        try:
+            val.encode("utf-8")
+            return val
+        except UnicodeEncodeError:
+            # Surrogate-escaped raw 8-bit bytes inside str
+            raw_b = val.encode("utf-8", errors="surrogateescape")
+            try:
+                return raw_b.decode("utf-8")
+            except UnicodeDecodeError:
+                return raw_b.decode("latin-1")
+
+    chunks: list[str] = []
+    for chunk, charset in email.header.decode_header(val):
+        if isinstance(chunk, str):
+            chunks.append(chunk)
+        else:
+            if charset and charset.lower() != "unknown-8bit":
+                try:
+                    chunks.append(chunk.decode(charset, errors="replace"))
+                    continue
+                except LookupError:
+                    pass
+            try:
+                chunks.append(chunk.decode("utf-8"))
+            except UnicodeDecodeError:
+                chunks.append(chunk.decode("latin-1"))
+    return "".join(chunks)
+
+
+def _safe_ascii_header_value(text: str) -> str:
+    """Return ``text`` as pure ASCII, RFC 2047-encoding non-ASCII characters if needed."""
+    try:
+        text.encode("ascii")
+        return text
+    except UnicodeEncodeError:
+        return email.header.Header(text, charset="utf-8", maxlinelen=76).encode()
+
+
 def sanitize_from_header(
-    old_from: str | None,
+    old_from: str | email.header.Header | None,
     *,
     cleanup_from: str = DEFAULT_CLEANUP_FROM,
 ) -> str:
@@ -40,13 +82,18 @@ def sanitize_from_header(
 
     If ``old_from`` is missing or lacks a single-``@`` email address, preserves any
     real display name (e.g., ``Joe Schmo`` -> ``Joe Schmo <gyb-restore@gyb-restore.local>``)
-    or falls back to ``cleanup_from``.
+    or falls back to ``cleanup_from``. Safely decodes ``email.header.Header`` objects
+    produced by ``compat32`` on raw UTF-8 / emoji / 8-bit ``From`` headers.
     """
-    if not old_from or not old_from.strip():
+    if old_from is None:
         return cleanup_from
 
-    stripped = old_from.strip()
-    name, addr = email.utils.parseaddr(old_from)
+    decoded_from = _decode_header_value(old_from)
+    if not decoded_from or not decoded_from.strip():
+        return cleanup_from
+
+    stripped = decoded_from.strip()
+    name, addr = email.utils.parseaddr(decoded_from)
 
     if addr and addr.count("@") == 1:
         return email.utils.formataddr((name, addr))
@@ -172,17 +219,21 @@ def clean_message_headers(
         changes.append("stripped nul bytes")
 
     omsg = email.message_from_bytes(raw_bytes, policy=email.policy.compat32)
-    orig_id = omsg["message-id"]
-    orig_date = omsg["date"]
-    orig_from = omsg["from"]
+    raw_orig_id: str | email.header.Header | None = omsg["message-id"]
+    raw_orig_date: str | email.header.Header | None = omsg["date"]
+    orig_id = _decode_header_value(raw_orig_id) if raw_orig_id is not None else None
+    orig_date = _decode_header_value(raw_orig_date) if raw_orig_date is not None else None
+    raw_id_was_header = isinstance(raw_orig_id, email.header.Header)
+    raw_date_was_header = isinstance(raw_orig_date, email.header.Header)
 
     # 1. Message-ID
     _, orig_id_addr = email.utils.parseaddr(orig_id or "")
-    if not orig_id_addr:
+    if not orig_id_addr or raw_id_was_header:
         new_id = email.utils.make_msgid(domain="gyb-restore.local")
         if orig_id is not None:
-            omsg.replace_header("Message-ID", new_id)
-            omsg.add_header("X-GYB-Orig-Msg-Id", orig_id)
+            del omsg["Message-ID"]
+            omsg["Message-ID"] = new_id
+            omsg.add_header("X-GYB-Orig-Msg-Id", _safe_ascii_header_value(orig_id))
             changes.append("replaced msgid")
         else:
             omsg.add_header("Message-ID", new_id)
@@ -209,8 +260,8 @@ def clean_message_headers(
                 new_date_gmt = gmt_formatted
             except (TypeError, ValueError):
                 new_date_gmt = None
-            date_needs_change = orig_date != new_date and (
-                new_date_gmt is None or orig_date != new_date_gmt
+            date_needs_change = raw_date_was_header or (
+                orig_date != new_date and (new_date_gmt is None or orig_date != new_date_gmt)
             )
         except (TypeError, ValueError, IndexError, OverflowError):
             new_date = fallback_date
@@ -218,23 +269,43 @@ def clean_message_headers(
 
     if date_needs_change:
         if orig_date is not None:
-            omsg.replace_header("Date", new_date)
-            omsg.add_header("X-GYB-Orig-Msg-Date", orig_date)
+            del omsg["Date"]
+            omsg["Date"] = new_date
+            omsg.add_header("X-GYB-Orig-Msg-Date", _safe_ascii_header_value(orig_date))
             changes.append("replaced date")
         else:
             omsg.add_header("Date", new_date)
             changes.append("added date")
 
-    # 3. From
-    new_from = sanitize_from_header(orig_from, cleanup_from=cleanup_from)
-    if orig_from != new_from:
-        if orig_from is not None:
+    # 3. From (including raw UTF-8/Header decoding [#433, #359] and deduplication [#358])
+    raw_froms: Sequence[str | email.header.Header] = omsg.get_all("from") or ()
+    if not raw_froms:
+        omsg.add_header("From", cleanup_from)
+        changes.append("added from")
+    elif len(raw_froms) == 1:
+        raw_from_0 = raw_froms[0]
+        orig_from_str = _decode_header_value(raw_from_0)
+        new_from = sanitize_from_header(orig_from_str, cleanup_from=cleanup_from)
+        if isinstance(raw_from_0, email.header.Header) or orig_from_str != new_from:
             omsg.replace_header("From", new_from)
-            omsg.add_header("X-GYB-Orig-Msg-From", orig_from)
+            omsg.add_header("X-GYB-Orig-Msg-From", _safe_ascii_header_value(orig_from_str))
             changes.append("replaced from")
-        else:
-            omsg.add_header("From", new_from)
-            changes.append("added from")
+    else:
+        decoded_froms = [_decode_header_value(val) for val in raw_froms]
+        chosen_source = decoded_froms[0]
+        for candidate in decoded_froms:
+            _, cand_addr = email.utils.parseaddr(candidate)
+            if cand_addr and cand_addr.count("@") == 1:
+                chosen_source = candidate
+                break
+        new_from = sanitize_from_header(chosen_source, cleanup_from=cleanup_from)
+        del omsg["From"]
+        omsg["From"] = new_from
+        omsg.add_header(
+            "X-GYB-Orig-Msg-From",
+            _safe_ascii_header_value("; ".join(decoded_froms)),
+        )
+        changes.append("deduplicated from")
 
     # 4. Repair oversized individual headers (>32,768 bytes — Google's single-header limit)
     raw_headers = list(omsg.items())

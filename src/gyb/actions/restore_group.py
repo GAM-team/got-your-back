@@ -327,11 +327,13 @@ def run_restore_group(
     """Restore messages from a GYB SQLite backup or mbox/eml folder into a Workspace Group."""
     started_at = dt.datetime.now(dt.UTC).astimezone()
     group_email = require_email(opts, command_name="restore-group")
-    actor_email = (
-        opts.use_admin.strip()
-        if opts.use_admin is not None and opts.use_admin.strip()
-        else group_email
-    )
+    if opts.use_admin is None or not opts.use_admin.strip():
+        raise ConfigError(
+            "'gyb restore-group' requires --use-admin <admin@yourdomain.com> "
+            "(a Google Workspace Super Administrator account; Google Groups cannot "
+            "sign in directly)."
+        )
+    actor_email = opts.use_admin.strip()
     folder = (
         group_opts.folder.expanduser()
         if group_opts.folder is not None

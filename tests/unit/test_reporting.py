@@ -512,7 +512,11 @@ class TestReportingActionIntegration:
         rep_dir = tmp_path / "grp-reports"
         rep_dir.mkdir()
         rep = run_restore_group(
-            GlobalOptions(email="team@example.com", config_dir=isolated_env),
+            GlobalOptions(
+                email="team@example.com",
+                use_admin="admin@example.com",
+                config_dir=isolated_env,
+            ),
             RestoreGroupOptions(
                 folder=src,
                 report=ReportOptions(enabled=True, report_path=rep_dir),
@@ -554,6 +558,8 @@ class TestReportingActionIntegration:
                 "restore-group",
                 "-e",
                 "team@example.com",
+                "--use-admin",
+                "admin@example.com",
                 "-f",
                 str(src),
                 "--report",
