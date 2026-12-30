@@ -304,15 +304,27 @@ def test_impersonated_adc_uses_source_credentials_for_iam_signer_and_maps_signbl
     isolated_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import google.auth.impersonated_credentials
+    from google.auth import (
+        credentials as ga_creds,
+    )
+    from google.auth import (
+        exceptions as ga_exceptions,
+    )
+    from google.auth import (
+        iam as ga_iam,
+    )
+    from google.auth import (
+        impersonated_credentials as ga_imp,
+    )
 
     from gyb.auth.adc import create_delegated_credentials, refresh_adc_credentials
 
     sa_email = "gyb-sa@gyb-v5na.iam.gserviceaccount.com"
+    base_creds_cls: Any = ga_creds.Credentials
 
-    class FakeBaseUserCreds(google.auth.credentials.Credentials):
+    class FakeBaseUserCreds(base_creds_cls):
         def __init__(self) -> None:
-            super().__init__()
+            base_creds_cls.__init__(self)
             self.token = "admin-user-token"
             self.refreshed = False
 
@@ -325,7 +337,7 @@ def test_impersonated_adc_uses_source_credentials_for_iam_signer_and_maps_signbl
             self.token = "admin-user-token"
 
     base_user = FakeBaseUserCreds()
-    imp_creds = google.auth.impersonated_credentials.Credentials(
+    imp_creds = ga_imp.Credentials(
         source_credentials=base_user,
         target_principal=sa_email,
         target_scopes=list(ADC_IAM_SCOPES),
@@ -349,7 +361,7 @@ def test_impersonated_adc_uses_source_credentials_for_iam_signer_and_maps_signbl
         def refresh(self, _req: Any) -> None:
             self.refreshed = True
 
-    monkeypatch.setattr(google.auth.iam, "Signer", FakeSigner)
+    monkeypatch.setattr(ga_iam, "Signer", FakeSigner)
     monkeypatch.setattr(service_account, "Credentials", FakeServiceAccountCredentials)
 
     create_delegated_credentials(
@@ -366,7 +378,7 @@ def test_impersonated_adc_uses_source_credentials_for_iam_signer_and_maps_signbl
 
     # IAM signBlob 403 TransportError maps to actionable AuthError (exit 9), not TransportError
     bad_creds = MagicMock()
-    t_err_cls: Any = google.auth.exceptions.TransportError
+    t_err_cls: Any = ga_exceptions.TransportError
     bad_creds.refresh.side_effect = t_err_cls(
         "Error calling the IAM signBlob API: Permission 'iam.serviceAccounts.signBlob' denied"
     )

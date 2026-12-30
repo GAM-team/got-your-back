@@ -155,13 +155,14 @@ def _extract_hd_from_id_token(id_token_jwt: Any) -> str | None:
     except (ValueError, UnicodeDecodeError):
         return None
     if isinstance(claims, dict):
-        hd = claims.get("hd")
+        claims_dict = cast(dict[str, Any], claims)
+        hd = claims_dict.get("hd")
         if isinstance(hd, str) and hd.strip():
             return hd.strip()
     return None
 
 
-def _detect_hosted_domain(credentials: Any, *, http: GybHttp) -> str | None:
+def detect_hosted_domain(credentials: Any, *, http: GybHttp) -> str | None:
     """Detect whether the authenticated Google account belongs to a Workspace domain (``hd``).
 
     Checks the verified OIDC ``id_token`` first and falls back to the OAuth2
@@ -198,7 +199,8 @@ def _detect_hosted_domain(credentials: Any, *, http: GybHttp) -> str | None:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     if isinstance(payload, dict):
-        hd = payload.get("hd")
+        payload_dict = cast(dict[str, Any], payload)
+        hd = payload_dict.get("hd")
         if isinstance(hd, str) and hd.strip():
             return hd.strip()
     return None
@@ -237,7 +239,7 @@ def _authenticate_bootstrap_client(
         (SCOPE_OPENID, SCOPE_EMAIL, SCOPE_CLOUD_PLATFORM),
         **flow_kwargs,
     )
-    hosted_domain = _detect_hosted_domain(creds, http=http)
+    hosted_domain = detect_hosted_domain(creds, http=http)
     return CloudSetupClient.from_credentials(
         creds,
         http=http,

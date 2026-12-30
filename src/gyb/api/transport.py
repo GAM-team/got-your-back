@@ -246,7 +246,8 @@ class GybAuthRequest(google_auth_httplib2.Request):  # type: ignore[misc]
                 proxy_info=None if is_mds else getattr(http_target, "proxy_info", None),
                 user_agent=getattr(http_target, "user_agent", None),
             )
-            certs = getattr(self.http, "certificates", None)
+            self_http: Any = self.http
+            certs = getattr(self_http, "certificates", None)
             if not is_mds and certs is not None:
                 http_target.certificates = certs
 

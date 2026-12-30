@@ -936,7 +936,7 @@ class TestProjectCreateAndDelete:
         import base64
         from types import SimpleNamespace
 
-        from gyb.actions.project import _authenticate_bootstrap_client, _detect_hosted_domain
+        from gyb.actions.project import detect_hosted_domain
 
         def _make_jwt(claims: dict[str, Any]) -> str:
             hdr = base64.urlsafe_b64encode(b'{"alg":"RS256"}').rstrip(b"=").decode()
@@ -949,7 +949,7 @@ class TestProjectCreateAndDelete:
             id_token=_make_jwt({"email": "admin@pdl.jaylee.us", "hd": "pdl.jaylee.us"}),
             token="tok-ws",
         )
-        assert _detect_hosted_domain(ws_creds, http=http) == "pdl.jaylee.us"
+        assert detect_hosted_domain(ws_creds, http=http) == "pdl.jaylee.us"
         http.request.assert_not_called()
 
         # 2. Consumer account (no hd in id_token and no hd in userinfo) -> None
@@ -961,7 +961,7 @@ class TestProjectCreateAndDelete:
             id_token=_make_jwt({"email": "consumer-nocal@gmail.com"}),
             token="tok-consumer",
         )
-        assert _detect_hosted_domain(consumer_creds, http=http) is None
+        assert detect_hosted_domain(consumer_creds, http=http) is None
         http.request.assert_called_once()
 
         # 3. Missing id_token falls back to userinfo hd claim
@@ -971,7 +971,7 @@ class TestProjectCreateAndDelete:
             json.dumps({"email": "admin@corp.example", "hd": "corp.example"}).encode(),
         )
         fallback_creds = SimpleNamespace(id_token=None, token="tok-fb")
-        assert _detect_hosted_domain(fallback_creds, http=http) == "corp.example"
+        assert detect_hosted_domain(fallback_creds, http=http) == "corp.example"
 
         # 4. Bootstrap auth requests online-only (no refresh token), openid + email + cloud-platform
         captured: dict[str, Any] = {}
@@ -982,18 +982,22 @@ class TestProjectCreateAndDelete:
             captured["kwargs"] = kwargs
             return ws_creds
 
+        fake_client = MagicMock(spec=CloudSetupClient)
+        fake_client.list_projects.return_value = []
+
+        def _fake_from_creds(_c: Any, **kw: Any) -> Any:
+            fake_client.hosted_domain = kw.get("hosted_domain")
+            return fake_client
+
         monkeypatch.setattr("gyb.actions.project.run_pkce_oauth_flow", _fake_pkce)
         monkeypatch.setattr(
-            "gyb.actions.project.CloudSetupClient.from_credentials",
-            lambda _c, **kw: SimpleNamespace(hosted_domain=kw.get("hosted_domain")),
+            "gyb.actions.project.CloudSetupClient.from_credentials", _fake_from_creds
         )
-        client_res = _authenticate_bootstrap_client(
-            "admin@pdl.jaylee.us",
+        run_project_delete(
             GlobalOptions(email="admin@pdl.jaylee.us", config_dir=isolated_env),
+            ProjectDeleteOptions(project_filter="gyb", yes=True),
             http=http,
-            headless=False,
-            browser_opener=None,
-            input_fn=lambda _p: "",
+            is_tty=False,
             output_fn=lambda _s: None,
         )
         assert captured["kwargs"]["access_type"] == "online"
@@ -1002,7 +1006,7 @@ class TestProjectCreateAndDelete:
         assert "openid" in captured["scopes"]
         assert "https://www.googleapis.com/auth/userinfo.email" in captured["scopes"]
         assert "https://www.googleapis.com/auth/cloud-platform" in captured["scopes"]
-        assert client_res.hosted_domain == "pdl.jaylee.us"
+        assert fake_client.hosted_domain == "pdl.jaylee.us"
 
     def test_project_create_warns_existing_gyb_projects_and_checks_config_dir_writable(
         self,

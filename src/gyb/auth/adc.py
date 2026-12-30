@@ -126,13 +126,15 @@ def create_delegated_credentials(
     # `roles/iam.serviceAccountTokenCreator` on `SA`. Use `_source_credentials` directly for
     # `:signBlob` when there are no intermediate delegates and target matches `sa_email`.
     signer_creds: Any = source_creds
+    source_any: Any = source_creds
+    inner_creds: Any = getattr(source_any, "_source_credentials", None)
     if (
         isinstance(source_creds, google.auth.impersonated_credentials.Credentials)
-        and not getattr(source_creds, "_delegates", None)
-        and getattr(source_creds, "_source_credentials", None) is not None
-        and getattr(source_creds, "_target_principal", None) == sa_email
+        and not getattr(source_any, "_delegates", None)
+        and inner_creds is not None
+        and getattr(source_any, "_target_principal", None) == sa_email
     ):
-        signer_creds = source_creds._source_credentials
+        signer_creds = inner_creds
 
     if not getattr(signer_creds, "valid", False) or not getattr(signer_creds, "token", None):
         refresh_adc_credentials(signer_creds, auth_request, sa_email=sa_email)

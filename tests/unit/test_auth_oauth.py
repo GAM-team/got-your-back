@@ -598,11 +598,11 @@ def test_pkce_oauth_warns_and_retries_when_user_leaves_scopes_unchecked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _write_client_secrets(isolated_env)
-    monkeypatch.setattr(
-        google.oauth2.id_token,
-        "verify_oauth2_token",
-        lambda *_a, **_kw: {"iss": "https://accounts.google.com", "email": "alice@gmail.com"},
-    )
+
+    def _fake_verify(*_a: Any, **_kw: Any) -> dict[str, str]:
+        return {"iss": "https://accounts.google.com", "email": "alice@gmail.com"}
+
+    monkeypatch.setattr(google.oauth2.id_token, "verify_oauth2_token", _fake_verify)
 
     # 1st attempt: user clicked Continue without checking Gmail scope (only userinfo.email granted)
     # 2nd attempt: user checks Gmail scope -> succeeds and saves token!
