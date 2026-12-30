@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -33,26 +34,36 @@ def refresh_adc_credentials(
     auth_request: Any,
     *,
     sa_email: str | None = None,
+    max_retries: int = 4,
+    sleeper: Callable[[float], None] = time.sleep,
 ) -> None:
-    """Refresh ADC credentials, wrapping google-auth errors into GYB exceptions."""
-    try:
-        credentials.refresh(auth_request)
-    except google.auth.exceptions.RefreshError as exc:
-        raise TokenRefreshError(f"Failed to refresh ADC credentials: {exc}") from exc
-    except google.auth.exceptions.TransportError as exc:
-        msg = str(exc)
-        if "iam.serviceAccounts.signBlob" in msg or "IAM_PERMISSION_DENIED" in msg:
-            sa_hint = sa_email or "<service-account-email>"
-            raise AuthError(
-                f"IAM permission 'iam.serviceAccounts.signBlob' was denied when signing "
-                f"Domain-Wide Delegation JWTs for {sa_hint}. Grant the "
-                "'roles/iam.serviceAccountTokenCreator' role on that service account to your "
-                "active ADC principal (or run:\n"
-                f"  gcloud iam service-accounts add-iam-policy-binding {sa_hint} "
-                "--member=<user:you@domain.com|serviceAccount:...> "
-                "--role=roles/iam.serviceAccountTokenCreator)."
-            ) from exc
-        raise TransportError(f"Network error while refreshing ADC credentials: {exc}") from exc
+    """Refresh ADC credentials with bounded retry on transient network/token errors."""
+    for attempt in range(max_retries + 1):
+        try:
+            credentials.refresh(auth_request)
+            return
+        except google.auth.exceptions.RefreshError as exc:
+            if bool(getattr(exc, "retryable", False)) and attempt < max_retries:
+                sleeper(min(8.0, 0.5 * (2**attempt)))
+                continue
+            raise TokenRefreshError(f"Failed to refresh ADC credentials: {exc}") from exc
+        except google.auth.exceptions.TransportError as exc:
+            msg = str(exc)
+            if "iam.serviceAccounts.signBlob" in msg or "IAM_PERMISSION_DENIED" in msg:
+                sa_hint = sa_email or "<service-account-email>"
+                raise AuthError(
+                    f"IAM permission 'iam.serviceAccounts.signBlob' was denied when signing "
+                    f"Domain-Wide Delegation JWTs for {sa_hint}. Grant the "
+                    "'roles/iam.serviceAccountTokenCreator' role on that service account to your "
+                    "active ADC principal (or run:\n"
+                    f"  gcloud iam service-accounts add-iam-policy-binding {sa_hint} "
+                    "--member=<user:you@domain.com|serviceAccount:...> "
+                    "--role=roles/iam.serviceAccountTokenCreator)."
+                ) from exc
+            if attempt < max_retries:
+                sleeper(min(8.0, 0.5 * (2**attempt)))
+                continue
+            raise TransportError(f"Network error while refreshing ADC credentials: {exc}") from exc
 
 
 def resolve_service_account_email(

@@ -654,6 +654,30 @@ def run_pkce_oauth_flow(
     raise AuthError(f"Authorization incomplete for {actor_email}. Token was not saved.")
 
 
+def _refresh_oauth_token_with_retry(
+    creds: Any,
+    auth_request: Any,
+    *,
+    max_retries: int = 4,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> None:
+    """Refresh stored 3LO OAuth credentials with bounded backoff on transient network errors."""
+    for attempt in range(max_retries + 1):
+        try:
+            creds.refresh(auth_request)
+            return
+        except google.auth.exceptions.RefreshError as exc:
+            if bool(getattr(exc, "retryable", False)) and attempt < max_retries:
+                sleeper(min(8.0, 0.5 * (2**attempt)))
+                continue
+            raise TokenRefreshError(f"Failed to refresh OAuth token: {exc}") from exc
+        except google.auth.exceptions.TransportError as exc:
+            if attempt < max_retries:
+                sleeper(min(8.0, 0.5 * (2**attempt)))
+                continue
+            raise TransportError(f"Network error refreshing OAuth token: {exc}") from exc
+
+
 def get_oauth_credentials(
     actor_email: str,
     required_scopes: Sequence[str],
@@ -663,6 +687,8 @@ def get_oauth_credentials(
     headless: bool = False,
     interactive: bool = True,
     force_refresh: bool = False,
+    max_refresh_retries: int = 4,
+    sleeper: Callable[[float], None] = time.sleep,
     browser_opener: Callable[[str], bool] = webbrowser.open,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
@@ -695,12 +721,12 @@ def get_oauth_credentials(
                 needs_reauth = True
             else:
                 auth_request = GybAuthRequest(http_obj)
-                try:
-                    stored_any.refresh(auth_request)
-                except google.auth.exceptions.RefreshError as exc:
-                    raise TokenRefreshError(f"Failed to refresh OAuth token: {exc}") from exc
-                except google.auth.exceptions.TransportError as exc:
-                    raise TransportError(f"Network error refreshing OAuth token: {exc}") from exc
+                _refresh_oauth_token_with_retry(
+                    stored_any,
+                    auth_request,
+                    max_retries=max_refresh_retries,
+                    sleeper=sleeper,
+                )
                 save_token(config_dir, actor_email, stored)
                 return stored
         else:

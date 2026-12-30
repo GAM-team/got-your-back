@@ -489,3 +489,82 @@ def test_network_error_diagnosis_and_recovery_notices(
     msg = str(exc_info.value)
     assert "DNS resolution failed" in msg
     assert "re-run GYB to resume" in msg
+
+
+def test_execute_with_retry_handles_google_auth_transport_and_refresh_errors() -> None:
+    """Reproduces #588 item 3: network/transient errors during token renewal must retry."""
+    import socket
+
+    import google.auth.exceptions
+
+    from gyb.exceptions import AuthError, TokenRefreshError
+
+    clock = FakeClock()
+    limiter = AdaptiveRateLimiter(
+        clock=clock.monotonic,
+        sleeper=clock.sleep,
+        rng=random.Random(21),
+    )
+
+    # 1. google.auth.exceptions.TransportError + retryable RefreshError both retry and recover
+    attempts = 0
+    ga_transport_cls: Any = google.auth.exceptions.TransportError
+    ga_refresh_cls: Any = google.auth.exceptions.RefreshError
+
+    def _flaky_token_renewal() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            cause = ConnectionResetError("Connection reset during /token POST")
+            err = ga_transport_cls(cause)
+            err.__cause__ = cause
+            raise err
+        if attempts == 2:
+            raise ga_refresh_cls("503 backend unavailable", retryable=True)
+        return "token-renewed-ok"
+
+    assert execute_with_retry(_flaky_token_renewal, limiter=limiter, max_retries=5) == (
+        "token-renewed-ok"
+    )
+    assert attempts == 3
+    assert len(clock.sleeps) == 2
+
+    # 2. Exhausted google.auth.exceptions.TransportError unwraps __cause__ for diagnosis
+    def _always_auth_dns_fail() -> str:
+        cause = socket.gaierror("nodename nor servname provided")
+        err = ga_transport_cls(cause)
+        err.__cause__ = cause
+        raise err
+
+    with pytest.raises(TransportError) as transport_exc:
+        execute_with_retry(_always_auth_dns_fail, limiter=limiter, max_retries=1)
+    assert "DNS resolution failed" in str(transport_exc.value)
+
+    # 3. Permanent IAM signBlob 403 fails fast as AuthError (exit 9) without retrying
+    iam_calls = 0
+
+    def _iam_denied() -> str:
+        nonlocal iam_calls
+        iam_calls += 1
+        raise ga_transport_cls(
+            "Error calling the IAM signBlob API: "
+            "IAM_PERMISSION_DENIED on iam.serviceAccounts.signBlob"
+        )
+
+    with pytest.raises(AuthError) as auth_exc:
+        execute_with_retry(_iam_denied, limiter=limiter, max_retries=5)
+    assert auth_exc.value.exit_code == 9
+    assert iam_calls == 1
+
+    # 4. Non-retryable RefreshError fails fast as TokenRefreshError (exit 18)
+    revoked_calls = 0
+
+    def _revoked_token() -> str:
+        nonlocal revoked_calls
+        revoked_calls += 1
+        raise ga_refresh_cls("invalid_grant: Token has been expired or revoked.", retryable=False)
+
+    with pytest.raises(TokenRefreshError) as refresh_exc:
+        execute_with_retry(_revoked_token, limiter=limiter, max_retries=5)
+    assert refresh_exc.value.exit_code == 18
+    assert revoked_calls == 1

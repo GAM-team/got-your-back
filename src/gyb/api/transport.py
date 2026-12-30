@@ -262,6 +262,12 @@ class GybAuthRequest(google_auth_httplib2.Request):  # type: ignore[misc]
             ga_mod: Any = google_auth_httplib2
             return ga_mod._Response(response, data)
         except (modern_httplib2.HttpLib2Error, http.client.HTTPException, OSError) as exc:
+            self_any_obj: Any = self
+            base_http: Any = self_any_obj.http
+            if http_target is not base_http:
+                evict_fn = getattr(base_http, "evict_connections", None)
+                if callable(evict_fn):
+                    evict_fn()
             err_cls: Any = google.auth.exceptions.TransportError
             raise err_cls(exc) from exc
 

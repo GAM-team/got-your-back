@@ -143,3 +143,66 @@ def test_persistent_tcp_resets_fail_transparently_with_actionable_diagnosis(
         assert "re-run GYB to resume" in msg
     finally:
         server.stop()
+
+
+def test_token_renewal_recovers_from_midrun_tcp_reset(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """End-to-end verification for #588 item 3: TCP reset while GybAuthRequest
+    renews an access token inside ThreadSafeAuthorizedHttp is retried cleanly.
+    """
+    from google.oauth2.credentials import Credentials
+
+    from gyb.api.transport import ThreadSafeAuthorizedHttp
+
+    server = _FlakyTcpServer(drop_count=2)
+    server.start()
+    try:
+        http = GybHttp(timeout=5.0, enable_http2=False)
+        creds_ctor: Any = Credentials
+        creds: Any = creds_ctor(
+            token=None,
+            refresh_token="refresh-tok",
+            token_uri=f"http://127.0.0.1:{server.port}/token",
+            client_id="cid",
+            client_secret="csec",
+        )
+        # Teach _FlakyTcpServer's JSON response to satisfy google-auth's access_token check
+        authed = ThreadSafeAuthorizedHttp(creds, http=http)
+        sleeps: list[float] = []
+        now = [0.0]
+        limiter = AdaptiveRateLimiter(
+            clock=lambda: now[0],
+            sleeper=lambda s: (sleeps.append(s), now.__setitem__(0, now[0] + s))[0],  # type: ignore[func-returns-value]
+            rng=random.Random(7),
+        )
+
+        # Custom refresh calling GybAuthRequest against the flaky TCP server
+        def _refresh_via_auth_req(_req: Any) -> None:
+            authed_any: Any = authed
+            resp = authed_any._request(
+                url=f"http://127.0.0.1:{server.port}/token",
+                method="POST",
+                body=b"grant_type=refresh_token",
+                timeout=2.0,
+            )
+            assert int(resp.status) == 200
+            creds.token = "renewed-token"
+
+        creds.refresh = _refresh_via_auth_req
+
+        def _api_call() -> dict[str, Any]:
+            resp, content = authed.request(f"http://127.0.0.1:{server.port}/api", method="GET")
+            assert int(resp.status) == 200
+            parsed: dict[str, Any] = json.loads(content.decode())
+            return parsed
+
+        out = execute_with_retry(_api_call, limiter=limiter, max_retries=5)
+        assert out["ok"] is True
+        assert creds.token == "renewed-token"
+        assert len(sleeps) >= 1
+        err_out = capsys.readouterr().err
+        assert "TransportError" in err_out
+        assert "Network connection recovered; resuming." in err_out
+    finally:
+        server.stop()

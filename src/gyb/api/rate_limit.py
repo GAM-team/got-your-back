@@ -16,10 +16,17 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, TextIO, TypeVar, cast, overload
 
+import google.auth.exceptions
 import googleapiclient.errors
 import modern_httplib2
 
-from gyb.exceptions import ApiError, PayloadTooLargeError, TransportError
+from gyb.exceptions import (
+    ApiError,
+    AuthError,
+    PayloadTooLargeError,
+    TokenRefreshError,
+    TransportError,
+)
 
 logger = logging.getLogger("gyb.api.rate_limit")
 
@@ -49,11 +56,19 @@ _RETRYABLE_NETWORK_ERRORS: tuple[type[BaseException], ...] = (
     TimeoutError,
     modern_httplib2.ServerNotFoundError,
     modern_httplib2.HttpLib2Error,
+    google.auth.exceptions.TransportError,
 )
+
+
+def _is_iam_signblob_permission_error(exc: BaseException) -> bool:
+    msg = str(exc)
+    return "iam.serviceAccounts.signBlob" in msg or "IAM_PERMISSION_DENIED" in msg
 
 
 def diagnose_network_error(exc: BaseException) -> str:
     """Return a concise, actionable plain-English diagnosis for a transport failure."""
+    if isinstance(exc, google.auth.exceptions.TransportError) and exc.__cause__ is not None:
+        exc = exc.__cause__
     msg_lower = str(exc).lower()
     if isinstance(exc, (modern_httplib2.ServerNotFoundError, socket.gaierror)) or (
         "name or service not known" in msg_lower
@@ -550,7 +565,29 @@ def execute_with_retry(
                 status_code=info.status_code,
                 reason=info.reason,
             ) from exc
+        except google.auth.exceptions.RefreshError as exc:
+            if bool(getattr(exc, "retryable", False)) and attempt < max_retries:
+                wait_s = limiter.compute_backoff(attempt)
+                logger.debug(
+                    "Transient token RefreshError (attempt=%d/%d): %s — retrying in %.2fs",
+                    attempt + 1,
+                    max_retries,
+                    exc,
+                    wait_s,
+                )
+                limiter.sleep(wait_s)
+                continue
+            if soft_errors:
+                return None
+            raise TokenRefreshError(f"Failed to refresh access token: {exc}") from exc
         except _RETRYABLE_NETWORK_ERRORS as exc:
+            if isinstance(
+                exc, google.auth.exceptions.TransportError
+            ) and _is_iam_signblob_permission_error(exc):
+                raise AuthError(
+                    f"IAM permission 'iam.serviceAccounts.signBlob' was denied while "
+                    f"refreshing Domain-Wide Delegation credentials: {exc}"
+                ) from exc
             if attempt < max_retries:
                 wait_s = limiter.compute_backoff(attempt)
                 logger.debug(

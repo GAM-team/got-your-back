@@ -372,3 +372,23 @@ def test_impersonated_adc_uses_source_credentials_for_iam_signer_and_maps_signbl
     assert exc_info.value.exit_code == 9
     assert "roles/iam.serviceAccountTokenCreator" in str(exc_info.value)
     assert sa_email in str(exc_info.value)
+
+    # Transient network error during startup ADC refresh retries and succeeds (#588 item 3)
+    flaky_calls = 0
+    sleeps: list[float] = []
+
+    class FlakyAdcCreds:
+        def refresh(self, _req: Any) -> None:
+            nonlocal flaky_calls
+            flaky_calls += 1
+            if flaky_calls < 3:
+                raise t_err_cls("Connection reset by peer")
+
+    refresh_adc_credentials(
+        FlakyAdcCreds(),
+        MagicMock(),
+        max_retries=4,
+        sleeper=sleeps.append,
+    )
+    assert flaky_calls == 3
+    assert len(sleeps) == 2
