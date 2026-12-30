@@ -464,3 +464,23 @@ def test_store_messages_reconciles_existing_uidless_rel_path_row(tmp_path: Path)
         msgs = list(repo.iter_messages_for_restore())
         assert msgs[0].gmail_id == "18f1000000000099"
         assert msgs[0].labels == ("INBOX",)
+
+
+def test_sqlite_repo_write_lock_blocks_concurrent_writers_allows_ro_readers(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "locked-repo"
+    with SqliteBackupRepository(folder, account_email="user@example.com") as writer:
+        assert writer.count_messages() == 0
+        # Second writer fails fast with StorageError (exit 8)
+        with pytest.raises(StorageError, match="Another GYB process is already using") as exc_info:
+            SqliteBackupRepository(folder, account_email="user@example.com")
+        assert exc_info.value.exit_code == 8
+
+        # Read-only readers still succeed concurrently without acquiring a write lock
+        with (
+            SqliteBackupRepository(folder, read_only=True) as ro1,
+            SqliteBackupRepository(folder, read_only=True) as ro2,
+        ):
+            assert ro1.count_messages() == 0
+            assert ro2.count_messages() == 0

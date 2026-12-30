@@ -14,6 +14,7 @@ from gyb.cli.output import print_error
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ConfigError, StorageError
 from gyb.storage.base import ReindexReport
+from gyb.storage.lock import ProcessFileLock
 from gyb.storage.migrations import (
     SCHEMA_VERSION,
     detect_schema_state,
@@ -266,37 +267,38 @@ def run_upgrade_db(
     finally:
         ro_conn.close()
 
-    if state.kind == "empty":
-        init_conn = sqlite3.connect(db_path)
-        try:
-            initialize_v200_schema(
-                init_conn,
-                account_email=opts.email,
-                network_storage=opts.network_storage,
+    with ProcessFileLock(db_path, description=f"backup folder '{folder}'"):
+        if state.kind == "empty":
+            init_conn = sqlite3.connect(db_path)
+            try:
+                initialize_v200_schema(
+                    init_conn,
+                    account_email=opts.email,
+                    network_storage=opts.network_storage,
+                )
+            finally:
+                init_conn.close()
+            emit(f"Initialized empty database {db_path} to schema {target_schema}.")
+            return UpgradeDbReport(
+                folder=folder,
+                db_path=db_path,
+                current_schema="empty",
+                target_schema=target_schema,
+                dry_run=False,
+                migrated=False,
+                backup_path=None,
+                messages_count=0,
+                labels_count=0,
+                message_labels_count=0,
             )
-        finally:
-            init_conn.close()
-        emit(f"Initialized empty database {db_path} to schema {target_schema}.")
-        return UpgradeDbReport(
-            folder=folder,
-            db_path=db_path,
-            current_schema="empty",
-            target_schema=target_schema,
-            dry_run=False,
-            migrated=False,
-            backup_path=None,
-            messages_count=0,
-            labels_count=0,
-            message_labels_count=0,
-        )
 
-    assert state.legacy_db_version is not None
-    current_schema = f"1.9x v{state.legacy_db_version}"
-    mig = migrate_v1_to_v200(
-        db_path,
-        keep_backup=upgrade_opts.keep_backup,
-        network_storage=opts.network_storage,
-    )
+        assert state.legacy_db_version is not None
+        current_schema = f"1.9x v{state.legacy_db_version}"
+        mig = migrate_v1_to_v200(
+            db_path,
+            keep_backup=upgrade_opts.keep_backup,
+            network_storage=opts.network_storage,
+        )
 
     emit(f"Upgraded database {db_path} from {current_schema} to {target_schema}:")
     emit(f"  Messages migrated: {mig.messages_migrated}")

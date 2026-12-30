@@ -150,3 +150,42 @@ def test_unsupported_resume_schema_version_raises(tmp_path: Path) -> None:
 
     with pytest.raises(SchemaVersionError):
         RestoreResumeStore(db_path)
+
+
+def test_concurrent_resume_store_locks_out_second_runner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduces #588 item 5: concurrent restores targeting the same resume DB fail fast."""
+    import errno
+
+    from gyb.exceptions import StorageError
+    from gyb.storage.lock import ProcessFileLock
+
+    db_path = tmp_path / "target@example.com-restored.sqlite"
+    with RestoreResumeStore(db_path) as first_store:
+        first_store.mark_restored("1", "gid1")
+        with pytest.raises(StorageError, match="Another GYB process is already using") as exc_info:
+            RestoreResumeStore(db_path)
+        assert exc_info.value.exit_code == 8
+        assert "pid=" in str(exc_info.value)
+
+    # Once first store closes, a subsequent run acquires the lock cleanly
+    with RestoreResumeStore(db_path) as second_store:
+        assert second_store.completed_keys() == {"1"}
+
+    # Fallback sidecar lock works when filesystem rejects flock with ENOSYS
+    def _enosys_lock(_fd: int) -> None:
+        raise OSError(errno.ENOSYS, "Function not implemented")
+
+    monkeypatch.setattr("gyb.storage.lock._try_os_lock", _enosys_lock)
+    fb_target = tmp_path / "nfs-resume.sqlite"
+    with (
+        ProcessFileLock(fb_target, description="NFS resume DB"),
+        pytest.raises(StorageError, match="Another GYB process is already using"),
+        ProcessFileLock(fb_target, description="NFS resume DB"),
+    ):
+        pass
+    # Fallback sidecar is removed on release
+    with ProcessFileLock(fb_target, description="NFS resume DB"):
+        pass

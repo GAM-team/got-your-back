@@ -12,6 +12,7 @@ from typing import Self
 
 from gyb.config.paths import resolve_config_dir
 from gyb.exceptions import SchemaVersionError
+from gyb.storage.lock import ProcessFileLock
 from gyb.storage.migrations import (
     apply_rw_pragmas,
     create_v1_backup,
@@ -74,16 +75,25 @@ class RestoreResumeStore:
         self.backup_path: Path | None = None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._closed = False
-        if self._needs_legacy_v1_backup():
-            self.backup_path = create_v1_backup(self.db_path)
-        self._conn = sqlite3.connect(self.db_path)
+        self._lock = ProcessFileLock(
+            self.db_path,
+            description=f"restore resume database '{self.db_path}'",
+        )
+        self._lock.acquire()
+        conn: sqlite3.Connection | None = None
         try:
+            if self._needs_legacy_v1_backup():
+                self.backup_path = create_v1_backup(self.db_path)
+            conn = sqlite3.connect(self.db_path)
+            self._conn = conn
             self.journal_mode = apply_rw_pragmas(self._conn, network_storage=network_storage)
             self._initialize_or_upgrade()
         except Exception:
-            self._conn.close()
+            if conn is not None:
+                conn.close()
             if self.backup_path is not None:
                 restore_from_v1_backup(self.db_path, self.backup_path)
+            self._lock.release()
             raise
 
     def _needs_legacy_v1_backup(self) -> bool:
@@ -182,8 +192,11 @@ class RestoreResumeStore:
 
     def close(self) -> None:
         if not self._closed:
-            self._conn.close()
-            self._closed = True
+            try:
+                self._conn.close()
+            finally:
+                self._lock.release()
+                self._closed = True
 
     def reset(self) -> None:
         """Clear all recorded restored items (used by ``--no-resume``)."""

@@ -26,6 +26,7 @@ from gyb.storage.base import (
     ReindexReport,
     StoredMessage,
 )
+from gyb.storage.lock import ProcessFileLock
 from gyb.storage.migrations import (
     DEFAULT_FALLBACK_TIMESTAMP_MS,
     apply_rw_pragmas,
@@ -164,10 +165,23 @@ class SqliteBackupRepository(BackupRepository):
         self._legacy_has_labels = False
         self._legacy_has_msgid = False
         self._closed = False
-        self._conn = self._open_connection(
-            account_email=account_email,
-            auto_migrate=auto_migrate,
-        )
+        self._lock: ProcessFileLock | None = None
+        if not self.read_only:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            self._lock = ProcessFileLock(
+                self.db_path,
+                description=f"backup folder '{self.folder}'",
+            )
+            self._lock.acquire()
+        try:
+            self._conn = self._open_connection(
+                account_email=account_email,
+                auto_migrate=auto_migrate,
+            )
+        except Exception:
+            if self._lock is not None:
+                self._lock.release()
+            raise
 
     def _open_connection(
         self,
@@ -281,8 +295,12 @@ class SqliteBackupRepository(BackupRepository):
 
     def close(self) -> None:
         if not self._closed:
-            self._conn.close()
-            self._closed = True
+            try:
+                self._conn.close()
+            finally:
+                if self._lock is not None:
+                    self._lock.release()
+                self._closed = True
 
     def _require_writable(self, operation: str) -> None:
         if self.read_only:

@@ -852,3 +852,76 @@ class TestE2EProblemMboxHtmlReport:
         assert "HTTP 403" in html_text
         assert "403 Forbidden" in html_text
         assert ".eml" in html_text
+
+    def test_e2e_concurrent_restores_on_same_folder_prevent_duplicate_uploads(
+        self,
+        isolated_env: Path,
+        mock_google_server: MockGoogleServer,
+        tmp_path: Path,
+    ) -> None:
+        """Reproduces #588 item 5: two restores launched concurrently on the same
+        folder must not both upload the same messages and both exit 0.
+        """
+        import threading
+
+        from gyb.actions.restore import RestoreOptions, run_restore
+        from gyb.config.settings import GlobalOptions
+        from gyb.exceptions import StorageError
+        from gyb.reporting import ReportOptions
+
+        _seed_mock_credentials(isolated_env, TARGET_EMAIL, mock_google_server)
+        work = tmp_path / "concurrent-restore"
+        shutil.copytree(SAMPLES_GYB_FORMAT, work)
+
+        # Gate the first import on MockGoogleServer until thread 2 attempts to start restore
+        first_import_entered = threading.Event()
+        release_first_import = threading.Event()
+        orig_dispatch = mock_google_server._dispatch_route  # pyright: ignore[reportPrivateUsage]
+
+        def _gated_dispatch(
+            method: str,
+            path: str,
+            query: dict[str, list[str]],
+            headers: dict[str, str],
+            body: bytes,
+        ) -> Any:
+            if path.endswith("/messages/import") and not first_import_entered.is_set():
+                first_import_entered.set()
+                release_first_import.wait(timeout=5.0)
+            return orig_dispatch(method, path, query, headers, body)
+
+        mock_google_server._dispatch_route = _gated_dispatch  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+
+        opts = GlobalOptions(
+            email=TARGET_EMAIL,
+            config_dir=isolated_env,
+            quiet=True,
+            no_update_check=True,
+        )
+        r_opts = RestoreOptions(
+            folder=work,
+            max_streams=1,
+            report=ReportOptions(enabled=False),
+        )
+
+        t1_outcomes: list[Any] = []
+
+        def _run_first() -> None:
+            rep = run_restore(opts, r_opts)
+            t1_outcomes.append(rep)
+
+        t1 = threading.Thread(target=_run_first)
+        t1.start()
+        assert first_import_entered.wait(timeout=5.0)
+
+        # Second concurrent restore fails immediately with StorageError (exit code 8)
+        with pytest.raises(StorageError, match="Another GYB process is already using") as exc_info:
+            run_restore(opts, r_opts)
+        assert exc_info.value.exit_code == 8
+
+        release_first_import.set()
+        t1.join(timeout=10.0)
+        assert len(t1_outcomes) == 1
+        assert t1_outcomes[0].restored == 11
+        # Exactly 11 messages uploaded — zero duplicates!
+        assert len(mock_google_server.messages) == 11
