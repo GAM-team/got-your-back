@@ -567,11 +567,11 @@ def test_gmail_and_groups_default_rate_limiter_bounds_and_groups_503_throttling(
     assert GMAIL_IMPORT_WEIGHT == 25.0
     assert GMAIL_BATCH_DELETE_WEIGHT == 50.0
     assert GMAIL_GET_RAW_WEIGHT == 60.0
-    assert GMAIL_DEFAULT_INITIAL_RATE == 95.0
+    assert GMAIL_DEFAULT_INITIAL_RATE == 85.0
     assert GMAIL_DEFAULT_MIN_RATE == 15.0
-    assert GMAIL_DEFAULT_MAX_RATE == 98.0
-    assert GMAIL_DEFAULT_ADDITIVE_ALPHA == 50.0
-    assert gmail.limiter.rate == pytest.approx(95.0)
+    assert GMAIL_DEFAULT_MAX_RATE == 90.0
+    assert GMAIL_DEFAULT_ADDITIVE_ALPHA == 45.0
+    assert gmail.limiter.rate == pytest.approx(85.0)
 
     # Simulated 60-second rolling window: raw gets (60u), minimal gets (20u), and imports (25u)
     # stay within Google's 6,000 quota-unit/min per-user budget.
@@ -613,10 +613,10 @@ def test_gmail_and_groups_default_rate_limiter_bounds_and_groups_503_throttling(
     )
     assert gmail_legacy._get_raw_weight == 5.0  # pyright: ignore[reportPrivateUsage]
     assert gmail_legacy._get_minimal_weight == 5.0  # pyright: ignore[reportPrivateUsage]
-    assert gmail_legacy.limiter.rate == pytest.approx(0.95 * 250.0)
-    for _ in range(40):
+    assert gmail_legacy.limiter.rate == pytest.approx(0.85 * 250.0)
+    for _ in range(80):
         gmail_legacy.limiter.record_success()
-    assert gmail_legacy.limiter.rate == pytest.approx(0.98 * 250.0)
+    assert gmail_legacy.limiter.rate == pytest.approx(0.90 * 250.0)
 
     groups_default = GroupsMigrationClient.from_credentials(MagicMock(), http=MagicMock())
     assert GROUPS_DEFAULT_INITIAL_RATE == 5.0

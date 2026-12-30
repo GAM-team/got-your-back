@@ -71,11 +71,11 @@ GMAIL_GET_MINIMAL_WEIGHT = 20.0  # messages.get (format=minimal|metadata): 20 un
 GMAIL_IMPORT_WEIGHT = 25.0  # messages.import / messages.insert: 25 units
 GMAIL_BATCH_DELETE_WEIGHT = 50.0  # messages.batchDelete / messages.batchModify: 50 units
 GMAIL_GET_RAW_WEIGHT = 60.0  # messages.get (format=raw|full|html): 60 units
-GMAIL_DEFAULT_INITIAL_RATE = 95.0  # 5,700 units/min (95% of 6,000/min cap)
+GMAIL_DEFAULT_INITIAL_RATE = 85.0  # 5,100 units/min (85% of 6,000/min cap)
 GMAIL_DEFAULT_MIN_RATE = 15.0  # 0.25 raw gets/sec floor under heavy contention
-GMAIL_QUOTA_HEADROOM_FACTOR = 0.98  # 2% rolling-window RTT jitter guard across 16 H2 streams
-GMAIL_DEFAULT_MAX_RATE = 98.0  # 5,880 units/min (98% of 6,000/min per-user ceiling)
-GMAIL_DEFAULT_ADDITIVE_ALPHA = 50.0
+GMAIL_QUOTA_HEADROOM_FACTOR = 0.90  # 10% headroom for concurrent Gmail UI / sync / tools
+GMAIL_DEFAULT_MAX_RATE = 90.0  # 5,400 units/min (90% of 6,000/min per-user ceiling)
+GMAIL_DEFAULT_ADDITIVE_ALPHA = 45.0
 GMAIL_DEFAULT_MULTIPLICATIVE_BETA = 0.7
 
 
@@ -103,9 +103,9 @@ def build_gmail_rate_limiter(
         )
     raw_ceiling = effective_units / 60.0
     max_rate = GMAIL_QUOTA_HEADROOM_FACTOR * raw_ceiling
-    initial_rate = 0.95 * raw_ceiling
+    initial_rate = 0.85 * raw_ceiling
     min_rate = min(GMAIL_DEFAULT_MIN_RATE, 0.15 * max_rate)
-    additive_alpha = 0.5 * raw_ceiling
+    additive_alpha = 0.45 * raw_ceiling
     return AdaptiveRateLimiter(
         initial_rate=initial_rate,
         min_rate=min_rate,
