@@ -184,16 +184,25 @@ class AdaptiveRateLimiter:
             return self._throttle_generation
 
     def acquire(self, weight: float = 1.0) -> None:
-        """Reserve the next monotonic execution slot and sleep outside the lock if needed."""
+        """Reserve the next monotonic execution slot and sleep outside the lock if needed.
+
+        If another concurrent stream records a throttle cooldown while this stream is
+        sleeping on a pre-reserved slot, re-reserves a post-cooldown paced slot so
+        sleeping streams never fire into an active cooldown or stampede at cooldown end.
+        """
         effective_weight = max(weight, 0.0)
-        with self._lock:
-            now = self._clock()
-            slot = max(now, self._cooldown_until, self._next_slot_at)
-            interval = effective_weight / self._rate
-            self._next_slot_at = slot + interval
-            wait_seconds = slot - now
-        if wait_seconds > 0.0:
-            self._sleeper(wait_seconds)
+        while True:
+            with self._lock:
+                now = self._clock()
+                slot = max(now, self._cooldown_until, self._next_slot_at)
+                interval = effective_weight / self._rate
+                self._next_slot_at = slot + interval
+                wait_seconds = slot - now
+            if wait_seconds > 0.0:
+                self._sleeper(wait_seconds)
+            with self._lock:
+                if self._clock() >= self._cooldown_until:
+                    return
 
     def acquire_upload_gate(self, payload_bytes: int, max_bytes: int | None = None) -> None:
         """Validate upload size pre-flight and pace proportionally to payload megabytes."""
@@ -248,6 +257,7 @@ class AdaptiveRateLimiter:
             wait_s = self._compute_backoff_locked(attempt)
             target_until = max(self._cooldown_until, now + wait_s)
             self._cooldown_until = target_until
+            self._next_slot_at = max(self._next_slot_at, target_until)
             return max(0.0, target_until - now)
 
     def notify_network_interruption(

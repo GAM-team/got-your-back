@@ -351,6 +351,38 @@ def test_aimd_coalesces_rate_cut_across_concurrent_inflight_generation() -> None
     assert w_next >= 2.0
 
 
+def test_acquire_repaces_streams_when_throttle_occurs_mid_sleep() -> None:
+    """Streams sleeping in acquire() must honor a cooldown set while they slept."""
+    clock = FakeClock()
+    triggered = False
+    limiter: AdaptiveRateLimiter | None = None
+
+    def _sleep_with_mid_flight_throttle(sec: float) -> None:
+        nonlocal triggered
+        clock.sleep(sec)
+        if not triggered and limiter is not None:
+            triggered = True
+            # Another concurrent stream hits 403 right as this sleep finishes
+            limiter.record_throttle(attempt=0)
+
+    limiter = AdaptiveRateLimiter(
+        initial_rate=10.0,
+        min_rate=1.0,
+        max_rate=20.0,
+        base_backoff=2.0,
+        clock=clock.monotonic,
+        sleeper=_sleep_with_mid_flight_throttle,
+        rng=random.Random(3),
+    )
+
+    # First slot is immediate (0s), second slot sleeps 0.1s and encounters mid-sleep throttle
+    limiter.acquire(weight=1.0)
+    limiter.acquire(weight=1.0)
+    assert triggered is True
+    assert clock.mono >= limiter.cooldown_until
+    assert len(clock.sleeps) == 2
+
+
 def test_execute_with_retry_throttle_status_codes_triggers_aimd_cut() -> None:
     # Default: 503 is retried as transient without cutting AIMD rate
     clock_default = FakeClock()
