@@ -28,9 +28,9 @@ dependencies = [
     "click==8.5.1",
     "cryptography==51.0.1",
     "google-api-python-client==2.204.1",
-    "google-auth==2.63.5",
+    "google-auth==2.63.7",
     "google-auth-httplib2==0.4.4",
-    "modern-httplib2==1.32.1.post4",
+    "modern-httplib2==1.32.1.post5",
     "pysocks==1.7.1",
 ]
 
