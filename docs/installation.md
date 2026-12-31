@@ -13,7 +13,7 @@ This guide covers installing GYB 2, upgrading from a previous version, and compl
 Pre-built binaries include everything GYB needs — no separate Python installation required. Download the latest package from the [GitHub Releases](https://github.com/GAM-team/got-your-back/releases) page:
 
 - **Windows:**
-  - `gyb-<version>-windows-x86_64.exe` (standard Intel/AMD 64-bit) or `gyb-<version>-windows-arm64.exe` (Windows on ARM) — signed graphical installer that adds `gyb` to your `PATH` and launches initial setup.
+  - `gyb-<version>-windows-x86_64.exe` (standard Intel/AMD 64-bit) or `gyb-<version>-windows-arm64.exe` (Windows on ARM) — signed graphical installer that adds `gyb` to your `PATH`, enables PowerShell tab completion, and launches initial setup.
   - Portable `.zip` archives are also available if you prefer to extract GYB manually.
 - **macOS (Apple Silicon, macOS 15 Sequoia or newer):**
   - `gyb-<version>-macos-aarch64.tar.xz` — signed and Apple notarized.
@@ -30,16 +30,17 @@ Open a terminal and run:
 bash <(curl -s -S -L https://git.io/gyb-install)
 ```
 
-This downloads the right archive for your OS and CPU architecture, extracts GYB to `~/bin/gyb`, adds a shell alias, and walks you through initial setup.
+This downloads the right archive for your OS and CPU architecture, extracts GYB to `~/bin/gyb`, adds `gyb` to your `PATH`, enables shell tab completion (`zsh`, `bash`, and `fish`), and walks you through initial setup.
 
-#### Manual Archive Extraction
+#### Manual Archive Extraction & Tab Completion
 
-If you downloaded a `.tar.xz` or `.zip` manually:
+If you downloaded a `.tar.xz` or `.zip` manually (or installed from Python source):
 
-- **Windows:** Extract the `.zip` (for example to `C:\GYB`) and open Command Prompt or PowerShell in that folder.
-- **macOS / Linux:** Extract the archive (for example into `~/bin/gyb`) and optionally add an alias to your shell profile (`~/.zshrc` or `~/.bashrc`):
+- **Windows:** Extract the `.zip` (for example to `C:\GYB`), add `C:\GYB` to your `PATH`, and run `gyb completion install` in PowerShell to enable tab completion *(if PowerShell blocks profile scripts on a fresh Windows install, run `Set-ExecutionPolicy RemoteSigned -Scope CurrentUser` once)*.
+- **macOS / Linux:** Extract the archive (for example into `~/bin/gyb`), add it to `PATH`, and enable tab completion:
   ```bash
-  echo "alias gyb='~/bin/gyb/gyb'" >> ~/.zshrc
+  echo 'export PATH="$PATH:$HOME/bin/gyb"' >> ~/.zshrc
+  ~/bin/gyb/gyb completion install
   ```
 
 ### Option B: Install from Python Source (Python 3.11–3.14)

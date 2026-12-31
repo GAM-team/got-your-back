@@ -1,7 +1,12 @@
-"""Shared Click option decorators supporting global flags before or after subcommands."""
+"""Shared Click option decorators supporting global flags before or after subcommands.
+
+IMPORTANT: When adding, renaming, or changing CLI options here, you MUST update
+``docs/commands.md`` AND sync ``Command-Reference.md`` in the GitHub Wiki.
+"""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,6 +15,7 @@ from typing import Any, TypeVar, cast
 
 import click
 from click.core import ParameterSource
+from click.shell_completion import CompletionItem
 
 from gyb import __version__
 from gyb.api.transport import is_env_http2_disabled
@@ -179,6 +185,31 @@ def has_commandline_global_options(ctx: click.Context) -> bool:
     return any(entry.source == ParameterSource.COMMANDLINE for entry in store.values())
 
 
+def _complete_saved_emails(
+    ctx: click.Context,
+    _param: click.Parameter,
+    incomplete: str,
+) -> list[CompletionItem]:
+    """Suggest saved account emails from ``<config-dir>/tokens/*.json`` and ``*.cfg``."""
+    store = _get_raw_store(ctx)
+    cfg_raw = _get_recorded(store, "config_dir")
+    explicit_cfg = cfg_raw if isinstance(cfg_raw, Path) else None
+    candidates: set[str] = set()
+    prefix = incomplete.lower()
+    with contextlib.suppress(OSError):
+        cfg_dir = resolve_config_dir(explicit_cfg)
+        tokens_dir = cfg_dir / "tokens"
+        if tokens_dir.is_dir():
+            for path in tokens_dir.glob("*.json"):
+                if "@" in path.stem and path.stem.lower().startswith(prefix):
+                    candidates.add(path.stem)
+        if cfg_dir.is_dir():
+            for path in cfg_dir.glob("*.cfg"):
+                if "@" in path.stem and path.stem.lower().startswith(prefix):
+                    candidates.add(path.stem)
+    return [CompletionItem(email) for email in sorted(candidates)]
+
+
 _OptionDecorator = Callable[[Callable[..., Any]], Callable[..., Any]]
 
 _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
@@ -191,6 +222,7 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         envvar="GYB_EMAIL",
         expose_value=False,
         callback=_record_option,
+        shell_complete=_complete_saved_emails,
         help="Full email address of the Gmail user or Workspace group.",
     ),
     click.option(

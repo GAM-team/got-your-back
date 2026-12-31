@@ -1,4 +1,8 @@
-"""Click CLI subcommands for local storage maintenance (``gyb reindex``, ``gyb upgrade-db``)."""
+"""Click CLI subcommands for local storage maintenance (``gyb reindex``, ``gyb upgrade-db``).
+
+IMPORTANT: Any CLI command/option changes here MUST be updated in ``docs/commands.md``
+AND synced to ``Command-Reference.md`` in the GitHub Wiki.
+"""
 
 from __future__ import annotations
 

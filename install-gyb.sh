@@ -248,8 +248,12 @@ if [ "$upgrade_only" = true ]; then
     exit 1
   fi
 
+  if [ "$update_profile" = true ]; then
+    "$target_dir/gyb/gyb" --no-update-check completion install || true
+  fi
+
   if [ -f "$target_dir/gyb/oauth2service.json" ] || compgen -G "$target_dir/gyb/*.cfg" > /dev/null 2>&1; then
-    echo_yellow "NOTE (Upgrading from GYB 1.9x -> 2.0): GYB 2.0 uses subcommands (e.g. 'gyb backup -e user@domain.com')"
+    echo_yellow "NOTE (Upgrading from GYB 1.x -> GYB 2): GYB 2 uses subcommands (e.g. 'gyb backup --email user@domain.com')"
     echo_yellow "instead of '--action', and keyless Google ADC instead of auto-loading oauth2service.json."
     echo_yellow "See Migration Guide: https://github.com/GAM-team/got-your-back/blob/main/docs/migrating.md"
   fi
@@ -270,6 +274,7 @@ if [ "$update_profile" = true ]; then
   elif [ "$myos" == "linux" ]; then
     update_profile "$HOME/.bashrc" || update_profile "$HOME/.bash_profile" || update_profile "$HOME/.profile"
   fi
+  "$target_dir/gyb/gyb" --no-update-check completion install || true
 else
   echo_yellow "skipping profile update."
 fi

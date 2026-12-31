@@ -1,4 +1,8 @@
-"""Click CLI subcommands for ``gyb restore``, ``gyb restore-mbox``, and ``gyb restore-group``."""
+"""Click CLI subcommands for ``gyb restore``, ``gyb restore-mbox``, and ``gyb restore-group``.
+
+IMPORTANT: Any CLI command/option changes here MUST be updated in ``docs/commands.md``
+AND synced to ``Command-Reference.md`` in the GitHub Wiki.
+"""
 
 from __future__ import annotations
 

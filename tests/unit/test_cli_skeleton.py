@@ -67,7 +67,13 @@ class TestRootVersionAndHelp:
         cli_runner: CliRunner,
         isolated_env: Path,
     ) -> None:
-        for argv in (["--help"], ["auth", "--help"], ["labels", "--help"], ["project", "--help"]):
+        for argv in (
+            ["--help"],
+            ["auth", "--help"],
+            ["labels", "--help"],
+            ["project", "--help"],
+            ["completion", "--help"],
+        ):
             res = cli_runner.invoke(cli, argv, terminal_width=80)
             assert res.exit_code == 0, res.output
             commands_section = res.output.split("Commands:\n", 1)[1]
@@ -75,6 +81,34 @@ class TestRootVersionAndHelp:
                 f"Truncated command summary in {' '.join(argv)}:\n{commands_section}"
             )
             assert "sqlite" not in commands_section.lower()
+
+    def test_all_cli_commands_and_options_documented_in_commands_md(self) -> None:
+        """Enforce that every CLI subcommand and option stays documented in docs/commands.md."""
+        repo_root = Path(__file__).resolve().parents[2]
+        doc = (repo_root / "docs" / "commands.md").read_text(encoding="utf-8")
+        missing: list[str] = []
+
+        def _walk(cmd: click.Command, path: str) -> None:
+            if path and f"`gyb {path}" not in doc and f"`{path}`" not in doc:
+                # Allow `gyb completion {bash|zsh|fish|powershell}` grouped header
+                leaf = path.split()[-1]
+                if not (path.startswith("completion ") and f"{leaf}" in doc):
+                    missing.append(f"command: gyb {path}")
+            for param in cmd.params:
+                if isinstance(param, click.Option):
+                    for opt in (*param.opts, *param.secondary_opts):
+                        if f"`{opt}`" not in doc and f"`{opt} " not in doc:
+                            missing.append(f"option on 'gyb {path or '<root>'}': {opt}")
+            if isinstance(cmd, click.Group):
+                for name, sub in sorted(cmd.commands.items()):
+                    _walk(sub, f"{path} {name}".strip())
+
+        _walk(cli, "")
+        assert not missing, (
+            "CLI commands/options missing from docs/commands.md "
+            "(also remember to sync Command-Reference.md in the GitHub Wiki!):\n  - "
+            + "\n  - ".join(missing)
+        )
 
     def test_legacy_198_invocations_fail_with_syntax_guidance(
         self,

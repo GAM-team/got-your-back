@@ -301,9 +301,16 @@ jobs:
           $signtool = "${{ steps.certum.outputs.signtool-path }}"
           $thumbprint = "${{ steps.certum.outputs.cert-thumbprint }}"
           $targetDir = (Resolve-Path "dist/gyb").Path
-          Write-Host "Searching for binaries to sign in $targetDir..."
+          Write-Host "Generating PowerShell completion script for signing..."
+          $psCompletion = & "$env:gyb" --no-update-check completion powershell
+          [System.IO.File]::WriteAllText(
+            "$targetDir\gyb-completion.ps1",
+            (($psCompletion -join "`r`n") + "`r`n"),
+            [System.Text.UTF8Encoding]::new($true)
+          )
 
-          $files = Get-ChildItem -Path $targetDir -Recurse -Include *.exe, *.dll, *.pyd
+          Write-Host "Searching for binaries and scripts to sign in $targetDir..."
+          $files = Get-ChildItem -Path $targetDir -Recurse -Include *.exe, *.dll, *.pyd, *.ps1
           $filesToSign = @()
           foreach ($file in $files) {
             $sig = Get-AuthenticodeSignature $file.FullName
@@ -466,11 +473,31 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "Installed GYB failed with exit code $LASTEXITCODE"
             }
+
+            Write-Host "Verifying installed PowerShell tab completion..."
+            if (-not (Test-Path "$env:SystemDrive\GYB\gyb-completion.ps1")) {
+              throw "Expected $env:SystemDrive\GYB\gyb-completion.ps1 to be installed"
+            }
+            $ps5AllUsers = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\profile.ps1"
+            if (-not (Test-Path $ps5AllUsers) -or -not ((Get-Content $ps5AllUsers -Raw) -match 'gyb completion')) {
+              throw "Expected GYB completion hook in $ps5AllUsers"
+            }
+            $env:PATH = "$env:SystemDrive\GYB;$env:PATH"
+            . "$env:SystemDrive\GYB\gyb-completion.ps1"
+            $matches = [System.Management.Automation.CommandCompletion]::CompleteInput("gyb rest", 8, $null).CompletionMatches | ForEach-Object { $_.CompletionText }
+            Write-Host "PowerShell completion matches for 'gyb rest': $($matches -join ', ')"
+            if (($matches -notcontains 'restore') -or ($matches -notcontains 'restore-mbox') -or ($matches -notcontains 'restore-group')) {
+              throw "PowerShell tab completion did not return expected restore commands: $($matches -join ', ')"
+            }
           } finally {
             Pop-Location
             if (Test-Path $uninstaller) {
               Write-Host "Uninstalling GYB..."
               Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+              $ps5AllUsers = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\profile.ps1"
+              if ((Test-Path $ps5AllUsers) -and ((Get-Content $ps5AllUsers -Raw) -match 'gyb completion')) {
+                throw "Expected GYB completion hook to be removed on uninstall from $ps5AllUsers"
+              }
             }
           }
 

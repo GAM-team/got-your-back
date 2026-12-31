@@ -56,7 +56,11 @@ Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environmen
     Check: NeedsAddPath(ExpandConstant('{app}'))
 
 [Run]
+Filename: "{app}\gyb.exe"; Parameters: "completion install --scope machine --install-dir ""{app}"" --quiet --no-update-check"; Flags: runhidden; StatusMsg: "Configuring PowerShell tab completion..."
 Filename: "{app}\gyb-setup.bat"; Description: "Run GYB initial setup"; Flags: postinstall shellexec skipifsilent unchecked
+
+[UninstallRun]
+Filename: "{app}\gyb.exe"; Parameters: "completion uninstall --scope machine --quiet --no-update-check"; Flags: runhidden; RunOnceId: "RemoveGybCompletion"
 
 [Code]
 const

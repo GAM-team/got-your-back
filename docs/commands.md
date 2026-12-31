@@ -94,6 +94,7 @@ Both commands share the same options:
 | `--strip-labels` | Flag | `false` | Do not restore original labels (mutually exclusive with `--label-prefix`) |
 | `--vault` | Flag | `false` | Import as deleted so messages are hidden from Gmail and visible only in Google Vault |
 | `--no-resume`, `--noresume` | Flag | `false` | Reset restore progress tracking and re-import all messages from scratch |
+| `--trust-v1-resume` | Flag | `false` | Trust unverified GYB 1.x `-restored.sqlite` entries instead of re-verifying them |
 | `--dedupe` | Flag | `false` | Check target mailbox by `Message-ID` before importing and skip messages already present |
 | `--cleanup` | Flag | `false` | Repair malformed/missing `Message-ID`, `Date`, `From`, NUL bytes, and `>32 KB` headers in memory |
 | `--cleanup-date` | `DATE` | Current local time | Fallback RFC 2822 `Date` header value for `--cleanup` |
@@ -107,6 +108,7 @@ Both commands share the same options:
 | `--compress-uploads`, `-z` | Flag | `false` | Shorthand for `--upload-compression on` |
 | `--no-compress-uploads` | Flag | `false` | Shorthand for `--upload-compression off` |
 | `--read-only` | Flag | `false` | Open source folder strictly read-only (stores resume DB in config dir) |
+| `--skip-hash-check` | Flag | `false` | Skip SHA-256 checksum verification of `.eml` files during restore |
 | `--report`, `--no-report` | — | Enabled | See [Report Options](#report-options) |
 
 ### `gyb restore-group`
@@ -116,11 +118,13 @@ Restore a GYB backup folder or MBOX/EML folder into a Google Workspace Group arc
 | :--- | :--- | :--- | :--- |
 | `--folder`, `-f`, `--local-folder` | `PATH` | `GYB-GMail-Backup-<email>` | Source GYB backup or MBOX/EML folder |
 | `--no-resume`, `--noresume` | Flag | `false` | Reset restore progress tracking and re-upload all messages |
+| `--trust-v1-resume` | Flag | `false` | Trust unverified GYB 1.x `-restored.sqlite` entries instead of re-uploading them |
 | `--cleanup` | Flag | `false` | Repair malformed/missing headers before uploading |
 | `--cleanup-date` | `DATE` | Current local time | Fallback `Date` header for `--cleanup` |
 | `--cleanup-from` | `ADDR` | `GYB Restore <gyb-restore@gyb-restore.local>` | Fallback `From` header for `--cleanup` |
 | `--subject-prefix` | `PREFIX` | — | Prepend `PREFIX` to each uploaded message's `Subject` header in memory |
 | `--read-only` | Flag | `false` | Open source folder strictly read-only (stores resume DB in config dir) |
+| `--skip-hash-check` | Flag | `false` | Skip SHA-256 checksum verification of `.eml` files during restore |
 | `--report`, `--no-report` | — | Enabled | See [Report Options](#report-options) |
 
 ---
@@ -221,6 +225,7 @@ Offline read-only export from a GYB backup folder to Takeout-compatible `.mbox` 
 | `--before` | `YYYY-MM-DD` | — | Export only messages dated on or before date (UTC) |
 | `--max-size-mb` | `MiB` (`>=0`) | `0` *(single file)* | Split output into numbered files (`out-001.mbox`, `out-002.mbox`, ...) |
 | `--overwrite`, `--force` | Flag | `false` | Overwrite existing output `.mbox` file(s) |
+| `--skip-hash-check` | Flag | `false` | Skip SHA-256 checksum verification of `.eml` files during export |
 | `--report`, `--no-report` | — | Enabled | See [Report Options](#report-options) |
 
 ---
@@ -265,6 +270,31 @@ Delete matching GYB Google Cloud projects via Cloud Resource Manager.
 | :--- | :--- | :--- | :--- |
 | `--filter`, `--search`, `-q` | `current` \| `gyb` \| `all` \| `<project-id>` | `current` | Which projects to delete (`gyb` matches `gyb-*`, including legacy `gyb-project-*`) |
 | `--yes`, `-y` | Flag | `false` | Skip interactive confirmation |
+
+---
+
+## Shell Tab Completion
+
+The Windows `.exe` installer and `install-gyb.sh` (macOS & Linux) automatically configure shell tab completion for subcommands, flags, enum values, paths, and saved `--email` accounts. You can also manage or print completion scripts manually with `gyb completion`:
+
+### `gyb completion install`
+Automatically install static completion scripts and guarded profile hooks.
+
+| Option | Type / Values | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--shell` | `auto` \| `bash` \| `zsh` \| `fish` \| `powershell` \| `pwsh` | `auto` | Target shell(s) to configure |
+| `--scope` | `user` \| `machine` | `user` | Current user profile (`user`) or system-wide Windows PowerShell profile (`machine`) |
+| `--install-dir` | `DIR` | *(binary dir)* | Directory for `gyb-completion.ps1` when `--scope machine` is used |
+
+### `gyb completion uninstall`
+Remove GYB completion profile hooks and generated script files.
+
+| Option | Type / Values | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--scope` | `user` \| `machine` | `user` | Profile scope to clean up |
+
+### `gyb completion {bash|zsh|fish|powershell}`
+Print the standalone completion script to standard output (`gyb completion bash`, `gyb completion zsh`, `gyb completion fish`, or `gyb completion powershell`).
 
 ---
 
@@ -344,8 +374,8 @@ By default, GYB assumes **`Units per minute per user` = `6,000`** (Google's stan
 | `3` | Configuration error, legacy 1.x CLI syntax, missing folder, or failed `check-service-account` DwD verification |
 | `4` | Network/TLS transport error, unsupported/corrupt backup database schema, or `Ctrl-C` interruption |
 | `5` | Account mismatch (backup folder belongs to a different email), existing `client_secrets.json` guard, or invalid revoke mode |
-| `7` | Partial failure (one or more messages failed/skipped permanently, or `reindex --verify-hashes` detected hash mismatches) |
-| `8` | Local storage, SQLite, or filesystem error |
+| `7` | Partial failure (one or more messages failed/skipped permanently, or SHA-256 checksum mismatches were detected during `restore`, `export-mbox`, or `reindex --verify-hashes`) |
+| `8` | Local storage, database lock contention, SQLite, or filesystem error |
 | `9` | Authentication error (missing ADC, read-only vs. read/write DwD scope conflict, or unauthorized OAuth token) |
 | `14` | Missing or unreadable `client_secrets.json` |
 | `18` | OAuth or ADC token refresh failure |

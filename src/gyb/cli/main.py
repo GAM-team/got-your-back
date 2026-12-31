@@ -1,4 +1,9 @@
-"""Root Click CLI group, version reporting, error handling, and command registration."""
+"""Root Click CLI group, version reporting, error handling, and command registration.
+
+IMPORTANT: When adding, renaming, or changing CLI commands or options anywhere under
+``src/gyb/cli/``, you MUST update ``docs/commands.md`` AND sync ``Command-Reference.md``
+in the GitHub Wiki.
+"""
 
 from __future__ import annotations
 
@@ -32,6 +37,7 @@ from gyb.cli.common import (
     get_global_options,
     has_commandline_global_options,
 )
+from gyb.cli.completion_cmd import completion_group
 from gyb.cli.labels_cmd import (
     labels_create_command,
     labels_group,
@@ -182,6 +188,8 @@ class GybGroup(click.Group):
     """Root Click group with deterministic ``GybError``, 1.9x migration hints, and Ctrl-C."""
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        if ctx.resilient_parsing:
+            return super().parse_args(ctx, args)
         idx = 0
         while idx < len(args):
             token = args[idx]
@@ -224,7 +232,7 @@ class GybGroup(click.Group):
         ctx: click.Context,
         args: list[str],
     ) -> tuple[str | None, click.Command | None, list[str]]:
-        if args and args[0] in _RETIRED_COMMAND_MESSAGES:
+        if not ctx.resilient_parsing and args and args[0] in _RETIRED_COMMAND_MESSAGES:
             raise ConfigError(_RETIRED_COMMAND_MESSAGES[args[0]])
         return super().resolve_command(ctx, args)
 
@@ -346,6 +354,7 @@ def _register_builtin_commands() -> None:
     cli.add_command(labels_group, name="labels")
     cli.add_command(auth_group, name="auth")
     cli.add_command(project_group, name="project")
+    cli.add_command(completion_group, name="completion")
     # Legacy 1.9x top-level aliases
     cli.add_command(labels_list_command, name="print-labels")
     cli.add_command(labels_create_command, name="create-label")

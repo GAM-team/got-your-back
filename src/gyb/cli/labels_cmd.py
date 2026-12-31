@@ -1,4 +1,8 @@
-"""Click CLI subgroup ``gyb labels {list,create,purge}`` and legacy top-level aliases."""
+"""Click CLI subgroup ``gyb labels {list,create,purge}`` and legacy top-level aliases.
+
+IMPORTANT: Any CLI command/option changes here MUST be updated in ``docs/commands.md``
+AND synced to ``Command-Reference.md`` in the GitHub Wiki.
+"""
 
 from __future__ import annotations
 
