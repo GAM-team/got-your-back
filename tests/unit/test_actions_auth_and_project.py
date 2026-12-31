@@ -1563,6 +1563,36 @@ class TestCloudQuotasAndTokenRevocation:
             )
         client.revoke_access_token.assert_called_once()
 
+        # Invalid --project-id raises ConfigError before auth
+        with pytest.raises(ConfigError, match="Invalid --project-id"):
+            run_project_get_quota(
+                opts,
+                ProjectGetQuotaOptions(project_id="BAD PROJECT!"),
+                cloud_client=client,
+                is_tty=False,
+                output_fn=lambda _s: None,
+            )
+
+        # Revocation TransportError emits warning instead of crashing
+        client.reset_mock()
+        client.get_gmail_quota_info.side_effect = None
+        client.get_gmail_quota_info.return_value = GmailProjectQuotaInfo(
+            project_id="gyb-we80",
+            units_per_minute_per_user=6000,
+        )
+        client.revoke_access_token.side_effect = TransportError("offline")
+        warn_lines: list[str] = []
+        run_project_get_quota(
+            opts,
+            ProjectGetQuotaOptions(project_id="gyb-we80", save=False),
+            cloud_client=client,
+            is_tty=False,
+            output_fn=warn_lines.append,
+        )
+        assert any(
+            "Failed to revoke temporary cloud-platform access token" in ln for ln in warn_lines
+        )
+
         # CLI wiring: both `gyb get-quota` and `gyb project get-quota` work
         called_opts: list[ProjectGetQuotaOptions] = []
 
@@ -1631,10 +1661,7 @@ class TestCloudQuotasAndTokenRevocation:
         assert load_project_config(isolated_env).gmail_quota_per_minute == 6000
         client.revoke_access_token.assert_called_once()
         assert any("Revoked temporary cloud-platform access token." in ln for ln in lines)
-        assert any(
-            "restricts Gmail backups to about 1.7 messages/second" in ln
-            for ln in lines
-        )
+        assert any("restricts Gmail backups to about 1.7 messages/second" in ln for ln in lines)
 
         # Error during enable_service still revokes the access token
         client_err = MagicMock(spec=CloudSetupClient)

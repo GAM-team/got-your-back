@@ -202,9 +202,7 @@ def normalize_shell_name(shell: str) -> ShellName:
         return "powershell"
     if lowered in ("bash", "zsh", "fish", "powershell"):
         return lowered  # type: ignore[return-value]
-    raise ConfigError(
-        f"Unsupported shell '{shell}'. Choose from: bash, zsh, fish, powershell."
-    )
+    raise ConfigError(f"Unsupported shell '{shell}'. Choose from: bash, zsh, fish, powershell.")
 
 
 def render_completion_script(root_cli: click.Command, shell: ShellName) -> str:
@@ -255,7 +253,7 @@ def _remove_profile_block(profile_path: Path, *, delete_if_empty: bool = False) 
 def _resolve_windows_documents_dir(home: Path) -> Path:
     """Resolve user Documents directory on Windows (honoring OneDrive folder redirection)."""
     if sys.platform == "win32":  # pragma: no cover
-        with contextlib.suppress( Exception):
+        with contextlib.suppress(Exception):
             import winreg
 
             with winreg.OpenKey(
@@ -390,9 +388,7 @@ def install_shell_completions(
             bash_script = comp_dir / "gyb.bash"
             bash_script.write_text(script_text, encoding="utf-8")
             # Also populate XDG bash-completion v2 lazy autoload directory
-            xdg_data = Path(
-                os.environ.get("XDG_DATA_HOME") or (resolved_home / ".local" / "share")
-            )
+            xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (resolved_home / ".local" / "share"))
             lazy_bash = xdg_data / "bash-completion" / "completions" / "gyb"
             with contextlib.suppress(OSError):
                 lazy_bash.parent.mkdir(parents=True, exist_ok=True)

@@ -69,6 +69,7 @@ def is_shutdown_requested() -> bool:
     """Return True if process shutdown (Ctrl-C) has been requested."""
     return _SHUTDOWN_EVENT.is_set()
 
+
 THROTTLE_REASONS: frozenset[str] = frozenset(
     {
         "rateLimitExceeded",

@@ -263,9 +263,7 @@ def resolve_explicit_gmail_quota_per_minute(opts: GlobalOptions) -> GmailQuotaSe
 
     env_new = os.environ.get("GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER", "").strip()
     if env_new:
-        return parse_gmail_quota_setting(
-            env_new, source_desc="GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER"
-        )
+        return parse_gmail_quota_setting(env_new, source_desc="GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER")
 
     env_legacy = os.environ.get("GYB_GMAIL_QUOTA_PER_MINUTE", "").strip()
     if env_legacy:

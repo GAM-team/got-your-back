@@ -155,7 +155,7 @@ def test_token_renewal_recovers_from_midrun_tcp_reset(
 
     from gyb.api.transport import ThreadSafeAuthorizedHttp
 
-    server = _FlakyTcpServer(drop_count=2)
+    server = _FlakyTcpServer(drop_count=3)
     server.start()
     try:
         http = GybHttp(timeout=5.0, enable_http2=False)
