@@ -1597,6 +1597,35 @@ class MockGoogleServer:
                 self.oauth_brands[pid] = brand
             return _json_response(brand)
 
+        # Cloud Quotas v1 Gmail API quotaInfos
+        cq_match = re.fullmatch(
+            r"/v1/projects/([^/]+)/locations/global/services/gmail\.googleapis\.com/quotaInfos",
+            path,
+        )
+        if method == "GET" and cq_match is not None:
+            return _json_response(
+                {
+                    "quotaInfos": [
+                        {
+                            "quotaId": "defaultPerMinutePerProject",
+                            "dimensionsInfos": [{"details": {"value": "1200000"}}],
+                        },
+                        {
+                            "quotaId": "defaultPerMinutePerUser",
+                            "dimensionsInfos": [{"details": {"value": "15000"}}],
+                        },
+                        {
+                            "quotaId": "totalQueryCostPerMinutePerProject",
+                            "dimensionsInfos": [{"details": {"value": "1200000"}}],
+                        },
+                        {
+                            "quotaId": "totalQueryCostPerMinutePerUser",
+                            "dimensionsInfos": [{"details": {"value": "6000"}}],
+                        },
+                    ]
+                }
+            )
+
         return None
 
     def _handle_iam_sign_jwt(self, sa_email: str, body: bytes) -> _HttpResponse:

@@ -72,6 +72,10 @@ def mock_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[MockGoogleServer]:
             "gyb.actions.project.DEFAULT_OAUTH_TOKEN_URI",
             f"{server.base_url}/token",
         )
+        monkeypatch.setattr(
+            "gyb.api.cloud_setup.CLOUD_QUOTAS_API_BASE",
+            f"{server.base_url}/v1",
+        )
         yield server
 
 

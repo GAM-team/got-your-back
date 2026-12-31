@@ -51,7 +51,13 @@ from gyb.config.settings import (
     load_project_config,
     save_project_config,
 )
-from gyb.exceptions import ApiError, ConfigError, MissingClientSecretsError, TransportError
+from gyb.exceptions import (
+    ApiError,
+    ConfigError,
+    MissingClientSecretsError,
+    TokenRefreshError,
+    TransportError,
+)
 
 # Embedded bootstrap OAuth client strictly restricted to `gyb project create` / `delete`
 BOOTSTRAP_OAUTH_CLIENT_ID = (
@@ -925,7 +931,7 @@ def run_project_create(
                             f"{detected_gmail_quota:,} units/min."
                         )
                         _emit_limited_quota_warning(detected_gmail_quota, output_fn=output_fn)
-            except (ApiError, TransportError) as exc:
+            except (ApiError, TransportError, TokenRefreshError) as exc:
                 if opts.debug:
                     output_fn(
                         f"Note: Could not auto-detect Gmail API quota ({exc}); "

@@ -1334,6 +1334,65 @@ class TestCloudQuotasAndTokenRevocation:
         parsed_custom = parse_cloud_quotas_gmail_response("gyb-custom", custom_payload)
         assert parsed_custom.units_per_minute_per_user == 20000
 
+        # Malformed or empty payloads degrade gracefully to None
+        assert parse_cloud_quotas_gmail_response("gyb-empty", {}).units_per_minute_per_user is None
+        malformed = {
+            "quotaInfos": [
+                "not-a-dict",
+                {"quotaId": "totalQueryCostPerMinutePerUser", "dimensionsInfos": []},
+                {"quotaId": "totalQueryCostPerMinutePerUser", "dimensionsInfos": ["bad"]},
+                {
+                    "quotaId": "totalQueryCostPerMinutePerUser",
+                    "dimensionsInfos": [{"details": "bad"}],
+                },
+                {
+                    "quotaId": "totalQueryCostPerMinutePerUser",
+                    "dimensionsInfos": [{"details": {"value": "not-an-int"}}],
+                },
+                {
+                    "quotaId": "totalQueryCostPerMinutePerUser",
+                    "dimensionsInfos": [{"details": {"value": "-5"}}],
+                },
+            ]
+        }
+        assert (
+            parse_cloud_quotas_gmail_response("gyb-bad", malformed).units_per_minute_per_user
+            is None
+        )
+
+    def test_cloud_setup_get_gmail_quota_info_error_paths(self) -> None:
+        # Missing authorized_http -> ApiError
+        no_http_client = CloudSetupClient(crm_service=MagicMock())
+        with pytest.raises(ApiError, match="authenticated HTTP transport"):
+            no_http_client.get_gmail_quota_info("gyb-we80")
+        assert no_http_client.revoke_access_token() is False
+
+        # Non-200 HTTP response -> ApiError
+        err_http = MagicMock()
+        err_http.request.return_value = (
+            MagicMock(status=403),
+            json.dumps({"error": {"code": 403, "message": "Forbidden"}}).encode("utf-8"),
+        )
+        err_client = CloudSetupClient(crm_service=MagicMock(), authorized_http=err_http)
+        with pytest.raises(ApiError) as exc_info:
+            err_client.get_gmail_quota_info("gyb-we80")
+        assert exc_info.value.status_code == 403
+
+        # Invalid JSON / non-dict response -> ApiError
+        bad_json_http = MagicMock()
+        bad_json_http.request.return_value = (MagicMock(status=200), b"not-json")
+        with pytest.raises(ApiError, match="Invalid JSON"):
+            CloudSetupClient(
+                crm_service=MagicMock(), authorized_http=bad_json_http
+            ).get_gmail_quota_info("gyb-we80")
+
+        list_json_http = MagicMock()
+        list_json_http.request.return_value = (MagicMock(status=200), b"[]")
+        with pytest.raises(ApiError, match="Unexpected response format"):
+            CloudSetupClient(
+                crm_service=MagicMock(), authorized_http=list_json_http
+            ).get_gmail_quota_info("gyb-we80")
+
     def test_cloud_setup_get_gmail_quota_info_and_revoke_access_token(self) -> None:
         from gyb.auth.oauth import GOOGLE_REVOKE_URI
 
