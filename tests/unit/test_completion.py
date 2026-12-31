@@ -176,9 +176,10 @@ class TestCompletionInstallAndUninstall:
         shells = detect_target_shells(home=fake_home, platform_name="darwin")
         assert set(shells) == {"zsh", "bash", "fish"}
 
-        # Run CLI install --shell auto twice to verify idempotency (single marker block)
+        # Run CLI install twice across all user shells to verify idempotency (single marker block)
+        explicit_shells = ("zsh", "bash", "fish", "pwsh")
         for _ in range(2):
-            res = cli_runner.invoke(
+            res_auto = cli_runner.invoke(
                 cli,
                 [
                     "--config-dir",
@@ -188,7 +189,21 @@ class TestCompletionInstallAndUninstall:
                     "install",
                 ],
             )
-            assert res.exit_code == 0, res.output
+            assert res_auto.exit_code == 0, res_auto.output
+            for sh in explicit_shells:
+                res_sh = cli_runner.invoke(
+                    cli,
+                    [
+                        "--config-dir",
+                        str(fake_cfg),
+                        "--no-update-check",
+                        "completion",
+                        "install",
+                        "--shell",
+                        sh,
+                    ],
+                )
+                assert res_sh.exit_code == 0, res_sh.output
 
         zshrc_text = (fake_home / ".zshrc").read_text(encoding="utf-8")
         assert zshrc_text.count("# >>> gyb completion >>>") == 1
@@ -197,21 +212,6 @@ class TestCompletionInstallAndUninstall:
         assert (fake_cfg / "completions" / "gyb.bash").is_file()
         assert (fake_xdg_data / "bash-completion" / "completions" / "gyb").is_file()
         assert (fake_xdg_cfg / "fish" / "completions" / "gyb.fish").is_file()
-
-        # Also test explicit PowerShell install
-        res_ps = cli_runner.invoke(
-            cli,
-            [
-                "--config-dir",
-                str(fake_cfg),
-                "--no-update-check",
-                "completion",
-                "install",
-                "--shell",
-                "pwsh",
-            ],
-        )
-        assert res_ps.exit_code == 0, res_ps.output
         assert (fake_cfg / "completions" / "gyb.ps1").is_file()
 
         # Uninstall cleans up blocks while preserving user's existing rc lines
