@@ -314,15 +314,15 @@ Delete matching GYB Google Cloud projects via Cloud Resource Manager.
 
 ### Checking Your Project's Gmail API Quota
 
-GYB paces Gmail API requests using Google's documented per-method quota unit costs (see the **[Gmail API Quota Reference](https://developers.google.com/workspace/gmail/api/reference/quota)**: `60` units for raw `messages.get`, `20` for minimal `messages.get`, `25` for `messages.import`, `50` for `messages.batchDelete`, and `5` for `messages.list`).
+GYB paces Gmail API requests using Google's documented per-method quota weights (see the **[Gmail API Quota Reference](https://developers.google.com/workspace/gmail/api/reference/quota)**: `60` units for raw `messages.get`, `20` for minimal `messages.get`, `25` for `messages.import`, `50` for `messages.batchDelete`, and `5` for `messages.list`).
 
-By default, GYB assumes **`Units per minute per user` = `6,000`** (Google's standard limit on Cloud projects created after May 2026). Projects created before May 2026 show **`Units per minute per user` = `Unlimited`** and are governed instead by **`Previous quota: Units per minute per user` (`15,000`)** with the legacy `5`-unit `messages.get` cost:
+By default, GYB assumes **`Units per minute per user` = `6,000`** (Google's standard limit on Cloud projects created after May 2026). Projects created before May 2026 show **`Units per minute per user` = `Unlimited`** — note that these legacy projects are **not** actually unlimited; Google displays `Unlimited` on that row only to exempt them from the newer `6,000`/minute cap while still enforcing the legacy `15,000` units/minute limit (`5` units per `messages.get`):
 
-1. Open **[Google Cloud Console — Gmail API Quotas](https://console.cloud.google.com/apis/api/gmail.googleapis.com/quotas)** (`APIs & Services` → `Enabled APIs & services` → `Gmail API` → `Quotas & System Limits`) and select your GYB Cloud project at the top of the page.
-2. Check the **Value** column on the **`Units per minute per user`** row *(important: do **not** confuse this with `Previous quota: Units per minute per user`, which displays `15,000` even on brand-new projects)*.
+1. Open **[Google Cloud Console — Gmail API Quotas](https://console.cloud.google.com/apis/api/gmail.googleapis.com/quotas)** and select your GYB Cloud project at the top.
+2. Check the **Value** column on the **`Units per minute per user`** row *(ignore the `Previous quota` rows, which display `15,000` even on brand-new projects)*.
 3. Configure GYB to match (in priority order: CLI flag → environment variable → `config.toml` → `6000` default):
    - **If `Units per minute per user` is `6,000`:** No configuration needed (GYB's default).
-   - **If `Units per minute per user` is `Unlimited` (grandfathered project):** Persist `"unlimited"` in `<config-dir>/config.toml`:
+   - **If `Units per minute per user` is `Unlimited` (grandfathered project, capped at `15,000` legacy units/min):** Persist `"unlimited"` in `<config-dir>/config.toml`:
      ```toml
      [project]
      project_id = "gyb-abcd"
