@@ -226,7 +226,7 @@ def _restore_options(func: F) -> F:
     return cast(F, decorated)
 
 
-@click.command("restore", help="Restore messages from a GYB SQLite backup folder into Gmail.")
+@click.command("restore", help="Restore messages from a GYB backup to Gmail.")
 @_restore_options
 @report_options
 @common_options
@@ -305,7 +305,8 @@ def restore_command(
 
 @click.command(
     "restore-mbox",
-    help="Restore messages from .mbox/.mbx/.eml files (Takeout, Google Vault, or standard mbox).",
+    short_help="Restore messages from MBOX or EML files.",
+    help="Restore messages from MBOX, EML, Google Takeout, or Google Vault files into Gmail.",
 )
 @_restore_options
 @report_options
@@ -385,7 +386,8 @@ def restore_mbox_command(
 
 @click.command(
     "restore-group",
-    help="Restore messages from a GYB backup or mbox folder into a Google Workspace Group.",
+    short_help="Restore messages to a Google Workspace Group.",
+    help="Restore messages from a GYB backup or MBOX folder to a Google Workspace Group.",
 )
 @click.option(
     "-f",

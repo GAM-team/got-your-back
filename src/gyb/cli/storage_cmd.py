@@ -13,7 +13,8 @@ from gyb.reporting import resolve_report_options
 
 @click.command(
     "reindex",
-    help="Reconcile .eml files on disk with msg-db.sqlite and populate missing metadata.",
+    short_help="Verify and rebuild the local backup index.",
+    help="Verify .eml files in a local GYB backup folder and rebuild missing index metadata.",
 )
 @click.option(
     "-f",
@@ -66,7 +67,8 @@ def reindex_command(
 
 @click.command(
     "upgrade-db",
-    help="Inspect and explicitly upgrade a GYB 1.9x msg-db.sqlite database to v200.",
+    short_help="Upgrade a GYB 1.x backup database to GYB 2.",
+    help="Inspect and upgrade a GYB 1.x backup folder database to the GYB 2 format.",
 )
 @click.option(
     "-f",
@@ -115,10 +117,11 @@ def upgrade_db_command(
 
 @click.command(
     "export-mbox",
+    short_help="Export a local GYB backup to MBOX format.",
     help=(
-        "Offline read-only export from a GYB SQLite + .eml backup to .mbox format. "
-        "NOTE: Not recommended unless MBOX format is strictly required (monolithic MBOX "
-        "files may cause memory/storage issues in mail clients)."
+        "Export messages from a local GYB backup folder to MBOX format.\n\n"
+        "Note: Only use MBOX when required by another tool; large MBOX files can "
+        "cause memory or storage issues in mail clients."
     ),
 )
 @click.option(
@@ -180,7 +183,7 @@ def upgrade_db_command(
     "skip_hash_check",
     is_flag=True,
     default=False,
-    help="Skip SHA-256 verification of .eml files against msg-db.sqlite during export.",
+    help="Skip SHA-256 checksum verification of .eml files during export.",
 )
 @report_options
 @common_options

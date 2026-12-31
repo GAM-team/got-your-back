@@ -20,7 +20,7 @@ from gyb.cli.common import ExpandedPath, common_options, get_global_options
 from gyb.exceptions import PartialFailureError
 
 
-@click.command("count", help="Count matching Gmail messages and print '<email>,<count>'.")
+@click.command("count", help="Count matching Gmail messages.")
 @click.option(
     "-q",
     "--search",
@@ -51,7 +51,7 @@ def count_command(
 
 @click.command(
     "estimate",
-    help="Estimate total byte size of matching messages not yet backed up locally.",
+    help="Estimate download size of unbacked-up messages.",
 )
 @click.option(
     "-f",
@@ -120,7 +120,7 @@ def estimate_command(
         )
 
 
-@click.command("quota", help="Display Google account storage quota and per-service usage.")
+@click.command("quota", help="Show Google account storage quota and usage.")
 @common_options
 @click.pass_context
 def quota_command(ctx: click.Context) -> None:
@@ -131,7 +131,7 @@ def quota_command(ctx: click.Context) -> None:
 
 @click.command(
     "purge",
-    help="Permanently delete matching Gmail messages (always includes Spam & Trash).",
+    help="Permanently delete matching Gmail messages.",
 )
 @click.option(
     "-q",

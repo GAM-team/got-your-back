@@ -210,7 +210,7 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         default=None,
         expose_value=False,
         callback=_record_option,
-        help="Authentication mode: auto, oauth (3LO), or adc (service account).",
+        help="Authentication mode: auto, oauth, or adc (service account).",
     ),
     click.option(
         "--service-account-email",
@@ -220,7 +220,7 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         envvar="GYB_SERVICE_ACCOUNT_EMAIL",
         expose_value=False,
         callback=_record_option,
-        help="Service account email for keyless ADC impersonation / signJwt DwD.",
+        help="Service account email to impersonate for Workspace access.",
     ),
     click.option(
         "--use-admin",
@@ -293,10 +293,7 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         default=None,
         expose_value=False,
         callback=_record_option,
-        help=(
-            "Disable browser launch during OAuth, print the full authorization URL, "
-            "and prompt for the redirect URL or verification code."
-        ),
+        help="Print the login URL and prompt for the code without opening a browser.",
     ),
     click.option(
         "--readonly-scope",
@@ -305,10 +302,7 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         default=None,
         expose_value=False,
         callback=_record_option,
-        help=(
-            "Restrict ADC / service account Gmail scope to gmail.readonly "
-            "(disallows write/destructive commands)."
-        ),
+        help="Restrict service account access to read-only Gmail permissions.",
     ),
     click.option(
         "--network-storage",
@@ -317,24 +311,18 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         default=None,
         expose_value=False,
         callback=_record_option,
-        help=(
-            "Use network-filesystem-safe SQLite journaling (DELETE mode, longer lock timeout) "
-            "and retryable .eml file I/O for NAS, SMB/NFS, or cloud-synced folders."
-        ),
+        help="Use safer locking and retries for NAS, SMB/NFS, or cloud-synced folders.",
     ),
     click.option(
         "--gmail-quota-per-minute",
         "gmail_quota_per_minute",
         type=str,
-        metavar="UNITS|unlimited",
+        metavar="UNITS",
         default=None,
         envvar="GYB_GMAIL_QUOTA_PER_MINUTE",
         expose_value=False,
         callback=_record_option,
-        help=(
-            "Per-user Gmail API quota ('Units per minute per user' in GCP Console: "
-            "default 6000, or 'unlimited' for grandfathered pre-May-2026 projects)."
-        ),
+        help="Per-user Gmail API quota in units per minute (default: 6000).",
     ),
     click.option(
         "--log-file",

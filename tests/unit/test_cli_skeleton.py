@@ -62,6 +62,20 @@ class TestRootVersionAndHelp:
         assert bare_result.exit_code == 0
         assert "Usage:" in bare_result.output
 
+    def test_command_help_summaries_never_truncate_at_80_columns(
+        self,
+        cli_runner: CliRunner,
+        isolated_env: Path,
+    ) -> None:
+        for argv in (["--help"], ["auth", "--help"], ["labels", "--help"], ["project", "--help"]):
+            res = cli_runner.invoke(cli, argv, terminal_width=80)
+            assert res.exit_code == 0, res.output
+            commands_section = res.output.split("Commands:\n", 1)[1]
+            assert "..." not in commands_section, (
+                f"Truncated command summary in {' '.join(argv)}:\n{commands_section}"
+            )
+            assert "sqlite" not in commands_section.lower()
+
     def test_legacy_198_invocations_fail_with_syntax_guidance(
         self,
         cli_runner: CliRunner,

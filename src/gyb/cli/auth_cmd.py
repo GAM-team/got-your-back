@@ -17,7 +17,7 @@ from gyb.cli.common import common_options, get_global_options
 
 @click.group(
     "auth",
-    help="Manage 3-legged OAuth tokens, ADC status, and Domain-Wide Delegation checks.",
+    help="Sign in, check auth status, or revoke access.",
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 @common_options
@@ -25,7 +25,7 @@ def auth_group() -> None:
     """Authenticate and inspect GYB credentials."""
 
 
-@click.command("login", help="Authenticate a Gmail account via 3-legged OAuth 2.0 (S256 PKCE).")
+@click.command("login", help="Sign in to a Google account via browser OAuth.")
 @click.option(
     "--scopes",
     "scopes_preset",
@@ -78,18 +78,18 @@ def auth_login_command(
     )
 
 
-@click.command("revoke", help="Revoke a stored 3LO OAuth token and remove local token files.")
+@click.command("revoke", help="Revoke saved login access and delete token.")
 @common_options
 @click.pass_context
 def auth_revoke_command(ctx: click.Context) -> None:
-    """Revoke stored 3LO OAuth token and remove local token & legacy .cfg files."""
+    """Revoke stored OAuth token and remove local token files."""
     opts = get_global_options(ctx)
     run_auth_revoke(opts)
 
 
 @click.command(
     "check-service-account",
-    help="Verify Google Workspace Domain-Wide Delegation for --email via ADC.",
+    help="Verify Workspace Domain-Wide Delegation.",
 )
 @click.option(
     "--readonly",
@@ -108,7 +108,7 @@ def auth_check_sa_command(ctx: click.Context, readonly: bool) -> None:
 
 @click.command(
     "status",
-    help="Display active config directory, 3LO token state, ADC mode, and legacy file status.",
+    help="Show active config, project, and auth status.",
 )
 @common_options
 @click.pass_context

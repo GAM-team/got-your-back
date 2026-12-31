@@ -13,7 +13,7 @@ from gyb.exceptions import PartialFailureError
 from gyb.reporting import resolve_report_options
 
 
-@click.command("backup", help="Incrementally back up Gmail messages and refresh labels.")
+@click.command("backup", help="Back up Gmail messages and refresh labels.")
 @click.option(
     "-f",
     "--folder",
