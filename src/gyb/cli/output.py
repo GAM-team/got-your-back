@@ -12,51 +12,103 @@ from typing import Self, TextIO
 from gyb.formatting import format_bytes
 
 
+def format_eta(seconds: float) -> str:
+    """Format an estimated duration in compact, human-friendly relative units."""
+    if seconds < 60.0:
+        return "< 1m left"
+    total_mins = round(seconds / 60.0)
+    if total_mins < 60:
+        return f"~{total_mins}m left"
+    if total_mins < 24 * 60:
+        hours, mins = divmod(total_mins, 60)
+        if hours < 24:
+            return f"~{hours}h {mins}m left" if mins else f"~{hours}h left"
+    total_hours = round(seconds / 3600.0)
+    days, hours = divmod(total_hours, 24)
+    return f"~{days}d {hours}h left" if hours else f"~{days}d left"
+
+
 class RateTracker:
-    """Rolling-window throughput tracker for live progress speed display."""
+    """1-minute and 30-minute rolling throughput + ETA tracker for progress output."""
 
     def __init__(
         self,
         *,
-        window_seconds: float = 30.0,
-        min_elapsed_seconds: float = 0.5,
+        short_window_seconds: float = 60.0,
+        long_window_seconds: float = 1800.0,
+        min_elapsed_seconds: float = 1.0,
         min_samples: int = 2,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._window_seconds = window_seconds
+        self._short_window = short_window_seconds
+        self._long_window = long_window_seconds
         self._min_elapsed_seconds = min_elapsed_seconds
         self._min_samples = min_samples
         self._clock = clock
         self._started_at: float = clock()
-        self._samples: deque[tuple[float, int]] = deque()
+        self._samples_short: deque[tuple[float, int]] = deque([(self._started_at, 0)])
+        self._samples_long: deque[tuple[float, int]] = deque([(self._started_at, 0)])
         self._count: int = 0
 
-    def record(self, delta: int = 1) -> str:
-        """Record ``delta`` completed items and return a formatted rate suffix (or ``''``)."""
+    @staticmethod
+    def _push_bucketed(
+        samples: deque[tuple[float, int]],
+        now: float,
+        count: int,
+        window_seconds: float,
+    ) -> None:
+        if len(samples) >= 2 and (now - samples[-1][0]) < 1.0:
+            samples[-1] = (now, count)
+        else:
+            samples.append((now, count))
+        cutoff = now - window_seconds
+        while len(samples) > 2 and samples[1][0] <= cutoff:
+            samples.popleft()
+
+    @staticmethod
+    def _window_rate_per_min(
+        samples: deque[tuple[float, int]],
+        now: float,
+        count: int,
+    ) -> float | None:
+        oldest_t, oldest_c = samples[0]
+        span = now - oldest_t
+        items = count - oldest_c
+        if span <= 0.0 or items <= 0:
+            return None
+        return (items / span) * 60.0
+
+    def record(self, delta: int = 1, *, remaining: int | None = None) -> str:
+        """Record ``delta`` completed items and return a formatted rate/ETA suffix."""
         now = self._clock()
         self._count += delta
-        self._samples.append((now, self._count))
-        cutoff = now - self._window_seconds
-        while len(self._samples) > 1 and self._samples[0][0] < cutoff:
-            self._samples.popleft()
+        self._push_bucketed(self._samples_short, now, self._count, self._short_window)
+        self._push_bucketed(self._samples_long, now, self._count, self._long_window)
 
-        if self._count < self._min_samples:
+        elapsed = now - self._started_at
+        if self._count < self._min_samples or elapsed < self._min_elapsed_seconds:
             return ""
 
-        oldest_t, oldest_c = self._samples[0]
-        if oldest_c == self._count:
-            span = now - self._started_at
-            items_in_span = self._count
+        short_rate = self._window_rate_per_min(self._samples_short, now, self._count)
+        if short_rate is None:
+            return ""
+
+        if elapsed >= self._short_window:
+            long_rate = self._window_rate_per_min(self._samples_long, now, self._count)
+            eta_rate = long_rate if long_rate is not None else short_rate
+            rate_text = (
+                f"1m: {short_rate:,.0f}/min, 30m: {eta_rate:,.0f}/min"
+                if long_rate is not None
+                else f"{short_rate:,.0f}/min"
+            )
         else:
-            span = now - oldest_t
-            items_in_span = self._count - oldest_c
+            eta_rate = short_rate
+            rate_text = f"{short_rate:,.0f}/min"
 
-        if span < self._min_elapsed_seconds or items_in_span <= 0:
-            return ""
-
-        per_sec = items_in_span / span
-        per_min = per_sec * 60.0
-        return f" ({per_sec:.1f} msgs/s, {per_min:,.0f}/min)"
+        if remaining is not None and remaining > 0 and eta_rate > 0.0:
+            eta_seconds = (remaining / eta_rate) * 60.0
+            return f" ({rate_text}, {format_eta(eta_seconds)})"
+        return f" ({rate_text})"
 
 
 def print_error(message: str, *, stream: TextIO | None = None) -> None:
@@ -145,5 +197,6 @@ __all__ = [
     "ProgressReporter",
     "RateTracker",
     "format_bytes",
+    "format_eta",
     "print_error",
 ]

@@ -653,21 +653,49 @@ def test_burst_capacity_allows_startup_burst_then_steady_pacing_and_idle_refill(
 
 
 def test_rate_tracker_rolling_window_formatting() -> None:
-    from gyb.cli.output import RateTracker
+    from gyb.cli.output import RateTracker, format_eta
+
+    # Compact relative ETA formatting across all time scales
+    assert format_eta(20.0) == "< 1m left"
+    assert format_eta(14 * 60.0) == "~14m left"
+    assert format_eta(2 * 3600.0) == "~2h left"
+    assert format_eta(2 * 3600.0 + 25 * 60.0) == "~2h 25m left"
+    assert format_eta(24 * 3600.0) == "~1d left"
+    assert format_eta(3 * 86400.0 + 10 * 3600.0) == "~3d 10h left"
 
     now = 100.0
-    tracker = RateTracker(window_seconds=30.0, min_elapsed_seconds=0.5, clock=lambda: now)
+    tracker = RateTracker(
+        short_window_seconds=60.0,
+        long_window_seconds=1800.0,
+        min_elapsed_seconds=1.0,
+        clock=lambda: now,
+    )
 
     # First item or too-short span returns empty string (avoids wild startup spikes)
-    assert tracker.record() == ""
+    assert tracker.record(remaining=1000) == ""
     now += 0.2
-    assert tracker.record() == ""
+    assert tracker.record(remaining=999) == ""
 
-    # After 10 seconds with 15 more items -> 1.5 msgs/s, 90/min
+    # First minute (< 60s): shows single /min rate + ETA (no msgs/s)
     out = ""
     for _ in range(15):
-        now += 10.0 / 15.0
-        out = tracker.record()
-    assert "msgs/s" in out
-    assert "/min)" in out
-    assert "1.5 msgs/s" in out or "1.6 msgs/s" in out
+        now += 2.0  # 30s elapsed, 17 items total -> ~34/min
+        out = tracker.record(remaining=340)
+    assert "msgs/s" not in out
+    assert "/min" in out
+    assert "1m:" not in out
+    assert "~10m left)" in out
+
+    # After 1 minute (>= 60s): shows both 1m and 30m averages + ETA based on 30m rate
+    for _ in range(90):
+        now += 1.0  # 90s more at 60/min -> total elapsed ~120s
+        out = tracker.record(remaining=1200)
+    assert "1m: 60/min" in out
+    assert "30m:" in out
+    assert "left)" in out
+
+    # Without remaining count (e.g., streaming mbox): omits ETA
+    out_no_eta = tracker.record()
+    assert "1m:" in out_no_eta
+    assert "30m:" in out_no_eta
+    assert "left" not in out_no_eta

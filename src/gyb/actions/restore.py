@@ -821,7 +821,8 @@ def run_restore(
             upload_compression=restore_opts.upload_compression,
             quiet=opts.quiet,
             on_progress=lambda done: prog.update(
-                f"restored {done} of {total_db} messages{restore_rate.record()}"
+                f"restored {done} of {total_db} messages"
+                f"{restore_rate.record(remaining=max(0, total_db - done))}"
             ),
         )
 

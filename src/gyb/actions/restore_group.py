@@ -553,7 +553,7 @@ def run_restore_group(
 
                 prog.update(
                     f"restored {restored} of {total_db} messages to {group_email}"
-                    f"{group_rate.record()}"
+                    f"{group_rate.record(remaining=max(0, total_db - total_examined))}"
                 )
 
             prog.finish(

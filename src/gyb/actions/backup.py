@@ -264,7 +264,7 @@ def run_backup(
             resolved_labels = _resolve_label_pairs(raw_label_ids, label_map)
             if _is_chat_message(raw_label_ids, resolved_labels):
                 skipped_chat += 1
-                rate_str = backup_rate.record()
+                rate_str = backup_rate.record(remaining=needed_backup - processed_backup)
                 prog.update(f"backed up {processed_backup} of {needed_backup} messages{rate_str}")
                 return
 
@@ -284,7 +284,7 @@ def run_backup(
                     )
                 )
                 print_error(f"Message {msg_id} returned empty raw payload; skipped.")
-                rate_str = backup_rate.record()
+                rate_str = backup_rate.record(remaining=needed_backup - processed_backup)
                 prog.update(f"backed up {processed_backup} of {needed_backup} messages{rate_str}")
                 return
 
@@ -305,7 +305,7 @@ def run_backup(
                     )
                 )
                 print_error(f"Failed to decode raw payload for {msg_id}: {exc}")
-                rate_str = backup_rate.record()
+                rate_str = backup_rate.record(remaining=needed_backup - processed_backup)
                 prog.update(f"backed up {processed_backup} of {needed_backup} messages{rate_str}")
                 return
 
@@ -331,7 +331,7 @@ def run_backup(
             pending_store_bytes += len(raw_bytes)
             if len(pending_store) >= commit_count_cap or pending_store_bytes >= max_inflight_bytes:
                 _flush_pending_store()
-            rate_str = backup_rate.record()
+            rate_str = backup_rate.record(remaining=needed_backup - processed_backup)
             prog.update(f"backed up {processed_backup} of {needed_backup} messages{rate_str}")
 
         def _on_raw_error(item: StreamItem[str, str], err: ApiError) -> None:
@@ -354,7 +354,7 @@ def run_backup(
                 )
             )
             print_error(f"Failed to back up message {item.metadata}: {err}")
-            rate_str = backup_rate.record()
+            rate_str = backup_rate.record(remaining=needed_backup - processed_backup)
             prog.update(f"backed up {processed_backup} of {needed_backup} messages{rate_str}")
 
         if to_backup:
@@ -391,7 +391,7 @@ def run_backup(
             resolved_labels = _resolve_label_pairs(resp.get("labelIds"), label_map)
             if repo.refresh_message_labels(msg_id, resolved_labels):
                 refreshed += 1
-            rate_str = refresh_rate.record()
+            rate_str = refresh_rate.record(remaining=refresh_total - processed_refresh)
             prog.update(f"refreshed {processed_refresh} of {refresh_total} messages{rate_str}")
 
         def _on_refresh_error(item: StreamItem[str, str], err: ApiError) -> None:
@@ -414,7 +414,7 @@ def run_backup(
                 )
             )
             print_error(f"Failed to refresh labels for {item.metadata}: {err}")
-            rate_str = refresh_rate.record()
+            rate_str = refresh_rate.record(remaining=refresh_total - processed_refresh)
             prog.update(f"refreshed {processed_refresh} of {refresh_total} messages{rate_str}")
 
         if to_refresh:
