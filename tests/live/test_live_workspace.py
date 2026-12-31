@@ -427,6 +427,200 @@ class TestLiveTrackAKeylessWifAdc:
             ]
         )
 
+    def test_track_a_live_data_fidelity_round_trip(self, tmp_path: Path) -> None:
+        """Prove byte, attachment, label, and timestamp fidelity through real Gmail servers."""
+        import hashlib
+
+        from gyb.actions._common import build_gmail_client
+        from gyb.config.constants import AuthMode
+        from gyb.config.settings import GlobalOptions
+        from tests.fidelity_helper import (
+            FIDELITY_LABEL_PREFIX,
+            assert_canonical_messages_equal,
+            build_golden_corpus,
+            decode_gmail_raw_b64,
+            load_backup_messages_by_msgid,
+            parse_mbox_messages_by_msgid,
+            write_golden_gyb_backup,
+        )
+
+        user_email = _resolve_gmail_user()
+        jid = _resolve_jid()
+        isolated_cfg = tmp_path / "fidelity-config"
+        isolated_cfg.mkdir()
+        cfg_args = ["--config-dir", str(isolated_cfg)]
+
+        # 1. Clean slate
+        _run_gyb(["purge", "-e", user_email, "-s", "--yes", *cfg_args])
+        _run_gyb(["purge-labels", "-e", user_email, "-s", "--yes", *cfg_args])
+
+        try:
+            # 2. Build golden corpus (UTF-8, 0x00-0xFF binary, From-lines, 1.5 MiB, 5.5 MiB)
+            corpus = build_golden_corpus(user_email, run_tag=f"jid{jid}", include_large_tiers=True)
+            golden_by_id = {m.message_id: m for m in corpus}
+            all_custom_labels = {
+                lbl
+                for m in corpus
+                for lbl in m.expected_labels
+                if lbl.startswith(FIDELITY_LABEL_PREFIX)
+            }
+
+            golden_dir = tmp_path / "golden-backup"
+            write_golden_gyb_backup(golden_dir, user_email, corpus)
+
+            # 3. Restore golden corpus to real Gmail, then back up to a fresh directory
+            _run_gyb(["restore", "-e", user_email, "-s", "-f", str(golden_dir), *cfg_args])
+            backup_a = tmp_path / "backup-a"
+            _run_gyb(["backup", "-e", user_email, "-s", "-f", str(backup_a), *cfg_args])
+
+            # 4. Verify exact count, canonical MIME/attachment parity, per-message labels, & dates
+            records_a = load_backup_messages_by_msgid(backup_a)
+            assert len(records_a) == len(corpus), (
+                f"Expected {len(corpus)} backed-up messages, got {len(records_a)}"
+            )
+            for msg_id, golden in golden_by_id.items():
+                assert msg_id in records_a, f"Missing golden message after round-trip: {msg_id}"
+                rec = records_a[msg_id]
+                assert_canonical_messages_equal(
+                    golden.raw_bytes,
+                    rec.raw_bytes,
+                    context=f"backup-a {msg_id}",
+                )
+                assert golden.expected_labels.issubset(rec.labels), (
+                    f"Missing labels on {msg_id}: expected {golden.expected_labels}, "
+                    f"got {rec.labels}"
+                )
+                unexpected_custom = (rec.labels & all_custom_labels) - golden.expected_labels
+                assert not unexpected_custom, (
+                    f"Unexpected custom labels leaked onto {msg_id}: {unexpected_custom}"
+                )
+                # internalDateSource=dateHeader preserves historical Date timestamps
+                actual_epoch_s = rec.internal_date_ms // 1000
+                assert abs(actual_epoch_s - golden.expected_epoch_s) <= 5, (
+                    f"internalDate drift on {msg_id}: "
+                    f"expected {golden.expected_epoch_s}, got {actual_epoch_s}"
+                )
+
+            # 5. Direct server raw byte-for-byte parity (Google raw API == .eml file on disk)
+            opts = GlobalOptions(
+                email=user_email,
+                auth_mode=AuthMode.ADC,
+                config_dir=isolated_cfg,
+                no_update_check=True,
+            )
+            gmail_client = build_gmail_client(
+                opts,
+                command_name="restore",
+                target_email=user_email,
+            )
+            sample_rec = records_a[corpus[0].message_id]
+            raw_res = gmail_client.get_messages_raw([sample_rec.gmail_id], max_streams=1)
+            assert len(raw_res.succeeded) == 1
+            server_raw = decode_gmail_raw_b64(str(raw_res.succeeded[0][1]["raw"]))
+            assert (
+                hashlib.sha256(server_raw).hexdigest()
+                == hashlib.sha256(sample_rec.raw_bytes).hexdigest()
+            ), "Backed-up .eml bytes on disk differed from Google server raw bytes!"
+
+            # 6. Live server-side per-message label mutation -> incremental backup refresh
+            mutated_label_name = f"{FIDELITY_LABEL_PREFIX}/mutated"
+            created_lbl = gmail_client.create_label(mutated_label_name)
+            label_by_name = {lbl.name: lbl.id for lbl in gmail_client.list_labels()}
+            nested_lbl_id = label_by_name[f"{FIDELITY_LABEL_PREFIX}/nested"]
+            from typing import Any
+
+            gmail_svc: Any = gmail_client._service  # pyright: ignore[reportPrivateUsage]
+            gmail_svc.users().messages().modify(
+                userId="me",
+                id=sample_rec.gmail_id,
+                body={
+                    "addLabelIds": [created_lbl.id],
+                    "removeLabelIds": [nested_lbl_id],
+                },
+            ).execute()
+
+            _run_gyb(["backup", "-e", user_email, "-s", "-f", str(backup_a), *cfg_args])
+            records_a_refreshed = load_backup_messages_by_msgid(backup_a)
+            refreshed_labels = records_a_refreshed[corpus[0].message_id].labels
+            assert mutated_label_name in refreshed_labels, (
+                f"Incremental backup failed to record added label {mutated_label_name!r}: "
+                f"{refreshed_labels}"
+            )
+            assert f"{FIDELITY_LABEL_PREFIX}/nested" not in refreshed_labels, (
+                f"Incremental backup failed to remove deleted label: {refreshed_labels}"
+            )
+
+            # 7. export-mbox -> independent stdlib mailbox.mbox parse & byte/label verification
+            export_dir = tmp_path / "fidelity-export"
+            export_dir.mkdir()
+            mbox_file = export_dir / "fidelity.mbox"
+            _run_gyb(["export-mbox", "-f", str(backup_a), "-o", str(mbox_file), *cfg_args])
+
+            mbox_records = parse_mbox_messages_by_msgid(mbox_file)
+            assert len(mbox_records) == len(corpus), (
+                f"Expected {len(corpus)} messages in exported mbox, got {len(mbox_records)}"
+            )
+            for msg_id, rec_a in records_a_refreshed.items():
+                assert msg_id in mbox_records, f"Missing message in exported mbox: {msg_id}"
+                mrec = mbox_records[msg_id]
+                assert_canonical_messages_equal(
+                    rec_a.raw_bytes,
+                    mrec.raw_bytes,
+                    context=f"export-mbox {msg_id}",
+                )
+                expected_user_lbls = {
+                    lbl for lbl in rec_a.labels if lbl.startswith(FIDELITY_LABEL_PREFIX)
+                }
+                assert expected_user_lbls.issubset(mrec.x_gmail_labels), (
+                    f"Missing X-Gmail-Labels in mbox for {msg_id}: "
+                    f"expected {expected_user_lbls}, got {mrec.x_gmail_labels}"
+                )
+
+            # 8. Purge -> restore-mbox from exported mbox -> fresh backup-b -> full parity
+            _run_gyb(["purge", "-e", user_email, "-s", "--yes", *cfg_args])
+            _run_gyb(["purge-labels", "-e", user_email, "-s", "--yes", *cfg_args])
+            _run_gyb(
+                [
+                    "restore-mbox",
+                    "-e",
+                    user_email,
+                    "-s",
+                    "-f",
+                    str(export_dir),
+                    "--no-resume",
+                    *cfg_args,
+                ]
+            )
+            backup_b = tmp_path / "backup-b"
+            _run_gyb(["backup", "-e", user_email, "-s", "-f", str(backup_b), *cfg_args])
+
+            records_b = load_backup_messages_by_msgid(backup_b)
+            assert len(records_b) == len(corpus)
+            for msg_id, golden in golden_by_id.items():
+                assert msg_id in records_b, f"Missing message after mbox round-trip: {msg_id}"
+                rec_b = records_b[msg_id]
+                assert_canonical_messages_equal(
+                    golden.raw_bytes,
+                    rec_b.raw_bytes,
+                    context=f"backup-b {msg_id}",
+                )
+                expected_after_mutation = (
+                    (golden.expected_labels - {f"{FIDELITY_LABEL_PREFIX}/nested"})
+                    | {mutated_label_name}
+                    if msg_id == corpus[0].message_id
+                    else golden.expected_labels
+                )
+                expected_custom_b = {
+                    lbl for lbl in expected_after_mutation if lbl.startswith(FIDELITY_LABEL_PREFIX)
+                }
+                assert expected_custom_b.issubset(rec_b.labels), (
+                    f"Labels lost across mbox round-trip for {msg_id}: "
+                    f"expected {expected_custom_b}, got {rec_b.labels}"
+                )
+        finally:
+            _run_gyb(["purge", "-e", user_email, "-s", "--yes", *cfg_args], check=False)
+            _run_gyb(["purge-labels", "-e", user_email, "-s", "--yes", *cfg_args], check=False)
+
 
 class TestLiveTrackBLegacyCredsCompatibility:
     """Track B — GHA-only legacy creds.tar.gpg 3LO .cfg import & SA file ADC compatibility."""
