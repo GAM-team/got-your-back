@@ -14,7 +14,14 @@ import click
 from gyb.actions import build_gmail_client, default_backup_folder, reject_use_admin, require_email
 from gyb.api.concurrency import DEFAULT_MAX_INFLIGHT_BYTES, MAX_CONCURRENT_STREAMS, StreamItem
 from gyb.api.gmail import GmailClient
-from gyb.cli.output import ProgressReporter, RateTracker, format_bytes, print_error
+from gyb.cli.output import (
+    ProgressReporter,
+    RateTracker,
+    create_progress_reporter,
+    format_bytes,
+    load_progress_config,
+    print_error,
+)
 from gyb.config.constants import SYSTEM_LABELS, LabelType
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ApiError, ConfigError
@@ -166,8 +173,11 @@ def run_backup(
             max_streams=backup_opts.max_streams,
         )
     )
+    prog_cfg = load_progress_config(opts)
     prog = (
-        progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
+        progress
+        if progress is not None
+        else create_progress_reporter(opts, progress_config=prog_cfg)
     )
     emit: Callable[[str], None] = output_fn if not opts.quiet else _noop_emit
 
@@ -243,7 +253,7 @@ def run_backup(
         skipped_chat = 0
         failed_backup = 0
         processed_backup = 0
-        backup_rate = RateTracker()
+        backup_rate = RateTracker(config=prog_cfg)
         commit_count_cap = max(10, min(backup_opts.max_streams, 100))
         pending_store: list[NewBackupMessage] = []
         pending_store_bytes = 0
@@ -382,7 +392,7 @@ def run_backup(
         refreshed = 0
         failed_refresh = 0
         processed_refresh = 0
-        refresh_rate = RateTracker()
+        refresh_rate = RateTracker(config=prog_cfg)
 
         def _on_refresh_success(item: StreamItem[str, str], resp: dict[str, Any]) -> None:
             nonlocal refreshed, processed_refresh

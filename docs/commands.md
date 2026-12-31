@@ -342,13 +342,32 @@ Print the standalone completion script to standard output (`gyb completion bash`
 
 | File | Purpose |
 | :--- | :--- |
-| `config.toml` | Stores `[project]` (`project_id`, `service_account_email`, `service_account_client_id`, `gmail_quota_per_minute_per_user`) and `[auth]` (`adc_readonly = true`) |
+| `config.toml` | Stores `[project]` (`project_id`, `service_account_email`, `service_account_client_id`, `gmail_quota_per_minute_per_user`), `[auth]` (`adc_readonly = true`), and `[progress]` (`metrics`, `mode`, `interval_seconds`) |
 | `client_secrets.json` | OAuth Desktop Client credentials for browser sign-in |
 | `tokens/<email>.json` | Saved user OAuth token (`0600` permissions; legacy `<email>.cfg` auto-imports here) |
 | `nobrowser.txt` | Sentinel file that enables `--headless` OAuth mode automatically |
 | `noupdatecheck.txt` | Sentinel file that disables startup update checks |
 | `extra-args.txt` | Optional INI file with `[extra-args]` section whose case-sensitive key/value pairs are appended to Google API requests |
 | `<api>-<version>.json` | Optional offline Google API discovery document fallback (for example `gmail-v1.json`) |
+
+### Customizing Progress Output (`[progress]` in `config.toml`)
+
+`gyb project create` and `gyb get-quota` write a commented `[progress]` section into `<config-dir>/config.toml` that you can edit anytime:
+
+```toml
+[progress]
+# Metrics shown in progress lines (order preserved; [] hides stats).
+# Available: rate_1s, rate_1m, rate_30m, rate_1h, rate_total, eta, eta_time
+metrics = ["rate_1m", "rate_30m", "eta"]
+# Line update mode: auto (\r on TTY, newline in cron/pipes), inline, or newline
+mode = "auto"
+# Minimum seconds between progress updates (0 = every message; e.g. 60 for cron logs)
+interval_seconds = 0
+```
+
+- **`metrics`:** Any subset of `rate_1s` (`1.5/s`), `rate_1m` (`1m: 90/min`), `rate_30m` (`30m: 92/min`), `rate_1h` (`1h: 91/min`), `rate_total` (`avg: 95/min`), `eta` (`~3d 10h left`), and `eta_time` (`done ~Sun 14:30`). Set `metrics = []` to hide stats.
+- **`mode`:** `auto` uses `\r` in interactive terminals and newlines when piped/cron; set `newline` to never emit `\r`, or `inline` to force `\r`.
+- **`interval_seconds`:** Set e.g. `60` (with `mode = "newline"`) for clean periodic progress lines in cron logs; the final line is always flushed.
 
 ### Checking Your Project's Gmail API Quota
 

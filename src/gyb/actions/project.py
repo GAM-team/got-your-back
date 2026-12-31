@@ -959,6 +959,7 @@ def run_project_create(
                 ),
                 gmail_quota_per_minute=effective_quota,
                 adc_readonly=existing_project_cfg.adc_readonly,
+                progress=existing_project_cfg.progress,
             ),
         )
 
@@ -1261,6 +1262,7 @@ def run_project_get_quota(
                 service_account_client_id=existing_cfg.service_account_client_id,
                 gmail_quota_per_minute=quota_info.units_per_minute_per_user,
                 adc_readonly=existing_cfg.adc_readonly,
+                progress=existing_cfg.progress,
             ),
         )
         toml_val = (

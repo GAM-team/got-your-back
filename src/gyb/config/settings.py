@@ -20,6 +20,28 @@ EXTRA_ARGS_FILENAME = "extra-args.txt"
 MIN_GMAIL_QUOTA_PER_MINUTE = 60
 
 GmailQuotaSetting = int | Literal["unlimited"]
+ProgressMode = Literal["auto", "inline", "newline"]
+
+PROGRESS_METRIC_TOKENS: tuple[str, ...] = (
+    "rate_1s",
+    "rate_1m",
+    "rate_30m",
+    "rate_1h",
+    "rate_total",
+    "eta",
+    "eta_time",
+)
+DEFAULT_PROGRESS_METRICS: tuple[str, ...] = ("rate_1m", "rate_30m", "eta")
+VALID_PROGRESS_MODES: frozenset[str] = frozenset({"auto", "inline", "newline"})
+
+
+@dataclass(slots=True, frozen=True)
+class ProgressConfig:
+    """User-configurable progress metrics, line mode, and throttle interval from ``config.toml``."""
+
+    metrics: tuple[str, ...] = DEFAULT_PROGRESS_METRICS
+    mode: ProgressMode = "auto"
+    interval_seconds: float = 0.0
 
 
 class _CaseSensitiveConfigParser(configparser.ConfigParser):
@@ -31,13 +53,14 @@ class _CaseSensitiveConfigParser(configparser.ConfigParser):
 
 @dataclass(slots=True, frozen=True)
 class ProjectConfig:
-    """Persisted GCP project, keyless SA, quota, and auth defaults from ``config.toml``."""
+    """Persisted GCP project, keyless SA, quota, auth, and progress defaults."""
 
     project_id: str | None = None
     service_account_email: str | None = None
     service_account_client_id: str | None = None
     gmail_quota_per_minute: GmailQuotaSetting | None = None
     adc_readonly: bool = False
+    progress: ProgressConfig = field(default_factory=ProgressConfig)
 
 
 def _extract_optional_str(mapping: dict[str, object], key: str, source: Path) -> str | None:
@@ -111,6 +134,75 @@ def _extract_optional_quota_setting(
     return parse_gmail_quota_setting(value, source_desc=f"'{key}' in {source}")
 
 
+def _extract_progress_config(
+    data: dict[str, object],
+    source: Path,
+) -> ProgressConfig:
+    raw_section = data.get("progress")
+    if raw_section is None:
+        return ProgressConfig()
+    if not isinstance(raw_section, dict):
+        raise ConfigError(
+            f"Expected [progress] table in {source}, got {type(raw_section).__name__}"
+        )
+    section = cast(dict[str, object], raw_section)
+
+    metrics_val = section.get("metrics")
+    if metrics_val is None:
+        metrics: tuple[str, ...] = DEFAULT_PROGRESS_METRICS
+    else:
+        if not isinstance(metrics_val, list):
+            raise ConfigError(
+                f"Expected list of metric names for 'progress.metrics' in {source}, "
+                f"got {type(metrics_val).__name__}"
+            )
+        parsed_metrics: list[str] = []
+        valid_set = set(PROGRESS_METRIC_TOKENS)
+        for item in cast(list[object], metrics_val):
+            if not isinstance(item, str):
+                raise ConfigError(
+                    f"Expected string in 'progress.metrics' in {source}, got {type(item).__name__}"
+                )
+            token = item.strip().lower()
+            if token not in valid_set:
+                allowed = ", ".join(PROGRESS_METRIC_TOKENS)
+                raise ConfigError(
+                    f"Unknown metric {item!r} in 'progress.metrics' in {source}. "
+                    f"Valid metrics: {allowed}."
+                )
+            if token not in parsed_metrics:
+                parsed_metrics.append(token)
+        metrics = tuple(parsed_metrics)
+
+    mode_val = section.get("mode")
+    if mode_val is None:
+        mode: ProgressMode = "auto"
+    elif isinstance(mode_val, str) and mode_val.strip().lower() in VALID_PROGRESS_MODES:
+        mode = cast(ProgressMode, mode_val.strip().lower())
+    else:
+        raise ConfigError(
+            f"Invalid 'progress.mode' {mode_val!r} in {source}. "
+            "Expected 'auto', 'inline', or 'newline'."
+        )
+
+    interval_val = section.get("interval_seconds")
+    if interval_val is None:
+        interval_seconds = 0.0
+    elif isinstance(interval_val, bool) or not isinstance(interval_val, (int, float)):
+        raise ConfigError(
+            f"Expected non-negative number for 'progress.interval_seconds' in {source}, "
+            f"got {type(interval_val).__name__}"
+        )
+    else:
+        interval_seconds = float(interval_val)
+        if interval_seconds < 0.0:
+            raise ConfigError(
+                f"'progress.interval_seconds' in {source} must be >= 0, got {interval_seconds}."
+            )
+
+    return ProgressConfig(metrics=metrics, mode=mode, interval_seconds=interval_seconds)
+
+
 def load_project_config(config_dir: Path) -> ProjectConfig:
     """Load ``<config_dir>/config.toml`` if present; return empty ``ProjectConfig`` otherwise."""
     config_path = config_dir / CONFIG_FILENAME
@@ -153,6 +245,7 @@ def load_project_config(config_dir: Path) -> ProjectConfig:
         ),
         gmail_quota_per_minute=quota_setting,
         adc_readonly=_extract_optional_bool(auth_map, "adc_readonly", config_path),
+        progress=_extract_progress_config(data, config_path),
     )
 
 
@@ -177,6 +270,27 @@ def save_project_config(config_dir: Path, config: ProjectConfig) -> Path:
         lines.append("")
         lines.append("[auth]")
         lines.append("adc_readonly = true")
+
+    prog = config.progress
+    metrics_toml = "[" + ", ".join(json.dumps(m) for m in prog.metrics) + "]"
+    interval_toml = (
+        str(int(prog.interval_seconds))
+        if prog.interval_seconds.is_integer()
+        else str(prog.interval_seconds)
+    )
+    lines.extend(
+        [
+            "",
+            "[progress]",
+            "# Metrics shown in progress lines (order preserved; [] hides stats).",
+            "# Available: rate_1s, rate_1m, rate_30m, rate_1h, rate_total, eta, eta_time",
+            f"metrics = {metrics_toml}",
+            "# Line update mode: auto (\\r on TTY, newline in cron/pipes), inline, or newline",
+            f"mode = {json.dumps(prog.mode)}",
+            "# Minimum seconds between progress updates (0 = every message; e.g. 60 for cron logs)",
+            f"interval_seconds = {interval_toml}",
+        ]
+    )
     content = "\n".join(lines) + "\n"
 
     fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".toml.tmp", dir=config_dir)
@@ -274,10 +388,15 @@ def resolve_explicit_gmail_quota_per_minute(opts: GlobalOptions) -> GmailQuotaSe
 
 __all__ = [
     "CONFIG_FILENAME",
+    "DEFAULT_PROGRESS_METRICS",
     "EXTRA_ARGS_FILENAME",
     "MIN_GMAIL_QUOTA_PER_MINUTE",
+    "PROGRESS_METRIC_TOKENS",
+    "VALID_PROGRESS_MODES",
     "GlobalOptions",
     "GmailQuotaSetting",
+    "ProgressConfig",
+    "ProgressMode",
     "ProjectConfig",
     "load_extra_api_args",
     "load_project_config",

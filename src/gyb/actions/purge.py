@@ -10,7 +10,7 @@ import click
 
 from gyb.actions import build_gmail_client, require_email
 from gyb.api.gmail import GMAIL_BATCH_DELETE_MAX_IDS, GmailClient
-from gyb.cli.output import ProgressReporter
+from gyb.cli.output import ProgressReporter, create_progress_reporter
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ConfigError
 
@@ -64,9 +64,7 @@ def run_purge(
         if gmail is not None
         else build_gmail_client(opts, command_name="purge", target_email=email)
     )
-    prog = (
-        progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
-    )
+    prog = progress if progress is not None else create_progress_reporter(opts)
 
     # Exact 1.97 parity: purge ALWAYS sets includeSpamTrash=True.
     ids = client.list_message_ids(

@@ -22,7 +22,13 @@ from gyb.api.gmail import (
     GmailImportSpec,
     GmailLabel,
 )
-from gyb.cli.output import ProgressReporter, RateTracker, print_error
+from gyb.cli.output import (
+    ProgressReporter,
+    RateTracker,
+    create_progress_reporter,
+    load_progress_config,
+    print_error,
+)
 from gyb.config.constants import SYSTEM_LABELS, ImportMode, LabelType, UploadCompression
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import (
@@ -759,8 +765,11 @@ def run_restore(
             max_streams=restore_opts.max_streams,
         )
     )
+    prog_cfg = load_progress_config(opts)
     prog = (
-        progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
+        progress
+        if progress is not None
+        else create_progress_reporter(opts, progress_config=prog_cfg)
     )
     emit: Callable[[str], None] = output_fn if not opts.quiet else _noop_emit
     effective_cleanup_date = (
@@ -809,7 +818,7 @@ def run_restore(
         deduper = _TargetMessageIdDeduper(client) if restore_opts.dedupe else None
         effective_h2 = bool(opts.enable_http2 and getattr(client, "enable_http2", True))
         inflight_bytes = _resolve_restore_inflight_bytes(restore_opts.memory_limit_mb)
-        restore_rate = RateTracker()
+        restore_rate = RateTracker(config=prog_cfg)
         uploader = _RestoreUploader(
             client,
             resume_store,
@@ -1033,8 +1042,11 @@ def run_restore_mbox(
             max_streams=restore_opts.max_streams,
         )
     )
+    prog_cfg = load_progress_config(opts)
     prog = (
-        progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
+        progress
+        if progress is not None
+        else create_progress_reporter(opts, progress_config=prog_cfg)
     )
     emit: Callable[[str], None] = output_fn if not opts.quiet else _noop_emit
     effective_cleanup_date = (
@@ -1078,7 +1090,7 @@ def run_restore_mbox(
         active_file_label = ""
         active_pct = 0
 
-        mbox_rate = RateTracker()
+        mbox_rate = RateTracker(config=prog_cfg)
 
         def _on_mbox_progress(done: int) -> None:
             rate_str = mbox_rate.record()

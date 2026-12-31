@@ -665,8 +665,6 @@ def test_rate_tracker_rolling_window_formatting() -> None:
 
     now = 100.0
     tracker = RateTracker(
-        short_window_seconds=60.0,
-        long_window_seconds=1800.0,
         min_elapsed_seconds=1.0,
         clock=lambda: now,
     )
@@ -699,3 +697,70 @@ def test_rate_tracker_rolling_window_formatting() -> None:
     assert "1m:" in out_no_eta
     assert "30m:" in out_no_eta
     assert "left" not in out_no_eta
+
+
+def test_rate_tracker_all_metrics_and_progress_reporter_modes() -> None:
+    import datetime as dt
+    import io
+
+    from gyb.cli.output import ProgressReporter, RateTracker, format_eta_time
+
+    base_wall = dt.datetime(2026, 12, 31, 10, 0, tzinfo=dt.UTC)
+    assert format_eta_time(3600.0, now_wall=base_wall) == "done ~11:00"
+    assert format_eta_time(36 * 3600.0, now_wall=base_wall) == "done ~Fri 22:00"
+    assert format_eta_time(10 * 86400.0, now_wall=base_wall) == "done ~Jan 10 10:00"
+
+    # All 7 tokens rendered in configured order
+    now = 0.0
+    tracker = RateTracker(
+        metrics=("rate_1s", "rate_1m", "rate_30m", "rate_1h", "rate_total", "eta", "eta_time"),
+        clock=lambda: now,
+        wall_clock=lambda: base_wall,
+    )
+    out = ""
+    for _ in range(90):
+        now += 1.0
+        out = tracker.record(remaining=3600)
+    assert "1.0/s" in out
+    assert "1m: 60/min" in out
+    assert "30m: 60/min" in out
+    assert "1h: 60/min" in out
+    assert "avg: 60/min" in out
+    assert "~1h left" in out
+    assert "done ~11:00" in out
+
+    # Empty metrics disables stats completely
+    silent_tracker = RateTracker(metrics=(), clock=lambda: now)
+    assert silent_tracker.record(remaining=100) == ""
+
+    # ProgressReporter mode="newline" + interval_seconds throttling flushes final pending line
+    buf = io.StringIO()
+    t_now = [0.0]
+    rep = ProgressReporter(
+        stream=buf,
+        is_tty=True,
+        mode="newline",
+        interval_seconds=60.0,
+        clock=lambda: t_now[0],
+    )
+    assert rep.is_tty is False
+    rep.update("step 1")  # emitted at t=0
+    t_now[0] = 10.0
+    rep.update("step 2")  # throttled
+    t_now[0] = 30.0
+    rep.update("step 3")  # throttled (replaces pending)
+    t_now[0] = 65.0
+    rep.update("step 4")  # emitted at t=65
+    t_now[0] = 70.0
+    rep.update("step 5")  # throttled, flushed on finish()
+    rep.finish()
+    assert "\r" not in buf.getvalue()
+    assert buf.getvalue().splitlines() == ["step 1", "step 4", "step 5"]
+
+    # ProgressReporter mode="inline" forces \r even on non-TTY stream
+    buf_inline = io.StringIO()
+    rep_inline = ProgressReporter(stream=buf_inline, is_tty=False, mode="inline")
+    assert rep_inline.is_tty is True
+    rep_inline.update("hello")
+    rep_inline.finish()
+    assert buf_inline.getvalue().startswith("\rhello")

@@ -19,7 +19,7 @@ from gyb.actions import (
 from gyb.api.concurrency import MAX_CONCURRENT_STREAMS, StreamItem
 from gyb.api.drive import DriveQuotaClient, QuotaReport
 from gyb.api.gmail import GmailClient
-from gyb.cli.output import ProgressReporter, format_bytes, print_error
+from gyb.cli.output import ProgressReporter, create_progress_reporter, format_bytes, print_error
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ApiError, ConfigError
 from gyb.storage.sqlite_repo import DB_FILENAME, SqliteBackupRepository
@@ -129,9 +129,7 @@ def run_estimate(
             max_streams=estimate_opts.max_streams,
         )
     )
-    prog = (
-        progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
-    )
+    prog = progress if progress is not None else create_progress_reporter(opts)
 
     all_ids = client.list_message_ids(
         query=estimate_opts.search,

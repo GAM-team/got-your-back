@@ -21,7 +21,13 @@ from gyb.api.concurrency import is_fatal_api_error
 from gyb.api.groups import GroupsMigrationClient
 from gyb.api.rate_limit import AdaptiveRateLimiter
 from gyb.auth.scopes import scopes_for_command
-from gyb.cli.output import ProgressReporter, RateTracker, print_error
+from gyb.cli.output import (
+    ProgressReporter,
+    RateTracker,
+    create_progress_reporter,
+    load_progress_config,
+    print_error,
+)
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import (
     ApiError,
@@ -402,8 +408,11 @@ def run_restore_group(
         if groups_client is not None
         else build_groups_client(opts, group_email=group_email, actor_email=actor_email)
     )
+    prog_cfg = load_progress_config(opts)
     prog = (
-        progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
+        progress
+        if progress is not None
+        else create_progress_reporter(opts, progress_config=prog_cfg)
     )
     emit: Callable[[str], None] = output_fn if not opts.quiet else _noop_emit
     effective_cleanup_date = (
@@ -463,7 +472,7 @@ def run_restore_group(
 
             completed = resume_store.completed_keys()
             total_db = repo.count_messages()
-            group_rate = RateTracker()
+            group_rate = RateTracker(config=prog_cfg)
 
             for msg in repo.iter_messages_for_restore():
                 total_examined += 1
@@ -626,7 +635,7 @@ def run_restore_group(
         if group_opts.no_resume:
             resume_store.reset()
         completed = resume_store.completed_keys()
-        mbox_group_rate = RateTracker()
+        mbox_group_rate = RateTracker(config=prog_cfg)
 
         for mbox_file in mbox_files:
             emit(f"Restoring to group {group_email} from {mbox_file}")

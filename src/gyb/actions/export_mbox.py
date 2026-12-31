@@ -17,7 +17,7 @@ from typing import BinaryIO
 import click
 
 from gyb.actions import default_backup_folder
-from gyb.cli.output import ProgressReporter, print_error
+from gyb.cli.output import ProgressReporter, create_progress_reporter, print_error
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ConfigError, IntegrityError, StorageError
 from gyb.formatting import format_bytes
@@ -335,9 +335,7 @@ def run_export_mbox(
         if export_opts.report is not None
         else resolve_report_options(quiet=opts.quiet)
     )
-    prog = (
-        progress if progress is not None else ProgressReporter(debug=opts.debug, quiet=opts.quiet)
-    )
+    prog = progress if progress is not None else create_progress_reporter(opts)
 
     total_examined = 0
     exported = 0

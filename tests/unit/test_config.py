@@ -439,3 +439,47 @@ class TestSettings:
                 tls_min_version=TlsVersion.TLSv1_3,
                 tls_max_version=TlsVersion.TLSv1_2,
             )
+
+    def test_progress_config_commented_roundtrip_and_validation(self, tmp_path: Path) -> None:
+        from gyb.config.settings import DEFAULT_PROGRESS_METRICS, ProgressConfig
+
+        # 1. Default save writes commented [progress] section
+        save_project_config(tmp_path, ProjectConfig(project_id="gyb-prog"))
+        raw = (tmp_path / CONFIG_FILENAME).read_text(encoding="utf-8")
+        assert "[progress]" in raw
+        assert "# Available: rate_1s, rate_1m, rate_30m, rate_1h, rate_total, eta, eta_time" in raw
+        loaded_default = load_project_config(tmp_path)
+        assert loaded_default.progress.metrics == DEFAULT_PROGRESS_METRICS
+        assert loaded_default.progress.mode == "auto"
+        assert loaded_default.progress.interval_seconds == 0.0
+
+        # 2. Custom [progress] roundtrips cleanly (including empty metrics list)
+        custom = ProgressConfig(
+            metrics=("rate_1s", "rate_1h", "rate_total", "eta", "eta_time"),
+            mode="newline",
+            interval_seconds=60.0,
+        )
+        save_project_config(tmp_path, ProjectConfig(project_id="gyb-prog", progress=custom))
+        loaded_custom = load_project_config(tmp_path)
+        assert loaded_custom.progress == custom
+
+        empty = ProgressConfig(metrics=(), mode="inline", interval_seconds=0.5)
+        save_project_config(tmp_path, ProjectConfig(project_id="gyb-prog", progress=empty))
+        assert load_project_config(tmp_path).progress == empty
+
+        # 3. Validation rejects unknown metric, invalid mode, and negative interval
+        (tmp_path / CONFIG_FILENAME).write_text(
+            '[progress]\nmetrics = ["rate_bogus"]\n', encoding="utf-8"
+        )
+        with pytest.raises(ConfigError, match="Unknown metric"):
+            load_project_config(tmp_path)
+
+        (tmp_path / CONFIG_FILENAME).write_text('[progress]\nmode = "fancy"\n', encoding="utf-8")
+        with pytest.raises(ConfigError, match=r"progress\.mode"):
+            load_project_config(tmp_path)
+
+        (tmp_path / CONFIG_FILENAME).write_text(
+            "[progress]\ninterval_seconds = -5\n", encoding="utf-8"
+        )
+        with pytest.raises(ConfigError, match="interval_seconds"):
+            load_project_config(tmp_path)
