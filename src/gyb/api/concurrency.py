@@ -7,7 +7,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
 
-from gyb.api.rate_limit import THROTTLE_REASONS
+from gyb.api.rate_limit import THROTTLE_REASONS, request_shutdown
 from gyb.exceptions import ApiError
 
 TInput = TypeVar("TInput")
@@ -225,7 +225,9 @@ def execute_streams(
             if not in_flight:
                 break
 
-            done, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+            done, _ = wait(in_flight.keys(), timeout=0.25, return_when=FIRST_COMPLETED)
+            if not done:
+                continue
             for fut in done:
                 seq_idx, item, item_bytes = in_flight.pop(fut)
                 inflight_bytes = max(0, inflight_bytes - item_bytes)
@@ -247,6 +249,10 @@ def execute_streams(
                     indexed_succeeded.append((seq_idx, item.metadata, out))
                 if on_success is not None:
                     on_success(item, out)
+    except KeyboardInterrupt:
+        request_shutdown()
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
     except BaseException:
         pool.shutdown(wait=False, cancel_futures=True)
         raise

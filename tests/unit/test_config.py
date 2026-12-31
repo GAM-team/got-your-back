@@ -339,14 +339,18 @@ class TestSettings:
 
         from gyb.cli.main import cli
 
+        monkeypatch.delenv("GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER", raising=False)
         monkeypatch.delenv("GYB_GMAIL_QUOTA_PER_MINUTE", raising=False)
 
         # 1. Default -> None (uses GmailClient 6,000 default)
         assert resolve_explicit_gmail_quota_per_minute(GlobalOptions(config_dir=tmp_path)) is None
 
-        # 2. config.toml roundtrip & resolution (both 'unlimited' and numeric)
+        # 2. config.toml roundtrip & resolution (writes gmail_quota_per_minute_per_user)
         cfg_unlim = ProjectConfig(project_id="gyb-legacy", gmail_quota_per_minute="unlimited")
         save_project_config(tmp_path, cfg_unlim)
+        assert 'gmail_quota_per_minute_per_user = "unlimited"' in (
+            tmp_path / CONFIG_FILENAME
+        ).read_text(encoding="utf-8")
         loaded_unlim = load_project_config(tmp_path)
         assert loaded_unlim.gmail_quota_per_minute == "unlimited"
         assert (
@@ -354,18 +358,27 @@ class TestSettings:
             == "unlimited"
         )
 
+        # Backward-compatible read of legacy key gmail_quota_per_minute
+        (tmp_path / CONFIG_FILENAME).write_text(
+            '[project]\nproject_id = "gyb-old"\ngmail_quota_per_minute = 12000\n',
+            encoding="utf-8",
+        )
+        assert load_project_config(tmp_path).gmail_quota_per_minute == 12000
+
         cfg = ProjectConfig(project_id="gyb-custom", gmail_quota_per_minute=20000)
         save_project_config(tmp_path, cfg)
         loaded = load_project_config(tmp_path)
         assert loaded.gmail_quota_per_minute == 20000
         assert resolve_explicit_gmail_quota_per_minute(GlobalOptions(config_dir=tmp_path)) == 20000
 
-        # 3. Env var overrides config.toml, and CLI overrides env var
+        # 3. Env var overrides config.toml (both new and legacy env var names), CLI wins
         monkeypatch.setenv("GYB_GMAIL_QUOTA_PER_MINUTE", "unlimited")
         assert (
             resolve_explicit_gmail_quota_per_minute(GlobalOptions(config_dir=tmp_path))
             == "unlimited"
         )
+        monkeypatch.setenv("GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER", "15000")
+        assert resolve_explicit_gmail_quota_per_minute(GlobalOptions(config_dir=tmp_path)) == 15000
         assert (
             resolve_explicit_gmail_quota_per_minute(
                 GlobalOptions(config_dir=tmp_path, gmail_quota_per_minute=18000)
@@ -378,20 +391,21 @@ class TestSettings:
             GlobalOptions(config_dir=tmp_path, gmail_quota_per_minute=10)
 
         (tmp_path / CONFIG_FILENAME).write_text(
-            "[project]\ngmail_quota_per_minute = true\n",
+            "[project]\ngmail_quota_per_minute_per_user = true\n",
             encoding="utf-8",
         )
         with pytest.raises(ConfigError, match="unlimited"):
             load_project_config(tmp_path)
 
         (tmp_path / CONFIG_FILENAME).write_text(
-            "[project]\ngmail_quota_per_minute = 30\n",
+            "[project]\ngmail_quota_per_minute_per_user = 30\n",
             encoding="utf-8",
         )
         with pytest.raises(ConfigError, match=str(MIN_GMAIL_QUOTA_PER_MINUTE)):
             load_project_config(tmp_path)
 
         # 5. CLI 'auth status' displays configured quota (both 'unlimited' and numeric)
+        monkeypatch.delenv("GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER", raising=False)
         monkeypatch.delenv("GYB_GMAIL_QUOTA_PER_MINUTE", raising=False)
         save_project_config(
             tmp_path, ProjectConfig(project_id="gyb-legacy", gmail_quota_per_minute="unlimited")
@@ -402,7 +416,7 @@ class TestSettings:
             ["auth", "status", "--config-dir", str(tmp_path), "--no-update-check"],
         )
         assert res.exit_code == 0, res.output
-        assert "unlimited (grandfathered 15,000 previous-quota units/min)" in res.output
+        assert "unlimited (legacy quota still applies)" in res.output
 
         res_cli_override = runner.invoke(
             cli,
@@ -411,7 +425,7 @@ class TestSettings:
                 "status",
                 "--config-dir",
                 str(tmp_path),
-                "--gmail-quota-per-minute",
+                "--gmail-quota-per-minute-per-user",
                 "9000",
                 "--no-update-check",
             ],

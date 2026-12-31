@@ -134,7 +134,7 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
     network_storage = bool(_get_recorded(store, "network_storage"))
     quota_raw = _get_recorded(store, "gmail_quota_per_minute")
     gmail_quota_per_minute: GmailQuotaSetting | None = (
-        parse_gmail_quota_setting(quota_raw, source_desc="--gmail-quota-per-minute")
+        parse_gmail_quota_setting(quota_raw, source_desc="--gmail-quota-per-minute-per-user")
         if quota_raw is not None
         else None
     )
@@ -346,12 +346,13 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         help="Use safer locking and retries for NAS, SMB/NFS, or cloud-synced folders.",
     ),
     click.option(
+        "--gmail-quota-per-minute-per-user",
         "--gmail-quota-per-minute",
         "gmail_quota_per_minute",
         type=str,
         metavar="UNITS",
         default=None,
-        envvar="GYB_GMAIL_QUOTA_PER_MINUTE",
+        envvar=("GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER", "GYB_GMAIL_QUOTA_PER_MINUTE"),
         expose_value=False,
         callback=_record_option,
         help="Per-user Gmail API quota in units per minute (default: 6000).",

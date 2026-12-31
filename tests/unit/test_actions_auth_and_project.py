@@ -1263,3 +1263,334 @@ class TestVersionTlsDiagnostics:
         assert res_no_probe.exit_code == 0
         assert called == []
         assert "connects using" not in res_no_probe.output
+
+
+class TestCloudQuotasAndTokenRevocation:
+    """Unit tests for Cloud Quotas API v1 detection, ``get-quota``, and token revocation."""
+
+    def test_parse_cloud_quotas_new_legacy_and_custom_payloads(self) -> None:
+        from gyb.api.cloud_setup import parse_cloud_quotas_gmail_response
+
+        new_payload = {
+            "quotaInfos": [
+                {
+                    "quotaId": "defaultPerMinutePerProject",
+                    "dimensionsInfos": [{"details": {"value": "1200000"}}],
+                },
+                {
+                    "quotaId": "defaultPerMinutePerUser",
+                    "dimensionsInfos": [{"details": {"value": "15000"}}],
+                },
+                {
+                    "quotaId": "totalQueryCostPerMinutePerProject",
+                    "dimensionsInfos": [{"details": {"value": "1200000"}}],
+                },
+                {
+                    "quotaId": "totalQueryCostPerMinutePerUser",
+                    "dimensionsInfos": [{"details": {"value": "6000"}}],
+                },
+            ]
+        }
+        parsed_new = parse_cloud_quotas_gmail_response("gyb-we80", new_payload)
+        assert parsed_new.units_per_minute_per_user == 6000
+        assert parsed_new.previous_units_per_minute_per_user == 15000
+        assert parsed_new.units_per_minute_per_project == 1200000
+        assert parsed_new.previous_units_per_minute_per_project == 1200000
+
+        legacy_payload = {
+            "quotaInfos": [
+                {
+                    "quotaId": "defaultPerMinutePerProject",
+                    "dimensionsInfos": [{"details": {"value": "1200000"}}],
+                },
+                {
+                    "quotaId": "defaultPerMinutePerUser",
+                    "dimensionsInfos": [{"details": {"value": "15000"}}],
+                },
+                {
+                    "quotaId": "totalQueryCostPerMinutePerProject",
+                    "dimensionsInfos": [{"details": {"value": "-1"}}],
+                },
+                {
+                    "quotaId": "totalQueryCostPerMinutePerUser",
+                    "dimensionsInfos": [{"details": {"value": "-1"}}],
+                },
+            ]
+        }
+        parsed_legacy = parse_cloud_quotas_gmail_response("gyb-project-cp6-xqa-vk3", legacy_payload)
+        assert parsed_legacy.units_per_minute_per_user == "unlimited"
+        assert parsed_legacy.previous_units_per_minute_per_user == 15000
+        assert parsed_legacy.units_per_minute_per_project == "unlimited"
+        assert parsed_legacy.previous_units_per_minute_per_project == 1200000
+
+        custom_payload = {
+            "quotaInfos": [
+                {
+                    "quotaId": "totalQueryCostPerMinutePerUser",
+                    "dimensionsInfos": [{"details": {"value": "20000"}}],
+                },
+            ]
+        }
+        parsed_custom = parse_cloud_quotas_gmail_response("gyb-custom", custom_payload)
+        assert parsed_custom.units_per_minute_per_user == 20000
+
+    def test_cloud_setup_get_gmail_quota_info_and_revoke_access_token(self) -> None:
+        from gyb.auth.oauth import GOOGLE_REVOKE_URI
+
+        auth_http = MagicMock()
+        auth_http.request.return_value = (
+            MagicMock(status=200),
+            json.dumps(
+                {
+                    "quotaInfos": [
+                        {
+                            "quotaId": "totalQueryCostPerMinutePerUser",
+                            "dimensionsInfos": [{"details": {"value": "-1"}}],
+                        },
+                        {
+                            "quotaId": "defaultPerMinutePerUser",
+                            "dimensionsInfos": [{"details": {"value": "15000"}}],
+                        },
+                    ]
+                }
+            ).encode("utf-8"),
+        )
+        base_http = MagicMock()
+        base_http.request.return_value = (MagicMock(status=200), b"{}")
+        creds = MagicMock()
+        creds.token = "ya29.short-lived-cloud-token"
+
+        client = CloudSetupClient(
+            crm_service=MagicMock(),
+            authorized_http=auth_http,
+            credentials=creds,
+            base_http=base_http,
+        )
+        info = client.get_gmail_quota_info("gyb-project-cp6-xqa-vk3")
+        assert info.units_per_minute_per_user == "unlimited"
+        assert info.previous_units_per_minute_per_user == 15000
+        req_url = auth_http.request.call_args.args[0]
+        assert (
+            req_url == "https://cloudquotas.googleapis.com/v1/projects/"
+            "gyb-project-cp6-xqa-vk3/locations/global/services/gmail.googleapis.com/quotaInfos"
+        )
+
+        # Revoke posts token to Google revocation endpoint and clears in-memory token
+        assert client.revoke_access_token() is True
+        base_http.request.assert_called_once()
+        rev_args, rev_kwargs = base_http.request.call_args
+        assert rev_args[0] == GOOGLE_REVOKE_URI
+        assert rev_kwargs["method"] == "POST"
+        assert "token=ya29.short-lived-cloud-token" in rev_kwargs["body"]
+        assert creds.token is None
+        # Second call is a safe idempotent no-op
+        assert client.revoke_access_token() is False
+        assert base_http.request.call_count == 1
+
+    def test_project_get_quota_saves_config_and_revokes_even_on_error(
+        self,
+        isolated_env: Path,
+        cli_runner: CliRunner,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from gyb.actions.project import ProjectGetQuotaOptions, run_project_get_quota
+        from gyb.api.cloud_setup import GmailProjectQuotaInfo
+
+        write_client_secrets_file(
+            isolated_env,
+            project_id="gyb-legacy-123",
+            client_id="cid",
+            client_secret="sec",
+        )
+        client = MagicMock(spec=CloudSetupClient)
+        client.get_gmail_quota_info.return_value = GmailProjectQuotaInfo(
+            project_id="gyb-legacy-123",
+            units_per_minute_per_user="unlimited",
+            previous_units_per_minute_per_user=15000,
+            units_per_minute_per_project="unlimited",
+            previous_units_per_minute_per_project=1200000,
+        )
+        client.revoke_access_token.return_value = True
+
+        opts = GlobalOptions(email="admin@example.com", config_dir=isolated_env)
+        lines: list[str] = []
+        report = run_project_get_quota(
+            opts,
+            ProjectGetQuotaOptions(save=True),
+            cloud_client=client,
+            is_tty=False,
+            output_fn=lines.append,
+        )
+        assert report.project_id == "gyb-legacy-123"
+        assert report.quota_info.units_per_minute_per_user == "unlimited"
+        assert report.saved_config_path == isolated_env / "config.toml"
+        assert load_project_config(isolated_env).gmail_quota_per_minute == "unlimited"
+        client.revoke_access_token.assert_called_once()
+        assert any("Revoked temporary cloud-platform access token." in ln for ln in lines)
+        assert not any("restricts Gmail backups" in ln for ln in lines)
+
+        # --no-save does not overwrite config.toml
+        client.reset_mock()
+        client.get_gmail_quota_info.return_value = GmailProjectQuotaInfo(
+            project_id="gyb-we80",
+            units_per_minute_per_user=6000,
+            previous_units_per_minute_per_user=15000,
+            units_per_minute_per_project=1200000,
+            previous_units_per_minute_per_project=1200000,
+        )
+        client.revoke_access_token.return_value = True
+        limited_lines: list[str] = []
+        report_nosave = run_project_get_quota(
+            opts,
+            ProjectGetQuotaOptions(project_id="gyb-we80", save=False),
+            cloud_client=client,
+            is_tty=False,
+            output_fn=limited_lines.append,
+        )
+        assert report_nosave.saved_config_path is None
+        assert load_project_config(isolated_env).gmail_quota_per_minute == "unlimited"
+        client.revoke_access_token.assert_called_once()
+        assert any(
+            "WARNING:" in ln
+            and "restricts Gmail backups to about 1.7 messages/second" in ln
+            and "developers.google.com/workspace/gmail/api/guides/quotas#gmail-api-quotas" in ln
+            for ln in limited_lines
+        )
+
+        # Dynamic calculation for other limited quotas (< 20,000), silent at >= 20,000
+        client.reset_mock()
+        client.get_gmail_quota_info.return_value = GmailProjectQuotaInfo(
+            project_id="gyb-7k",
+            units_per_minute_per_user=7000,
+        )
+        client.revoke_access_token.return_value = True
+        lines_7k: list[str] = []
+        run_project_get_quota(
+            opts,
+            ProjectGetQuotaOptions(project_id="gyb-7k", save=False),
+            cloud_client=client,
+            is_tty=False,
+            output_fn=lines_7k.append,
+        )
+        assert any("about 1.9 messages/second" in ln for ln in lines_7k)
+
+        client.reset_mock()
+        client.get_gmail_quota_info.return_value = GmailProjectQuotaInfo(
+            project_id="gyb-20k",
+            units_per_minute_per_user=20000,
+        )
+        client.revoke_access_token.return_value = True
+        lines_20k: list[str] = []
+        run_project_get_quota(
+            opts,
+            ProjectGetQuotaOptions(project_id="gyb-20k", save=False),
+            cloud_client=client,
+            is_tty=False,
+            output_fn=lines_20k.append,
+        )
+        assert not any("restricts Gmail backups" in ln for ln in lines_20k)
+
+        # Error during Cloud Quotas API call STILL revokes the temporary access token
+        client.reset_mock()
+        client.get_gmail_quota_info.side_effect = ApiError("Forbidden", status_code=403)
+        client.revoke_access_token.return_value = True
+        with pytest.raises(ApiError):
+            run_project_get_quota(
+                opts,
+                ProjectGetQuotaOptions(project_id="gyb-we80"),
+                cloud_client=client,
+                is_tty=False,
+                output_fn=lambda _s: None,
+            )
+        client.revoke_access_token.assert_called_once()
+
+        # CLI wiring: both `gyb get-quota` and `gyb project get-quota` work
+        called_opts: list[ProjectGetQuotaOptions] = []
+
+        def _fake_run(
+            _opts: GlobalOptions,
+            q_opts: ProjectGetQuotaOptions | None = None,
+            **_kw: Any,
+        ) -> Any:
+            assert q_opts is not None
+            called_opts.append(q_opts)
+            return report_nosave
+
+        monkeypatch.setattr("gyb.cli.project_cmd.run_project_get_quota", _fake_run)
+        r1 = cli_runner.invoke(
+            cli,
+            ["get-quota", "--email", "admin@example.com", "--project-id", "gyb-we80", "--no-save"],
+        )
+        assert r1.exit_code == 0, r1.output
+        r2 = cli_runner.invoke(
+            cli,
+            ["project", "get-quota", "--email", "admin@example.com"],
+        )
+        assert r2.exit_code == 0, r2.output
+        assert called_opts[0].project_id == "gyb-we80"
+        assert called_opts[0].save is False
+        assert called_opts[1].save is True
+
+    def test_project_create_detects_quota_and_revokes_token_on_success_and_error(
+        self,
+        isolated_env: Path,
+    ) -> None:
+        from gyb.api.cloud_setup import GmailProjectQuotaInfo
+
+        client = MagicMock(spec=CloudSetupClient)
+        client.hosted_domain = ""
+        client.list_projects.return_value = []
+        client.create_project.return_value = {"name": "operations/pc.gyb-q123"}
+        client.get_operation.return_value = {"done": True}
+        client.get_gmail_quota_info.return_value = GmailProjectQuotaInfo(
+            project_id="gyb-q123",
+            units_per_minute_per_user=6000,
+            previous_units_per_minute_per_user=15000,
+        )
+        client.revoke_access_token.return_value = True
+
+        fake_http = MagicMock()
+        fake_http.request.return_value = (
+            MagicMock(status=400),
+            json.dumps({"error": "invalid_grant"}).encode(),
+        )
+        inputs = iter(["cid.apps.googleusercontent.com", "secret-val"])
+        lines: list[str] = []
+        report = run_project_create(
+            GlobalOptions(email="consumer@gmail.com", config_dir=isolated_env),
+            ProjectCreateOptions(force=True),
+            cloud_client=client,
+            http=fake_http,
+            project_id="gyb-q123",
+            is_workspace_account=False,
+            is_tty=True,
+            sleeper=lambda _s: None,
+            input_fn=lambda _p: next(inputs),
+            output_fn=lines.append,
+        )
+        assert report.detected_gmail_quota == 6000
+        assert load_project_config(isolated_env).gmail_quota_per_minute == 6000
+        client.revoke_access_token.assert_called_once()
+        assert any("Revoked temporary cloud-platform access token." in ln for ln in lines)
+        assert any(
+            "restricts Gmail backups to about 1.7 messages/second" in ln
+            for ln in lines
+        )
+
+        # Error during enable_service still revokes the access token
+        client_err = MagicMock(spec=CloudSetupClient)
+        client_err.hosted_domain = ""
+        client_err.enable_service.side_effect = ApiError("Service failure", status_code=500)
+        client_err.revoke_access_token.return_value = True
+        with pytest.raises(ApiError):
+            run_project_create(
+                GlobalOptions(email="consumer@gmail.com", config_dir=isolated_env),
+                ProjectCreateOptions(force=True, project_id="gyb-q123"),
+                cloud_client=client_err,
+                http=fake_http,
+                is_workspace_account=False,
+                is_tty=False,
+                sleeper=lambda _s: None,
+                output_fn=lambda _s: None,
+            )
+        client_err.revoke_access_token.assert_called_once()

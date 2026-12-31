@@ -30,6 +30,7 @@ from gyb.api.cloud_setup import (
     CONSUMER_PROJECT_APIS,
     REQUIRED_PROJECT_APIS,
     CloudSetupClient,
+    GmailProjectQuotaInfo,
     ServiceAccountInfo,
 )
 from gyb.api.transport import GybHttp, is_mtls_enabled
@@ -45,6 +46,7 @@ from gyb.auth.store import DEFAULT_OAUTH_TOKEN_URI, MTLS_OAUTH_TOKEN_URI
 from gyb.cli.output import print_error
 from gyb.config.settings import (
     GlobalOptions,
+    GmailQuotaSetting,
     ProjectConfig,
     load_project_config,
     save_project_config,
@@ -61,6 +63,9 @@ BOOTSTRAP_OAUTH_CLIENT_SECRET = "qM3dP8f_4qedwzWQE1VR4zzU"
 PROJECT_CONSUMER_APIS: tuple[str, ...] = CONSUMER_PROJECT_APIS
 PROJECT_REQUIRED_APIS: tuple[str, ...] = REQUIRED_PROJECT_APIS
 GOOGLE_USERINFO_URI = "https://www.googleapis.com/oauth2/v3/userinfo"
+GOOGLE_GMAIL_QUOTAS_DOC_URL = (
+    "https://developers.google.com/workspace/gmail/api/guides/quotas#gmail-api-quotas"
+)
 SCOPE_OPENID = "openid"
 
 SERVICE_ACCOUNT_ID = "gyb-sa"
@@ -92,6 +97,26 @@ class ProjectCreateReport:
     enabled_apis: tuple[str, ...]
     config_path: Path
     client_secrets_path: Path
+    detected_gmail_quota: GmailQuotaSetting | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class ProjectGetQuotaOptions:
+    """Options controlling ``gyb get-quota`` / ``gyb project get-quota``."""
+
+    project_id: str | None = None
+    save: bool = True
+    headless: bool = False
+
+
+@dataclass(slots=True, frozen=True)
+class ProjectGetQuotaReport:
+    """Result summary of ``gyb get-quota`` / ``gyb project get-quota``."""
+
+    project_id: str
+    admin_email: str
+    quota_info: GmailProjectQuotaInfo
+    saved_config_path: Path | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -245,6 +270,56 @@ def _authenticate_bootstrap_client(
         http=http,
         config_dir=opts.config_dir,
         hosted_domain=hosted_domain or "",
+    )
+
+
+def _revoke_bootstrap_token(
+    client: CloudSetupClient,
+    *,
+    output_fn: Callable[[str], None] = click.echo,
+) -> bool:
+    """Best-effort revocation of the temporary ``cloud-platform`` access token."""
+    revoke_fn = getattr(client, "revoke_access_token", None)
+    if not callable(revoke_fn):
+        return False
+    try:
+        revoked = bool(revoke_fn())
+    except (TransportError, OSError) as exc:
+        output_fn(f"Warning: Failed to revoke temporary cloud-platform access token: {exc}")
+        return False
+    if revoked:
+        output_fn("Revoked temporary cloud-platform access token.")
+    return revoked
+
+
+def _format_quota_value(value: int | str | None) -> str:
+    if value is None:
+        return "unknown"
+    if value == "unlimited":
+        return "Unlimited"
+    if isinstance(value, int):
+        return f"{value:,}"
+    return str(value)
+
+
+LIMITED_QUOTA_WARNING_THRESHOLD = 20_000
+
+
+def _emit_limited_quota_warning(
+    quota_value: GmailQuotaSetting | None,
+    *,
+    output_fn: Callable[[str], None] = click.echo,
+) -> None:
+    """Warn when a project has a limited per-user Gmail API quota (< 20,000 units/min)."""
+    if not isinstance(quota_value, int) or quota_value >= LIMITED_QUOTA_WARNING_THRESHOLD:
+        return
+    # Raw messages.get costs 60 units; 60 units * 60 seconds = 3,600 units/min per msg/sec.
+    msgs_per_sec = quota_value / 3600.0
+    output_fn(
+        f"WARNING: This project has a limited Gmail API quota "
+        f"({quota_value:,} units/min per user), which restricts Gmail backups "
+        f"to about {msgs_per_sec:.1f} messages/second.\n"
+        f"  See: {GOOGLE_GMAIL_QUOTAS_DOC_URL}"
     )
 
 
@@ -717,160 +792,201 @@ def run_project_create(
         )
     )
 
-    hosted_domain_attr = getattr(client, "hosted_domain", None)
-    hosted_domain = hosted_domain_attr if isinstance(hosted_domain_attr, str) else None
-    if is_workspace_account is not None:
-        is_workspace = is_workspace_account
-    elif hosted_domain is not None:
-        is_workspace = bool(hosted_domain)
-    elif cloud_client is not None:
-        is_workspace = not _is_consumer_gmail_address(admin_email)
-    else:
-        is_workspace = False
+    try:
+        hosted_domain_attr = getattr(client, "hosted_domain", None)
+        hosted_domain = hosted_domain_attr if isinstance(hosted_domain_attr, str) else None
+        if is_workspace_account is not None:
+            is_workspace = is_workspace_account
+        elif hosted_domain is not None:
+            is_workspace = bool(hosted_domain)
+        elif cloud_client is not None:
+            is_workspace = not _is_consumer_gmail_address(admin_email)
+        else:
+            is_workspace = False
 
-    if is_workspace:
-        if hosted_domain:
-            output_fn(f"Google Workspace account detected (domain: {hosted_domain}).")
-    else:
-        output_fn(
-            "Personal Google account detected (no Workspace domain); "
-            "skipping Workspace service account setup."
-        )
-
-    if explicit_existing_project is not None:
-        target_project_id = explicit_existing_project
-        output_fn(f"Configuring existing GCP project '{target_project_id}'...")
-    else:
-        # Warn if active GYB projects already exist to prevent duplicate project sprawl.
-        try:
-            existing_gyb = [
-                str(p["projectId"])
-                for p in client.list_projects("id:gyb-*")
-                if isinstance(p.get("projectId"), str)
-                and p["projectId"]
-                and p.get("lifecycleState") != "DELETE_REQUESTED"
-            ]
-        except ApiError:
-            existing_gyb = []
-        if existing_gyb:
-            joined = ", ".join(existing_gyb)
+        if is_workspace:
+            if hosted_domain:
+                output_fn(f"Google Workspace account detected (domain: {hosted_domain}).")
+        else:
             output_fn(
-                f"Note: Found {len(existing_gyb)} existing GYB GCP project(s): {joined}\n"
-                "  (Tip: pass --project-id <id> to reuse one, or run "
-                "'gyb project delete --filter gyb' to remove unused projects.)"
+                "Personal Google account detected (no Workspace domain); "
+                "skipping Workspace service account setup."
             )
 
-        auto_generated = project_id is None
-        target_project_id = project_id if project_id is not None else generate_project_id()
-
-        # 1. Create GCP project (with collision retry, org IAM self-grant & ToS recovery)
-        target_project_id = _create_project_with_recovery(
-            client,
-            target_project_id,
-            admin_email,
-            sleeper=sleeper,
-            input_fn=input_fn,
-            output_fn=output_fn,
-            allow_regenerate_id=auto_generated,
-        )
-
-    # 2. Enable required APIs (Workspace enables IAM/Groups/Vault/IAP; consumer only Gmail+Drive)
-    apis_to_enable = PROJECT_REQUIRED_APIS if is_workspace else PROJECT_CONSUMER_APIS
-    enabled_apis: list[str] = []
-    for api_name in apis_to_enable:
-        while True:
-            output_fn(f"Enabling API {api_name}...")
+        if explicit_existing_project is not None:
+            target_project_id = explicit_existing_project
+            output_fn(f"Configuring existing GCP project '{target_project_id}'...")
+        else:
+            # Warn if active GYB projects already exist to prevent duplicate project sprawl.
             try:
-                client.enable_service(target_project_id, api_name)
-                enabled_apis.append(api_name)
-                break
+                existing_gyb = [
+                    str(p["projectId"])
+                    for p in client.list_projects("id:gyb-*")
+                    if isinstance(p.get("projectId"), str)
+                    and p["projectId"]
+                    and p.get("lifecycleState") != "DELETE_REQUESTED"
+                ]
+            except ApiError:
+                existing_gyb = []
+            if existing_gyb:
+                joined = ", ".join(existing_gyb)
+                output_fn(
+                    f"Note: Found {len(existing_gyb)} existing GYB GCP project(s): {joined}\n"
+                    "  (Tip: pass --project-id <id> to reuse one, or run "
+                    "'gyb project delete --filter gyb' to remove unused projects.)"
+                )
+
+            auto_generated = project_id is None
+            target_project_id = project_id if project_id is not None else generate_project_id()
+
+            # 1. Create GCP project (with collision retry, org IAM self-grant & ToS recovery)
+            target_project_id = _create_project_with_recovery(
+                client,
+                target_project_id,
+                admin_email,
+                sleeper=sleeper,
+                input_fn=input_fn,
+                output_fn=output_fn,
+                allow_regenerate_id=auto_generated,
+            )
+
+        # 2. Enable required APIs (Workspace: IAM/Groups/Vault/IAP; consumer: Gmail+Drive)
+        apis_to_enable = PROJECT_REQUIRED_APIS if is_workspace else PROJECT_CONSUMER_APIS
+        enabled_apis: list[str] = []
+        for api_name in apis_to_enable:
+            while True:
+                output_fn(f"Enabling API {api_name}...")
+                try:
+                    client.enable_service(target_project_id, api_name)
+                    enabled_apis.append(api_name)
+                    break
+                except ApiError as exc:
+                    if interactive and exc.reason == "failedPrecondition":
+                        output_fn(f"\nError enabling {api_name}: {exc}")
+                        input_fn("Press Enter once resolved to retry enabling the API: ")
+                        continue
+                    raise
+
+        sa_info: ServiceAccountInfo | None = None
+        if is_workspace:
+            # 3. Create (or reuse) keyless Service Account (NO keys.create call!)
+            output_fn(f"Creating Service Account '{SERVICE_ACCOUNT_ID}'...")
+            try:
+                sa_info = client.create_service_account(
+                    target_project_id,
+                    account_id=SERVICE_ACCOUNT_ID,
+                    display_name="GYB Project Service Account",
+                )
             except ApiError as exc:
-                if interactive and exc.reason == "failedPrecondition":
-                    output_fn(f"\nError enabling {api_name}: {exc}")
-                    input_fn("Press Enter once resolved to retry enabling the API: ")
-                    continue
-                raise
+                is_exists = exc.status_code == 409 or (
+                    exc.reason is not None
+                    and exc.reason.lower() in {"alreadyexists", "already_exists"}
+                )
+                if not is_exists:
+                    raise
+                sa_email_existing = (
+                    f"{SERVICE_ACCOUNT_ID}@{target_project_id}.iam.gserviceaccount.com"
+                )
+                output_fn(f"Service Account '{sa_email_existing}' already exists; reusing it...")
+                sa_info = client.get_service_account(target_project_id, sa_email_existing)
 
-    sa_info: ServiceAccountInfo | None = None
-    if is_workspace:
-        # 3. Create (or reuse on existing project) keyless Service Account (NO keys.create call!)
-        output_fn(f"Creating Service Account '{SERVICE_ACCOUNT_ID}'...")
-        try:
-            sa_info = client.create_service_account(
-                target_project_id,
-                account_id=SERVICE_ACCOUNT_ID,
-                display_name="GYB Project Service Account",
+            # 4. Grant admin user (+ SA self-sign for GCE/Cloud Run/WIF) tokenCreator
+            output_fn(
+                f"Granting roles/iam.serviceAccountTokenCreator to user:{admin_email} "
+                f"on {sa_info.email}..."
             )
-        except ApiError as exc:
-            is_exists = exc.status_code == 409 or (
-                exc.reason is not None and exc.reason.lower() in {"alreadyexists", "already_exists"}
+            self_member = (f"serviceAccount:{sa_info.email}",) if sa_info.email else ()
+            _grant_token_creator_with_retry(
+                client,
+                sa_info.name,
+                f"user:{admin_email}",
+                extra_members=self_member,
+                sleeper=sleeper,
+                output_fn=output_fn,
             )
-            if not is_exists:
-                raise
-            sa_email_existing = f"{SERVICE_ACCOUNT_ID}@{target_project_id}.iam.gserviceaccount.com"
-            output_fn(f"Service Account '{sa_email_existing}' already exists; reusing it...")
-            sa_info = client.get_service_account(target_project_id, sa_email_existing)
 
-        # 4. Grant admin user (and SA self-sign for GCE/Cloud Run/WIF) serviceAccountTokenCreator
-        output_fn(
-            f"Granting roles/iam.serviceAccountTokenCreator to user:{admin_email} "
-            f"on {sa_info.email}..."
-        )
-        self_member = (f"serviceAccount:{sa_info.email}",) if sa_info.email else ()
-        _grant_token_creator_with_retry(
-            client,
-            sa_info.name,
-            f"user:{admin_email}",
-            extra_members=self_member,
-            sleeper=sleeper,
-            output_fn=output_fn,
-        )
-
-    # 5. Persist project_id (and Workspace SA metadata if created) to config.toml
-    existing_project_cfg = load_project_config(opts.config_dir)
-    preserved_quota = (
-        existing_project_cfg.gmail_quota_per_minute
-        if explicit_existing_project is not None
-        or existing_project_cfg.project_id == target_project_id
-        else None
-    )
-    config_path = save_project_config(
-        opts.config_dir,
-        ProjectConfig(
-            project_id=target_project_id,
-            service_account_email=sa_info.email if sa_info and sa_info.email else None,
-            service_account_client_id=sa_info.unique_id if sa_info and sa_info.unique_id else None,
-            gmail_quota_per_minute=preserved_quota,
-            adc_readonly=existing_project_cfg.adc_readonly,
-        ),
-    )
-
-    # 6. Attempt internal IAP OAuth consent brand creation for Workspace accounts only
-    iap_brand_failed_400 = False
-    if is_workspace:
-        output_fn("Configuring OAuth consent screen...")
-        try:
-            client.create_oauth_brand(
-                target_project_id,
-                support_email=admin_email,
-                application_title="GYB",
-            )
-        except ApiError as exc:
-            if exc.status_code in {400, 409} or (
-                exc.reason is not None and exc.reason.lower() in {"badrequest", "alreadyexists"}
-            ):
-                if exc.status_code == 400 or (
-                    exc.reason is not None and exc.reason.lower() == "badrequest"
-                ):
-                    iap_brand_failed_400 = True
+        # 5. Detect Gmail API per-user quota via Cloud Quotas API v1 (best-effort)
+        detected_gmail_quota: GmailQuotaSetting | None = None
+        get_quota_fn = getattr(client, "get_gmail_quota_info", None)
+        if callable(get_quota_fn):
+            output_fn("Detecting Gmail API quota via Cloud Quotas API...")
+            try:
+                quota_info = get_quota_fn(target_project_id)
+                if isinstance(quota_info, GmailProjectQuotaInfo):
+                    detected_gmail_quota = quota_info.units_per_minute_per_user
+                    if detected_gmail_quota == "unlimited":
+                        output_fn(
+                            "Detected Gmail API per-user quota: Unlimited "
+                            "(legacy quota still applies)."
+                        )
+                    elif isinstance(detected_gmail_quota, int):
+                        output_fn(
+                            f"Detected Gmail API per-user quota: "
+                            f"{detected_gmail_quota:,} units/min."
+                        )
+                        _emit_limited_quota_warning(detected_gmail_quota, output_fn=output_fn)
+            except (ApiError, TransportError) as exc:
                 if opts.debug:
                     output_fn(
-                        f"Skipping consent brand creation (already exists or not applicable): {exc}"
+                        f"Note: Could not auto-detect Gmail API quota ({exc}); "
+                        "run 'gyb get-quota' later to detect it."
                     )
-            else:
-                raise
 
-    # 7. Guide user through Desktop OAuth client creation, validate, and write client_secrets.json
+        # 6. Persist project_id, detected quota, and Workspace SA metadata to config.toml
+        existing_project_cfg = load_project_config(opts.config_dir)
+        preserved_quota = (
+            existing_project_cfg.gmail_quota_per_minute
+            if explicit_existing_project is not None
+            or existing_project_cfg.project_id == target_project_id
+            else None
+        )
+        effective_quota = (
+            detected_gmail_quota if detected_gmail_quota is not None else preserved_quota
+        )
+        config_path = save_project_config(
+            opts.config_dir,
+            ProjectConfig(
+                project_id=target_project_id,
+                service_account_email=sa_info.email if sa_info and sa_info.email else None,
+                service_account_client_id=(
+                    sa_info.unique_id if sa_info and sa_info.unique_id else None
+                ),
+                gmail_quota_per_minute=effective_quota,
+                adc_readonly=existing_project_cfg.adc_readonly,
+            ),
+        )
+
+        # 7. Attempt internal IAP OAuth consent brand creation for Workspace accounts only
+        iap_brand_failed_400 = False
+        if is_workspace:
+            output_fn("Configuring OAuth consent screen...")
+            try:
+                client.create_oauth_brand(
+                    target_project_id,
+                    support_email=admin_email,
+                    application_title="GYB",
+                )
+            except ApiError as exc:
+                if exc.status_code in {400, 409} or (
+                    exc.reason is not None and exc.reason.lower() in {"badrequest", "alreadyexists"}
+                ):
+                    if exc.status_code == 400 or (
+                        exc.reason is not None and exc.reason.lower() == "badrequest"
+                    ):
+                        iap_brand_failed_400 = True
+                    if opts.debug:
+                        output_fn(
+                            "Skipping consent brand creation "
+                            f"(already exists or not applicable): {exc}"
+                        )
+                else:
+                    raise
+    finally:
+        # Revoke temporary cloud-platform access token immediately after GCP API calls finish
+        # (before waiting on interactive client_secrets prompts, and even on error/Ctrl-C).
+        _revoke_bootstrap_token(client, output_fn=output_fn)
+
+    # 8. Guide user through Desktop OAuth client creation, validate, and write client_secrets.json
     written_secrets_path = _prompt_and_write_client_secrets(
         opts.config_dir,
         target_project_id,
@@ -908,6 +1024,7 @@ def run_project_create(
         enabled_apis=tuple(enabled_apis),
         config_path=config_path,
         client_secrets_path=written_secrets_path,
+        detected_gmail_quota=detected_gmail_quota,
     )
 
 
@@ -989,68 +1106,169 @@ def run_project_delete(
         )
     )
 
-    if current_project_id is not None:
-        matched_ids = [current_project_id]
-    else:
-        raw_projects = client.list_projects(crm_filter)
-        matched_ids = [
-            str(proj["projectId"])
-            for proj in raw_projects
-            if isinstance(proj.get("projectId"), str)
-            and proj["projectId"]
-            and proj.get("lifecycleState") != "DELETE_REQUESTED"
-        ]
+    try:
+        if current_project_id is not None:
+            matched_ids = [current_project_id]
+        else:
+            raw_projects = client.list_projects(crm_filter)
+            matched_ids = [
+                str(proj["projectId"])
+                for proj in raw_projects
+                if isinstance(proj.get("projectId"), str)
+                and proj["projectId"]
+                and proj.get("lifecycleState") != "DELETE_REQUESTED"
+            ]
 
-    if not matched_ids:
-        output_fn(f"No matching GCP projects found for filter {effective_opts.project_filter!r}.")
-        return ProjectDeleteReport(
-            admin_email=admin_email,
-            matched_project_ids=(),
-            deleted_project_ids=(),
-            aborted=False,
-        )
-
-    output_fn(f"User: {admin_email}, Matching Projects ({len(matched_ids)}):")
-    for pid in matched_ids:
-        output_fn(f"  - {pid}")
-
-    if not effective_opts.yes:
-        if not interactive:
-            raise ConfigError(
-                f"Refusing destructive 'project delete' of {len(matched_ids)} GCP project(s) "
-                "in non-interactive mode without --yes (-y)."
+        if not matched_ids:
+            output_fn(
+                f"No matching GCP projects found for filter {effective_opts.project_filter!r}."
             )
-        prompt = f"Delete {len(matched_ids)} GCP project(s)?"
-        confirmed = (
-            confirm_fn(prompt) if confirm_fn is not None else click.confirm(prompt, default=False)
-        )
-        if not confirmed:
-            output_fn("Project deletion cancelled.")
             return ProjectDeleteReport(
                 admin_email=admin_email,
-                matched_project_ids=tuple(matched_ids),
+                matched_project_ids=(),
                 deleted_project_ids=(),
-                aborted=True,
+                aborted=False,
             )
 
-    deleted_ids: list[str] = []
-    failed_ids: list[str] = []
-    total = len(matched_ids)
-    for idx, pid in enumerate(matched_ids, start=1):
-        res = client.delete_project(pid, soft_errors=True)
-        if res is None:
-            failed_ids.append(pid)
-            print_error(f"Failed to delete project {pid} ({idx}/{total})")
-        else:
-            deleted_ids.append(pid)
-            output_fn(f"  Project: {pid} Deleted ({idx}/{total})")
+        output_fn(f"User: {admin_email}, Matching Projects ({len(matched_ids)}):")
+        for pid in matched_ids:
+            output_fn(f"  - {pid}")
 
-    return ProjectDeleteReport(
+        if not effective_opts.yes:
+            if not interactive:
+                raise ConfigError(
+                    f"Refusing destructive 'project delete' of {len(matched_ids)} GCP project(s) "
+                    "in non-interactive mode without --yes (-y)."
+                )
+            prompt = f"Delete {len(matched_ids)} GCP project(s)?"
+            confirmed = (
+                confirm_fn(prompt)
+                if confirm_fn is not None
+                else click.confirm(prompt, default=False)
+            )
+            if not confirmed:
+                output_fn("Project deletion cancelled.")
+                return ProjectDeleteReport(
+                    admin_email=admin_email,
+                    matched_project_ids=tuple(matched_ids),
+                    deleted_project_ids=(),
+                    aborted=True,
+                )
+
+        deleted_ids: list[str] = []
+        failed_ids: list[str] = []
+        total = len(matched_ids)
+        for idx, pid in enumerate(matched_ids, start=1):
+            res = client.delete_project(pid, soft_errors=True)
+            if res is None:
+                failed_ids.append(pid)
+                print_error(f"Failed to delete project {pid} ({idx}/{total})")
+            else:
+                deleted_ids.append(pid)
+                output_fn(f"  Project: {pid} Deleted ({idx}/{total})")
+
+        return ProjectDeleteReport(
+            admin_email=admin_email,
+            matched_project_ids=tuple(matched_ids),
+            deleted_project_ids=tuple(deleted_ids),
+            failed_project_ids=tuple(failed_ids),
+            aborted=False,
+        )
+    finally:
+        _revoke_bootstrap_token(client, output_fn=output_fn)
+
+
+def run_project_get_quota(
+    opts: GlobalOptions,
+    quota_opts: ProjectGetQuotaOptions | None = None,
+    *,
+    cloud_client: CloudSetupClient | None = None,
+    http: GybHttp | None = None,
+    is_tty: bool | None = None,
+    browser_opener: Callable[[str], bool] | None = None,
+    input_fn: Callable[[str], str] = input,
+    output_fn: Callable[[str], None] = click.echo,
+) -> ProjectGetQuotaReport:
+    """Query Gmail API quotas via Cloud Quotas API v1 using an online-only token and revoke it."""
+    effective_opts = quota_opts if quota_opts is not None else ProjectGetQuotaOptions()
+
+    explicit_project_id = (
+        effective_opts.project_id.strip()
+        if effective_opts.project_id and effective_opts.project_id.strip()
+        else None
+    )
+    if explicit_project_id is not None and not PROJECT_ID_PATTERN.match(explicit_project_id):
+        raise ConfigError(
+            f"Invalid --project-id {explicit_project_id!r}. "
+            "GCP project IDs must be 6-30 lowercase letters, digits, or hyphens."
+        )
+
+    target_project_id = (
+        explicit_project_id
+        if explicit_project_id is not None
+        else _resolve_current_project_id(opts.config_dir)
+    )
+
+    interactive = _stdin_is_tty() if is_tty is None else is_tty
+    admin_email = _resolve_admin_email(
+        opts,
+        is_tty=interactive,
+        input_fn=input_fn,
+        command_name="get-quota",
+    )
+
+    http_obj = http if http is not None else create_action_http(opts)
+    client = (
+        cloud_client
+        if cloud_client is not None
+        else _authenticate_bootstrap_client(
+            admin_email,
+            opts,
+            http=http_obj,
+            headless=effective_opts.headless or opts.headless,
+            browser_opener=browser_opener,
+            input_fn=input_fn,
+            output_fn=output_fn,
+        )
+    )
+
+    try:
+        quota_info = client.get_gmail_quota_info(target_project_id)
+    finally:
+        _revoke_bootstrap_token(client, output_fn=output_fn)
+
+    output_fn(f"\nGCP Project: {target_project_id}")
+    per_user_val = _format_quota_value(quota_info.units_per_minute_per_user)
+    if quota_info.units_per_minute_per_user == "unlimited":
+        per_user_val = "Unlimited (legacy quota still applies)"
+    output_fn(f"Gmail API Quota (Units per minute per user): {per_user_val}")
+    _emit_limited_quota_warning(quota_info.units_per_minute_per_user, output_fn=output_fn)
+
+    saved_config_path: Path | None = None
+    if effective_opts.save and quota_info.units_per_minute_per_user is not None:
+        existing_cfg = load_project_config(opts.config_dir)
+        saved_config_path = save_project_config(
+            opts.config_dir,
+            ProjectConfig(
+                project_id=existing_cfg.project_id or target_project_id,
+                service_account_email=existing_cfg.service_account_email,
+                service_account_client_id=existing_cfg.service_account_client_id,
+                gmail_quota_per_minute=quota_info.units_per_minute_per_user,
+                adc_readonly=existing_cfg.adc_readonly,
+            ),
+        )
+        toml_val = (
+            '"unlimited"'
+            if quota_info.units_per_minute_per_user == "unlimited"
+            else str(quota_info.units_per_minute_per_user)
+        )
+        output_fn(f"Saved gmail_quota_per_minute_per_user = {toml_val} to {saved_config_path}")
+
+    return ProjectGetQuotaReport(
+        project_id=target_project_id,
         admin_email=admin_email,
-        matched_project_ids=tuple(matched_ids),
-        deleted_project_ids=tuple(deleted_ids),
-        failed_project_ids=tuple(failed_ids),
-        aborted=False,
+        quota_info=quota_info,
+        saved_config_path=saved_config_path,
     )
 
 
@@ -1065,9 +1283,12 @@ __all__ = [
     "ProjectCreateReport",
     "ProjectDeleteOptions",
     "ProjectDeleteReport",
+    "ProjectGetQuotaOptions",
+    "ProjectGetQuotaReport",
     "generate_project_id",
     "run_project_create",
     "run_project_delete",
+    "run_project_get_quota",
     "validate_oauth_client_credentials",
     "write_client_secrets_file",
 ]

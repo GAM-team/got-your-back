@@ -7,10 +7,13 @@ in the GitHub Wiki.
 
 from __future__ import annotations
 
+import os
 import platform
 import ssl
 import struct
 import sys
+import threading
+import time
 from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
@@ -20,6 +23,7 @@ from typing import Any
 import click
 
 from gyb import __author__, __email__, __version__, __website__
+from gyb.api.rate_limit import clear_shutdown, request_shutdown
 from gyb.api.transport import (
     DEFAULT_TLS_PROBE_HOST,
     DEFAULT_TLS_PROBE_MTLS_HOST,
@@ -54,6 +58,7 @@ from gyb.cli.output import print_error
 from gyb.cli.project_cmd import (
     project_create_command,
     project_delete_command,
+    project_get_quota_command,
     project_group,
 )
 from gyb.cli.restore_cmd import (
@@ -255,6 +260,7 @@ class GybGroup(click.Group):
                 **extra,
             )
 
+        clear_shutdown()
         try:
             super().main(
                 args=args,
@@ -273,8 +279,29 @@ class GybGroup(click.Group):
             print_error(str(exc))
             sys.exit(exc.exit_code)
         except (KeyboardInterrupt, click.Abort):
+            request_shutdown()
             sys.stderr.write("\nInterrupted.\n")
             sys.stderr.flush()
+            sys.stdout.flush()
+            # Give woken HTTP/2 worker threads a brief grace window to exit cleanly
+            # without letting threading._shutdown hang on stalled network sockets.
+            deadline = time.monotonic() + 1.0
+            for thread in threading.enumerate():
+                if thread is threading.current_thread() or thread.daemon or not thread.is_alive():
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    break
+                try:
+                    thread.join(timeout=remaining)
+                except KeyboardInterrupt:
+                    break
+            still_alive = any(
+                t.is_alive() and not t.daemon and t is not threading.current_thread()
+                for t in threading.enumerate()
+            )
+            if still_alive:
+                os._exit(4)
             sys.exit(4)
         sys.exit(0)
 
@@ -363,6 +390,7 @@ def _register_builtin_commands() -> None:
     cli.add_command(auth_check_sa_command, name="check-service-account")
     cli.add_command(project_create_command, name="create-project")
     cli.add_command(project_delete_command, name="delete-projects")
+    cli.add_command(project_get_quota_command, name="get-quota")
 
 
 _register_builtin_commands()

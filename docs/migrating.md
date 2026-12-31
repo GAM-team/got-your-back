@@ -121,14 +121,16 @@ New Google Cloud projects are capped at `6,000` quota units/minute per user (GYB
 
 If you are **reusing an older Google Cloud project** from GYB 1.x:
 
-1. Open **[Google Cloud Console — Gmail API Quotas](https://console.cloud.google.com/apis/api/gmail.googleapis.com/quotas)** and select your GYB project at the top.
-2. Check the **Value** column on the **`Units per minute per user`** row *(ignore the `Previous quota` rows, which show `15,000` even on brand-new projects)*.
-3. If **`Units per minute per user`** says **`Unlimited`**, add this to `<config-dir>/config.toml` alongside `client_secrets.json`:
-   ```toml
-   [project]
-   gmail_quota_per_minute = "unlimited"
-   ```
-   *(Or use `GYB_GMAIL_QUOTA_PER_MINUTE=unlimited` or `--gmail-quota-per-minute unlimited`; run `gyb auth status` to verify. Only set a number like `20000` if Google granted a custom numeric increase on `Units per minute per user`.)*
+- **Automatic (easiest):** Run `gyb get-quota --email <gcp-admin-email>` to query Google's Cloud Quotas API once (online-only; temporary access token is immediately revoked) and save `gmail_quota_per_minute_per_user` into `<config-dir>/config.toml` automatically.
+- **Manual:**
+  1. Open **[Google Cloud Console — Gmail API Quotas](https://console.cloud.google.com/apis/api/gmail.googleapis.com/quotas)** and select your GYB project at the top.
+  2. Check the **Value** column on the **`Units per minute per user`** row *(ignore the `Previous quota` rows, which show `15,000` even on brand-new projects)*.
+  3. If **`Units per minute per user`** says **`Unlimited`**, add this to `<config-dir>/config.toml` alongside `client_secrets.json`:
+     ```toml
+     [project]
+     gmail_quota_per_minute_per_user = "unlimited"
+     ```
+     *(Or use `GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER=unlimited` or `--gmail-quota-per-minute-per-user unlimited`; run `gyb auth status` to verify. Only set a number like `20000` if Google granted a custom numeric increase on `Units per minute per user`.)*
 
 ---
 

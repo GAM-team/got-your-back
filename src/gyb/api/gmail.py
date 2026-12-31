@@ -77,6 +77,8 @@ GMAIL_QUOTA_HEADROOM_FACTOR = 0.90  # 10% headroom for concurrent Gmail UI / syn
 GMAIL_DEFAULT_MAX_RATE = 90.0  # 5,400 units/min (90% of 6,000/min per-user ceiling)
 GMAIL_DEFAULT_ADDITIVE_ALPHA = 45.0
 GMAIL_DEFAULT_MULTIPLICATIVE_BETA = 0.7
+GMAIL_STARTUP_BURST_FRACTION = 0.60  # 60% of 1-min bucket (~60 raw msgs on 6,000/min projects)
+GMAIL_LEGACY_STARTUP_BURST_UNITS = 450.0  # ~90 raw msgs at 5u on grandfathered projects
 
 
 def build_gmail_rate_limiter(
@@ -90,6 +92,7 @@ def build_gmail_rate_limiter(
             max_rate=GMAIL_DEFAULT_MAX_RATE,
             additive_alpha=GMAIL_DEFAULT_ADDITIVE_ALPHA,
             multiplicative_beta=GMAIL_DEFAULT_MULTIPLICATIVE_BETA,
+            burst_capacity=GMAIL_STARTUP_BURST_FRACTION * GMAIL_PER_USER_QUOTA_PER_MINUTE,
         )
     effective_units = (
         GMAIL_PREVIOUS_PER_USER_QUOTA_PER_MINUTE
@@ -106,12 +109,18 @@ def build_gmail_rate_limiter(
     initial_rate = 0.85 * raw_ceiling
     min_rate = min(GMAIL_DEFAULT_MIN_RATE, 0.15 * max_rate)
     additive_alpha = 0.45 * raw_ceiling
+    burst_capacity = (
+        GMAIL_LEGACY_STARTUP_BURST_UNITS
+        if quota_per_minute == "unlimited"
+        else GMAIL_STARTUP_BURST_FRACTION * effective_units
+    )
     return AdaptiveRateLimiter(
         initial_rate=initial_rate,
         min_rate=min_rate,
         max_rate=max_rate,
         additive_alpha=additive_alpha,
         multiplicative_beta=GMAIL_DEFAULT_MULTIPLICATIVE_BETA,
+        burst_capacity=burst_capacity,
     )
 
 

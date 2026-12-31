@@ -761,6 +761,42 @@ def get_oauth_credentials(
     )
 
 
+def revoke_raw_token(
+    token: str,
+    *,
+    http: GybHttp | None = None,
+) -> bool:
+    """Revoke a raw OAuth access or refresh token at Google's revocation endpoint.
+
+    Returns ``True`` if Google acknowledged revocation (HTTP 2xx), ``False`` otherwise.
+    Raises :class:`TransportError` on network/transport failure.
+    """
+    cleaned = token.strip()
+    if not cleaned:
+        return False
+    http_obj = http if http is not None else create_http()
+    body = urllib.parse.urlencode({"token": cleaned})
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    try:
+        resp, _content = http_obj.request(
+            GOOGLE_REVOKE_URI,
+            method="POST",
+            body=body,
+            headers=headers,
+        )
+    except Exception as exc:
+        raise TransportError(f"Failed to contact Google token revocation endpoint: {exc}") from exc
+
+    status_raw = getattr(resp, "status", None)
+    if status_raw is None and isinstance(resp, Mapping):
+        status_raw = cast(Mapping[str, Any], resp).get("status")
+    try:
+        status_code = int(status_raw) if status_raw is not None else 0
+    except (TypeError, ValueError):
+        status_code = 0
+    return 200 <= status_code < 300
+
+
 def revoke_oauth_token(
     email: str,
     config_dir: Path,
@@ -780,15 +816,7 @@ def revoke_oauth_token(
         else (access_tok if isinstance(access_tok, str) and access_tok else None)
     )
     if token_to_revoke:
-        http_obj = http if http is not None else create_http()
-        body = urllib.parse.urlencode({"token": token_to_revoke})
-        headers = {"Content-Type": "application/x-www-form-urlencoded"}
-        try:
-            http_obj.request(GOOGLE_REVOKE_URI, method="POST", body=body, headers=headers)
-        except Exception as exc:
-            raise TransportError(
-                f"Failed to contact Google token revocation endpoint: {exc}"
-            ) from exc
+        revoke_raw_token(token_to_revoke, http=http)
 
     delete_token(config_dir, email, include_legacy=True)
     return True
@@ -811,6 +839,7 @@ __all__ = [
     "load_client_secrets",
     "parse_authorization_input",
     "revoke_oauth_token",
+    "revoke_raw_token",
     "run_pkce_oauth_flow",
     "verify_authorized_email",
 ]

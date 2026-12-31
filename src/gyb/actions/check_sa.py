@@ -671,7 +671,7 @@ def run_auth_status(
         output_fn(f"Configured Service Account Client ID: {project_cfg.service_account_client_id}")
     explicit_quota = resolve_explicit_gmail_quota_per_minute(opts)
     if explicit_quota == "unlimited":
-        output_fn("Gmail Per-User Quota: unlimited (grandfathered 15,000 previous-quota units/min)")
+        output_fn("Gmail Per-User Quota: unlimited (legacy quota still applies)")
     elif explicit_quota is not None:
         output_fn(f"Gmail Per-User Quota: {explicit_quota:,} units/min (configured)")
     else:

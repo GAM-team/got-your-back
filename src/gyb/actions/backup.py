@@ -14,7 +14,7 @@ import click
 from gyb.actions import build_gmail_client, default_backup_folder, reject_use_admin, require_email
 from gyb.api.concurrency import DEFAULT_MAX_INFLIGHT_BYTES, MAX_CONCURRENT_STREAMS, StreamItem
 from gyb.api.gmail import GmailClient
-from gyb.cli.output import ProgressReporter, format_bytes, print_error
+from gyb.cli.output import ProgressReporter, RateTracker, format_bytes, print_error
 from gyb.config.constants import SYSTEM_LABELS, LabelType
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import ApiError, ConfigError
@@ -243,6 +243,7 @@ def run_backup(
         skipped_chat = 0
         failed_backup = 0
         processed_backup = 0
+        backup_rate = RateTracker()
         commit_count_cap = max(10, min(backup_opts.max_streams, 100))
         pending_store: list[NewBackupMessage] = []
         pending_store_bytes = 0
@@ -263,7 +264,8 @@ def run_backup(
             resolved_labels = _resolve_label_pairs(raw_label_ids, label_map)
             if _is_chat_message(raw_label_ids, resolved_labels):
                 skipped_chat += 1
-                prog.update(f"backed up {processed_backup} of {needed_backup} messages")
+                rate_str = backup_rate.record()
+                prog.update(f"backed up {processed_backup} of {needed_backup} messages{rate_str}")
                 return
 
             raw_b64 = resp.get("raw")
@@ -282,7 +284,8 @@ def run_backup(
                     )
                 )
                 print_error(f"Message {msg_id} returned empty raw payload; skipped.")
-                prog.update(f"backed up {processed_backup} of {needed_backup} messages")
+                rate_str = backup_rate.record()
+                prog.update(f"backed up {processed_backup} of {needed_backup} messages{rate_str}")
                 return
 
             try:
@@ -302,7 +305,8 @@ def run_backup(
                     )
                 )
                 print_error(f"Failed to decode raw payload for {msg_id}: {exc}")
-                prog.update(f"backed up {processed_backup} of {needed_backup} messages")
+                rate_str = backup_rate.record()
+                prog.update(f"backed up {processed_backup} of {needed_backup} messages{rate_str}")
                 return
 
             thread_id_raw = resp.get("threadId")
@@ -327,7 +331,8 @@ def run_backup(
             pending_store_bytes += len(raw_bytes)
             if len(pending_store) >= commit_count_cap or pending_store_bytes >= max_inflight_bytes:
                 _flush_pending_store()
-            prog.update(f"backed up {processed_backup} of {needed_backup} messages")
+            rate_str = backup_rate.record()
+            prog.update(f"backed up {processed_backup} of {needed_backup} messages{rate_str}")
 
         def _on_raw_error(item: StreamItem[str, str], err: ApiError) -> None:
             nonlocal failed_backup, processed_backup
@@ -349,7 +354,8 @@ def run_backup(
                 )
             )
             print_error(f"Failed to back up message {item.metadata}: {err}")
-            prog.update(f"backed up {processed_backup} of {needed_backup} messages")
+            rate_str = backup_rate.record()
+            prog.update(f"backed up {processed_backup} of {needed_backup} messages{rate_str}")
 
         if to_backup:
             try:
@@ -376,6 +382,7 @@ def run_backup(
         refreshed = 0
         failed_refresh = 0
         processed_refresh = 0
+        refresh_rate = RateTracker()
 
         def _on_refresh_success(item: StreamItem[str, str], resp: dict[str, Any]) -> None:
             nonlocal refreshed, processed_refresh
@@ -384,7 +391,8 @@ def run_backup(
             resolved_labels = _resolve_label_pairs(resp.get("labelIds"), label_map)
             if repo.refresh_message_labels(msg_id, resolved_labels):
                 refreshed += 1
-            prog.update(f"refreshed {processed_refresh} of {refresh_total} messages")
+            rate_str = refresh_rate.record()
+            prog.update(f"refreshed {processed_refresh} of {refresh_total} messages{rate_str}")
 
         def _on_refresh_error(item: StreamItem[str, str], err: ApiError) -> None:
             nonlocal failed_refresh, processed_refresh
@@ -406,7 +414,8 @@ def run_backup(
                 )
             )
             print_error(f"Failed to refresh labels for {item.metadata}: {err}")
-            prog.update(f"refreshed {processed_refresh} of {refresh_total} messages")
+            rate_str = refresh_rate.record()
+            prog.update(f"refreshed {processed_refresh} of {refresh_total} messages{rate_str}")
 
         if to_refresh:
             client.get_messages_minimal(

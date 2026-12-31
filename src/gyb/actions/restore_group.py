@@ -21,7 +21,7 @@ from gyb.api.concurrency import is_fatal_api_error
 from gyb.api.groups import GroupsMigrationClient
 from gyb.api.rate_limit import AdaptiveRateLimiter
 from gyb.auth.scopes import scopes_for_command
-from gyb.cli.output import ProgressReporter, print_error
+from gyb.cli.output import ProgressReporter, RateTracker, print_error
 from gyb.config.settings import GlobalOptions
 from gyb.exceptions import (
     ApiError,
@@ -463,6 +463,7 @@ def run_restore_group(
 
             completed = resume_store.completed_keys()
             total_db = repo.count_messages()
+            group_rate = RateTracker()
 
             for msg in repo.iter_messages_for_restore():
                 total_examined += 1
@@ -550,7 +551,10 @@ def run_restore_group(
                 if failure is not None:
                     failures.append(failure)
 
-                prog.update(f"restored {restored} of {total_db} messages to {group_email}")
+                prog.update(
+                    f"restored {restored} of {total_db} messages to {group_email}"
+                    f"{group_rate.record()}"
+                )
 
             prog.finish(
                 _format_group_restore_summary(
@@ -622,6 +626,7 @@ def run_restore_group(
         if group_opts.no_resume:
             resume_store.reset()
         completed = resume_store.completed_keys()
+        mbox_group_rate = RateTracker()
 
         for mbox_file in mbox_files:
             emit(f"Restoring to group {group_email} from {mbox_file}")
@@ -687,6 +692,7 @@ def run_restore_group(
                         pct = int(reader.progress_fraction * 100)
                         prog.update(
                             f"restored {restored} message(s) from {mbox_file.name} ({pct}%)"
+                            f"{mbox_group_rate.record()}"
                         )
                         idx += 1
             except StorageError as exc:

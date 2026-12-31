@@ -12,6 +12,7 @@ import ssl
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, TextIO, TypeVar, cast, overload
@@ -31,6 +32,42 @@ from gyb.exceptions import (
 logger = logging.getLogger("gyb.api.rate_limit")
 
 T = TypeVar("T")
+
+
+class OperationCancelledError(BaseException):
+    """Raised inside worker threads when process shutdown (Ctrl-C) is requested.
+
+    Inherits from ``BaseException`` (not ``Exception``) so retry loops and network
+    error handlers immediately unwind without retrying.
+    """
+
+
+_SHUTDOWN_EVENT = threading.Event()
+_ACTIVE_LIMITERS_LOCK = threading.Lock()
+_ACTIVE_LIMITERS: weakref.WeakSet[AdaptiveRateLimiter] = weakref.WeakSet()
+
+
+def request_shutdown() -> None:
+    """Signal all active rate limiters to wake immediately and cancel pending waits."""
+    _SHUTDOWN_EVENT.set()
+    with _ACTIVE_LIMITERS_LOCK:
+        limiters = list(_ACTIVE_LIMITERS)
+    for limiter in limiters:
+        limiter.cancel()
+
+
+def clear_shutdown() -> None:
+    """Clear the process-wide shutdown signal and reset active rate limiters."""
+    _SHUTDOWN_EVENT.clear()
+    with _ACTIVE_LIMITERS_LOCK:
+        limiters = list(_ACTIVE_LIMITERS)
+    for limiter in limiters:
+        limiter.reset_cancel()
+
+
+def is_shutdown_requested() -> bool:
+    """Return True if process shutdown (Ctrl-C) has been requested."""
+    return _SHUTDOWN_EVENT.is_set()
 
 THROTTLE_REASONS: frozenset[str] = frozenset(
     {
@@ -145,6 +182,7 @@ class AdaptiveRateLimiter:
         multiplicative_beta: float = 0.5,
         base_backoff: float = 1.0,
         max_backoff: float = 60.0,
+        burst_capacity: float = 0.0,
         clock: Callable[[], float] = time.monotonic,
         sleeper: Callable[[float], None] = time.sleep,
         rng: random.Random | None = None,
@@ -161,6 +199,8 @@ class AdaptiveRateLimiter:
             raise ValueError("multiplicative_beta must lie within (0, 1)")
         if base_backoff <= 0.0 or max_backoff < base_backoff:
             raise ValueError("Invalid backoff bounds")
+        if burst_capacity < 0.0:
+            raise ValueError("burst_capacity must be non-negative")
 
         self._lock = threading.Lock()
         self._rate: float = initial_rate
@@ -170,15 +210,48 @@ class AdaptiveRateLimiter:
         self._multiplicative_beta: float = multiplicative_beta
         self._base_backoff: float = base_backoff
         self._max_backoff: float = max_backoff
+        self._burst_capacity: float = burst_capacity
         self._clock = clock
         self._sleeper = sleeper
         self._rng = rng if rng is not None else random.Random()
-        self._next_slot_at: float = self._clock()
+        initial_burst_seconds = burst_capacity / initial_rate if burst_capacity > 0.0 else 0.0
+        self._next_slot_at: float = self._clock() - initial_burst_seconds
         self._cooldown_until: float = 0.0
         self._throttle_generation: int = 0
         self._network_degraded: bool = False
         self._last_network_notice_at: float = -1e9
         self._network_notice_interval: float = 10.0
+        self._cancel_event = threading.Event()
+        if _SHUTDOWN_EVENT.is_set():
+            self._cancel_event.set()
+        with _ACTIVE_LIMITERS_LOCK:
+            _ACTIVE_LIMITERS.add(self)
+
+    def cancel(self) -> None:
+        """Wake all threads sleeping in this limiter and abort future waits."""
+        self._cancel_event.set()
+
+    def reset_cancel(self) -> None:
+        """Clear cancellation state on this limiter."""
+        self._cancel_event.clear()
+
+    @property
+    def is_cancelled(self) -> bool:
+        """Return True if this limiter has been cancelled."""
+        return self._cancel_event.is_set()
+
+    def _sleep_interruptible(self, seconds: float) -> None:
+        if self._cancel_event.is_set():
+            raise OperationCancelledError("Operation cancelled")
+        if seconds <= 0.0:
+            return
+        if self._sleeper is time.sleep:
+            if self._cancel_event.wait(timeout=seconds):
+                raise OperationCancelledError("Operation cancelled")
+        else:
+            self._sleeper(seconds)
+            if self._cancel_event.is_set():
+                raise OperationCancelledError("Operation cancelled")
 
     @property
     def rate(self) -> float:
@@ -207,14 +280,20 @@ class AdaptiveRateLimiter:
         """
         effective_weight = max(weight, 0.0)
         while True:
+            if self._cancel_event.is_set():
+                raise OperationCancelledError("Operation cancelled")
             with self._lock:
                 now = self._clock()
-                slot = max(now, self._cooldown_until, self._next_slot_at)
+                burst_seconds = (
+                    self._burst_capacity / self._rate if self._burst_capacity > 0.0 else 0.0
+                )
+                earliest = max(self._cooldown_until, now - burst_seconds)
+                slot = max(earliest, self._next_slot_at)
                 interval = effective_weight / self._rate
                 self._next_slot_at = slot + interval
                 wait_seconds = slot - now
             if wait_seconds > 0.0:
-                self._sleeper(wait_seconds)
+                self._sleep_interruptible(wait_seconds)
             with self._lock:
                 if self._clock() >= self._cooldown_until:
                     return
@@ -311,9 +390,8 @@ class AdaptiveRateLimiter:
         target.flush()
 
     def sleep(self, seconds: float) -> None:
-        """Sleep via the configured sleeper when ``seconds > 0``."""
-        if seconds > 0.0:
-            self._sleeper(seconds)
+        """Sleep via the configured sleeper (interruptible on Ctrl-C shutdown)."""
+        self._sleep_interruptible(seconds)
 
 
 @dataclass(slots=True, frozen=True)
@@ -628,10 +706,14 @@ __all__ = [
     "TRANSIENT_STATUS_CODES",
     "AdaptiveRateLimiter",
     "HttpErrorInfo",
+    "OperationCancelledError",
     "PayloadTooLargeError",
+    "clear_shutdown",
     "diagnose_network_error",
     "execute_with_retry",
     "extract_http_error_info",
+    "is_shutdown_requested",
     "is_throttle_error",
     "is_transient_http_error",
+    "request_shutdown",
 ]

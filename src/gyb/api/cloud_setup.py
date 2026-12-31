@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
+
+from googleapiclient.errors import HttpError
 
 from gyb.api.rate_limit import AdaptiveRateLimiter, execute_with_retry
 from gyb.api.transport import (
@@ -14,6 +19,11 @@ from gyb.api.transport import (
     build_google_service,
     create_http,
 )
+from gyb.auth.oauth import revoke_raw_token
+from gyb.config.settings import MIN_GMAIL_QUOTA_PER_MINUTE, GmailQuotaSetting
+from gyb.exceptions import ApiError
+
+CLOUD_QUOTAS_API_BASE = "https://cloudquotas.googleapis.com/v1"
 
 CONSUMER_PROJECT_APIS: tuple[str, ...] = (
     "drive.googleapis.com",
@@ -43,8 +53,88 @@ class ServiceAccountInfo:
     project_id: str
 
 
+@dataclass(slots=True, frozen=True)
+class GmailProjectQuotaInfo:
+    """Gmail API per-user and per-project quota limits from Cloud Quotas API v1."""
+
+    project_id: str
+    units_per_minute_per_user: GmailQuotaSetting | None = None
+    previous_units_per_minute_per_user: int | None = None
+    units_per_minute_per_project: int | Literal["unlimited"] | None = None
+    previous_units_per_minute_per_project: int | None = None
+
+
+def _parse_quota_dimension_value(
+    info: Mapping[str, Any],
+) -> int | Literal["unlimited"] | None:
+    """Extract the first dimension's integer or ``-1`` (unlimited) quota value."""
+    dims = info.get("dimensionsInfos")
+    if not isinstance(dims, list) or not dims:
+        return None
+    first: object = cast(list[object], dims)[0]
+    if not isinstance(first, Mapping):
+        return None
+    details = cast(Mapping[str, Any], first).get("details")
+    if not isinstance(details, Mapping):
+        return None
+    raw_val = cast(Mapping[str, Any], details).get("value")
+    if isinstance(raw_val, bool) or raw_val is None:
+        return None
+    try:
+        parsed = int(str(raw_val).strip())
+    except ValueError:
+        return None
+    if parsed == -1:
+        return "unlimited"
+    if parsed >= 0:
+        return parsed
+    return None
+
+
+def parse_cloud_quotas_gmail_response(
+    project_id: str,
+    payload: Mapping[str, Any],
+) -> GmailProjectQuotaInfo:
+    """Parse a Cloud Quotas API v1 ``quotaInfos`` response for ``gmail.googleapis.com``."""
+    raw_infos = payload.get("quotaInfos")
+    if not isinstance(raw_infos, list):
+        return GmailProjectQuotaInfo(project_id=project_id)
+
+    per_user: GmailQuotaSetting | None = None
+    prev_per_user: int | None = None
+    per_project: int | Literal["unlimited"] | None = None
+    prev_per_project: int | None = None
+
+    for item in cast(list[object], raw_infos):
+        if not isinstance(item, Mapping):
+            continue
+        info = cast(Mapping[str, Any], item)
+        quota_id = str(info.get("quotaId", "")).strip()
+        value = _parse_quota_dimension_value(info)
+        if value is None:
+            continue
+        if quota_id == "totalQueryCostPerMinutePerUser":
+            if value == "unlimited" or value >= MIN_GMAIL_QUOTA_PER_MINUTE:
+                per_user = value
+        elif quota_id == "defaultPerMinutePerUser":
+            if isinstance(value, int) and value > 0:
+                prev_per_user = value
+        elif quota_id == "totalQueryCostPerMinutePerProject":
+            per_project = value
+        elif quota_id == "defaultPerMinutePerProject" and isinstance(value, int) and value > 0:
+            prev_per_project = value
+
+    return GmailProjectQuotaInfo(
+        project_id=project_id,
+        units_per_minute_per_user=per_user,
+        previous_units_per_minute_per_user=prev_per_user,
+        units_per_minute_per_project=per_project,
+        previous_units_per_minute_per_project=prev_per_project,
+    )
+
+
 class CloudSetupClient:
-    """Encapsulates CRM v1, Service Usage v1, IAM v1, and IAP v1 calls for project setup."""
+    """Encapsulates CRM v1, Service Usage v1, IAM v1, IAP v1, and Cloud Quotas v1 calls."""
 
     def __init__(
         self,
@@ -54,6 +144,8 @@ class CloudSetupClient:
         iam_service: Any | None = None,
         iap_service: Any | None = None,
         authorized_http: Any | None = None,
+        credentials: Any | None = None,
+        base_http: GybHttp | None = None,
         config_dir: Path | None = None,
         limiter: AdaptiveRateLimiter | None = None,
         max_retries: int = 10,
@@ -64,6 +156,8 @@ class CloudSetupClient:
         self._iam = iam_service
         self._iap = iap_service
         self._authorized_http = authorized_http
+        self._credentials = credentials
+        self._base_http = base_http
         self._config_dir = config_dir
         self._limiter = limiter if limiter is not None else AdaptiveRateLimiter()
         self._max_retries = max_retries
@@ -92,11 +186,25 @@ class CloudSetupClient:
         return cls(
             crm_service=crm,
             authorized_http=authorized_http,
+            credentials=credentials,
+            base_http=base_http,
             config_dir=config_dir,
             limiter=limiter,
             max_retries=max_retries,
             hosted_domain=hosted_domain,
         )
+
+    def revoke_access_token(self) -> bool:
+        """Revoke the short-lived ``cloud-platform`` access token held by this client."""
+        if self._credentials is None:
+            return False
+        token = getattr(self._credentials, "token", None)
+        if not isinstance(token, str) or not token.strip():
+            return False
+        revoked = revoke_raw_token(token.strip(), http=self._base_http)
+        with contextlib.suppress(AttributeError, TypeError):
+            self._credentials.token = None
+        return revoked
 
     def _get_serviceusage(self) -> Any:
         if self._serviceusage is None:
@@ -423,11 +531,63 @@ class CloudSetupClient:
             throw_reasons=("badRequest",),
         )
 
+    # --- Cloud Quotas v1 (Gmail API Quota Inspection) ---
+
+    def get_gmail_quota_info(self, project_id: str) -> GmailProjectQuotaInfo:
+        """Query Cloud Quotas API v1 for ``gmail.googleapis.com`` quota limits on ``project_id``."""
+        authorized_http = self._authorized_http
+        if authorized_http is None:
+            raise ApiError("Cloud Quotas API requires an authenticated HTTP transport.")
+
+        encoded_project = urllib.parse.quote(project_id, safe="")
+        url = (
+            f"{CLOUD_QUOTAS_API_BASE}/projects/{encoded_project}/locations/global/"
+            "services/gmail.googleapis.com/quotaInfos"
+        )
+
+        def _do_get() -> dict[str, Any]:
+            resp, content = authorized_http.request(
+                url,
+                method="GET",
+                headers={"Accept": "application/json"},
+            )
+            status_raw = getattr(resp, "status", None)
+            if status_raw is None and isinstance(resp, Mapping):
+                status_raw = cast(Mapping[str, Any], resp).get("status")
+            try:
+                status_code = int(status_raw) if status_raw is not None else 0
+            except (TypeError, ValueError):
+                status_code = 0
+            if status_code < 200 or status_code >= 300:
+                content_bytes = (
+                    content if isinstance(content, bytes) else str(content).encode("utf-8")
+                )
+                raise HttpError(cast(Any, resp), content_bytes, uri=url)
+            try:
+                parsed = json.loads(
+                    content.decode("utf-8") if isinstance(content, bytes) else str(content)
+                )
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ApiError(f"Invalid JSON from Cloud Quotas API: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise ApiError("Unexpected response format from Cloud Quotas API.")
+            return cast(dict[str, Any], parsed)
+
+        payload = execute_with_retry(
+            _do_get,
+            limiter=self._limiter,
+            max_retries=self._max_retries,
+        )
+        return parse_cloud_quotas_gmail_response(project_id, payload)
+
 
 __all__ = [
+    "CLOUD_QUOTAS_API_BASE",
     "CONSUMER_PROJECT_APIS",
     "REQUIRED_PROJECT_APIS",
     "SERVICE_ACCOUNT_TOKEN_CREATOR_ROLE",
     "CloudSetupClient",
+    "GmailProjectQuotaInfo",
     "ServiceAccountInfo",
+    "parse_cloud_quotas_gmail_response",
 ]

@@ -47,7 +47,7 @@ Accepted before or after any subcommand:
 | `--headless` | Flag | `false` | Do not launch a browser during OAuth; print the sign-in URL and prompt for redirect URL or code |
 | `--readonly-scope` | Flag | `false` | Restrict service-account Gmail access to `gmail.readonly` and block write/destructive commands |
 | `--network-storage` | Flag | `false` | Use NAS/SMB/NFS/cloud-drive-safe SQLite locking (`DELETE` journal, 30s timeout) and retryable `.eml` I/O |
-| `--gmail-quota-per-minute` | `UNITS` \| `unlimited` | `6000` | Per-user Gmail API quota (`Units per minute per user` in GCP Console: `6000` default, `unlimited` for grandfathered pre-May-2026 projects, or custom integer `>=60`; see [Checking Your Project's Gmail API Quota](#checking-your-projects-gmail-api-quota)) |
+| `--gmail-quota-per-minute-per-user`, `--gmail-quota-per-minute` | `UNITS` \| `unlimited` | `6000` | Per-user Gmail API quota (`Units per minute per user` in GCP Console: `6000` default, `unlimited` for grandfathered pre-May-2026 projects, or custom integer `>=60`; see [Checking Your Project's Gmail API Quota](#checking-your-projects-gmail-api-quota)) |
 | `--log-file` | `FILE` | — | Write diagnostic logs (with tokens, cookies, and secrets redacted) to `FILE` |
 | `--debug` | Flag | `false` | Enable verbose debug logging and API request/response details |
 | `--quiet` | Flag | `false` | Suppress progress output, update notices, and automatic HTML reports (unless `--report` is given) |
@@ -256,7 +256,7 @@ Verify Google Workspace Domain-Wide Delegation for `--email EMAIL` across requir
 Display active config directory, GCP project ID, OAuth token state, ADC/service-account mode, and legacy file diagnostics (`--email` optional).
 
 ### `gyb project create` *(alias: `gyb create-project`)*
-Create (or reuse) a Google Cloud project, enable required APIs, configure a keyless service account, and save `config.toml` + `client_secrets.json`.
+Create (or reuse) a Google Cloud project, enable required APIs, configure a keyless service account, auto-detect Gmail API quota via Cloud Quotas API, revoke the temporary `cloud-platform` access token, and save `config.toml` + `client_secrets.json`.
 
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -264,12 +264,20 @@ Create (or reuse) a Google Cloud project, enable required APIs, configure a keyl
 | `--force` | Flag | `false` | Overwrite an existing `client_secrets.json` |
 
 ### `gyb project delete` *(alias: `gyb delete-projects`)*
-Delete matching GYB Google Cloud projects via Cloud Resource Manager.
+Delete matching GYB Google Cloud projects via Cloud Resource Manager (revoking the temporary `cloud-platform` access token upon completion).
 
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--filter`, `--search`, `-q` | `current` \| `gyb` \| `all` \| `<project-id>` | `current` | Which projects to delete (`gyb` matches `gyb-*`, including legacy `gyb-project-*`) |
 | `--yes`, `-y` | Flag | `false` | Skip interactive confirmation |
+
+### `gyb project get-quota` *(alias: `gyb get-quota`)*
+Query Google's Cloud Quotas API (`cloudquotas.googleapis.com/v1`) for your project's Gmail API per-user quota (`Units per minute per user`) using an online-only `cloud-platform` access token (no refresh token created; access token is immediately revoked after the lookup) and save `gmail_quota_per_minute_per_user` to `config.toml`.
+
+| Option | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--project-id` | `ID` | *(active project)* | GCP project ID to inspect (defaults to `config.toml` or `client_secrets.json`) |
+| `--no-save` | Flag | `false` | Print detected quota values without updating `config.toml` |
 
 ---
 
@@ -305,7 +313,7 @@ Print the standalone completion script to standard output (`gyb completion bash`
 | `GYB_EMAIL` | Default value for `--email` (`-e`) |
 | `GYB_SERVICE_ACCOUNT_EMAIL` | Default value for `--service-account-email` |
 | `GYB_CONFIG_DIR` | Override config directory (overridden by `--config-dir`) |
-| `GYB_GMAIL_QUOTA_PER_MINUTE` | Default value for `--gmail-quota-per-minute` (overrides `config.toml`; for example `unlimited` on grandfathered projects or a custom integer) |
+| `GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER` | Default value for `--gmail-quota-per-minute-per-user` (overrides `config.toml`; for example `unlimited` on grandfathered projects or a custom integer; legacy `GYB_GMAIL_QUOTA_PER_MINUTE` also accepted) |
 | `GYB_NO_REPORT` | Set to `1` / `true` / `yes` / `on` to disable automatic HTML reports (overridden by `--report PATH`) |
 | `GYB_NO_UPDATE_CHECK` | Set to `1` / `true` / `yes` / `on` to disable startup release checks |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to a Google Cloud ADC JSON file (keyless external account / WIF config or service account JSON key) |
@@ -334,7 +342,7 @@ Print the standalone completion script to standard output (`gyb completion bash`
 
 | File | Purpose |
 | :--- | :--- |
-| `config.toml` | Stores `[project]` (`project_id`, `service_account_email`, `service_account_client_id`, `gmail_quota_per_minute`) and `[auth]` (`adc_readonly = true`) |
+| `config.toml` | Stores `[project]` (`project_id`, `service_account_email`, `service_account_client_id`, `gmail_quota_per_minute_per_user`) and `[auth]` (`adc_readonly = true`) |
 | `client_secrets.json` | OAuth Desktop Client credentials for browser sign-in |
 | `tokens/<email>.json` | Saved user OAuth token (`0600` permissions; legacy `<email>.cfg` auto-imports here) |
 | `nobrowser.txt` | Sentinel file that enables `--headless` OAuth mode automatically |
@@ -348,18 +356,20 @@ GYB paces Gmail API requests using Google's documented per-method quota weights 
 
 By default, GYB assumes **`Units per minute per user` = `6,000`** (Google's standard limit on Cloud projects created after May 2026). Projects created before May 2026 show **`Units per minute per user` = `Unlimited`** — note that these legacy projects are **not** actually unlimited; Google displays `Unlimited` on that row only to exempt them from the newer `6,000`/minute cap while still enforcing the legacy `15,000` units/minute limit (`5` units per `messages.get`):
 
-1. Open **[Google Cloud Console — Gmail API Quotas](https://console.cloud.google.com/apis/api/gmail.googleapis.com/quotas)** and select your GYB Cloud project at the top.
-2. Check the **Value** column on the **`Units per minute per user`** row *(ignore the `Previous quota` rows, which display `15,000` even on brand-new projects)*.
+1. **Automatic (recommended):** Run `gyb get-quota --email <gcp-admin-email>` (or `gyb project get-quota`). GYB authenticates once online with `cloud-platform` scope, reads your project's exact Gmail API quota from Google's Cloud Quotas API, immediately revokes the temporary access token, and saves `gmail_quota_per_minute_per_user` to `<config-dir>/config.toml`. *(This also runs automatically during `gyb project create`.)*
+2. **Manual check in Google Cloud Console:**
+   - Open **[Google Cloud Console — Gmail API Quotas](https://console.cloud.google.com/apis/api/gmail.googleapis.com/quotas)** and select your GYB Cloud project at the top.
+   - Check the **Value** column on the **`Units per minute per user`** row *(ignore the `Previous quota` rows, which display `15,000` even on brand-new projects)*.
 3. Configure GYB to match (in priority order: CLI flag → environment variable → `config.toml` → `6000` default):
    - **If `Units per minute per user` is `6,000`:** No configuration needed (GYB's default).
    - **If `Units per minute per user` is `Unlimited` (grandfathered project, capped at `15,000` legacy units/min):** Persist `"unlimited"` in `<config-dir>/config.toml`:
      ```toml
      [project]
      project_id = "gyb-abcd"
-     gmail_quota_per_minute = "unlimited"
+     gmail_quota_per_minute_per_user = "unlimited"
      ```
-     *(Or set `GYB_GMAIL_QUOTA_PER_MINUTE=unlimited` or pass `--gmail-quota-per-minute unlimited`.)*
-   - **If `Units per minute per user` is another number** *(custom Google quota increase or deliberate self-throttling)*: Set that integer (`>= 60`), for example `gmail_quota_per_minute = 20000` or `gmail_quota_per_minute = 3000`.
+     *(Or set `GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER=unlimited` or pass `--gmail-quota-per-minute-per-user unlimited`.)*
+   - **If `Units per minute per user` is another number** *(custom Google quota increase or deliberate self-throttling)*: Set that integer (`>= 60`), for example `gmail_quota_per_minute_per_user = 20000` or `gmail_quota_per_minute_per_user = 3000`.
 4. Run `gyb auth status` to verify the active `Gmail Per-User Quota` setting.
 
 ---

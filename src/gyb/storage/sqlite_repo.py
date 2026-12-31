@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import email.parser
 import email.policy
 import email.utils
@@ -296,6 +297,9 @@ class SqliteBackupRepository(BackupRepository):
     def close(self) -> None:
         if not self._closed:
             try:
+                if not self.read_only and self.journal_mode == "wal":
+                    with contextlib.suppress(sqlite3.Error):
+                        self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 self._conn.close()
             finally:
                 if self._lock is not None:

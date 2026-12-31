@@ -568,3 +568,105 @@ def test_execute_with_retry_handles_google_auth_transport_and_refresh_errors() -
         execute_with_retry(_revoked_token, limiter=limiter, max_retries=5)
     assert refresh_exc.value.exit_code == 18
     assert revoked_calls == 1
+
+
+def test_rate_limiter_wakes_immediately_on_shutdown_and_never_retries() -> None:
+    import threading
+    import time
+
+    from gyb.api.rate_limit import (
+        OperationCancelledError,
+        clear_shutdown,
+        request_shutdown,
+    )
+
+    clear_shutdown()
+    try:
+        # 1. Real sleeper wakes from a 30s wait in < 0.2s when request_shutdown() fires
+        limiter = AdaptiveRateLimiter(initial_rate=1.0, min_rate=1.0, max_rate=1.0)
+        # First acquire consumes slot 0 and advances next_slot_at by 30s
+        limiter.acquire(weight=30.0)
+
+        caught: list[BaseException] = []
+        started = threading.Event()
+
+        def _parked_worker() -> None:
+            started.set()
+            try:
+                execute_with_retry(lambda: "never", limiter=limiter, weight=1.0, max_retries=5)
+            except BaseException as exc:
+                caught.append(exc)
+
+        t = threading.Thread(target=_parked_worker)
+        t.start()
+        assert started.wait(timeout=1.0)
+        time.sleep(0.05)
+
+        t0 = time.monotonic()
+        request_shutdown()
+        t.join(timeout=1.0)
+        elapsed = time.monotonic() - t0
+
+        assert not t.is_alive()
+        assert elapsed < 0.5
+        assert len(caught) == 1
+        assert isinstance(caught[0], OperationCancelledError)
+
+        # 2. limiter.sleep() also aborts immediately when cancelled
+        with pytest.raises(OperationCancelledError):
+            limiter.sleep(30.0)
+    finally:
+        clear_shutdown()
+
+
+def test_burst_capacity_allows_startup_burst_then_steady_pacing_and_idle_refill() -> None:
+    clock = FakeClock()
+    # 6,000/min project: 90 u/s steady rate, 3,600 u burst (60 raw msgs at 60u each)
+    limiter = AdaptiveRateLimiter(
+        initial_rate=90.0,
+        min_rate=15.0,
+        max_rate=90.0,
+        burst_capacity=3600.0,
+        clock=clock.monotonic,
+        sleeper=clock.sleep,
+        rng=random.Random(1),
+    )
+
+    # First 60 raw messages (3,600 units) fire with zero sleep
+    for _ in range(60):
+        limiter.acquire(weight=60.0)
+    assert clock.sleeps == []
+    assert clock.mono == 100.0
+
+    # Message 61-62 transition into steady-state pacing (~0.667s per raw message = 90 msgs/min)
+    limiter.acquire(weight=60.0)
+    limiter.acquire(weight=60.0)
+    assert sum(clock.sleeps) == pytest.approx(60.0 / 90.0, rel=1e-3)
+    assert clock.sleeps[-1] == pytest.approx(60.0 / 90.0, rel=1e-3)
+
+    # After sitting idle for 40s, the burst bucket refills cleanly up to burst_capacity
+    clock.mono += 40.0
+    before_sleeps = len(clock.sleeps)
+    for _ in range(60):
+        limiter.acquire(weight=60.0)
+    assert len(clock.sleeps) == before_sleeps
+
+
+def test_rate_tracker_rolling_window_formatting() -> None:
+    from gyb.cli.output import RateTracker
+
+    now = 100.0
+    tracker = RateTracker(window_seconds=30.0, min_elapsed_seconds=0.5, clock=lambda: now)
+
+    # First item or too-short span returns empty string (avoids wild startup spikes)
+    assert tracker.record() == ""
+    now += 0.2
+    assert tracker.record() == ""
+
+    # After 10 seconds with 15 more items -> 1.5 msgs/s, 90/min
+    for _ in range(15):
+        now += 10.0 / 15.0
+        out = tracker.record()
+    assert "msgs/s" in out
+    assert "/min)" in out
+    assert "1.5 msgs/s" in out or "1.6 msgs/s" in out

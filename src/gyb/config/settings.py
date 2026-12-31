@@ -135,6 +135,14 @@ def load_project_config(config_dir: Path) -> ProjectConfig:
         cast(dict[str, object], auth_table) if isinstance(auth_table, dict) else source_map
     )
 
+    quota_setting = _extract_optional_quota_setting(
+        source_map, "gmail_quota_per_minute_per_user", config_path
+    )
+    if quota_setting is None:
+        quota_setting = _extract_optional_quota_setting(
+            source_map, "gmail_quota_per_minute", config_path
+        )
+
     return ProjectConfig(
         project_id=_extract_optional_str(source_map, "project_id", config_path),
         service_account_email=_extract_optional_str(
@@ -143,9 +151,7 @@ def load_project_config(config_dir: Path) -> ProjectConfig:
         service_account_client_id=_extract_optional_str(
             source_map, "service_account_client_id", config_path
         ),
-        gmail_quota_per_minute=_extract_optional_quota_setting(
-            source_map, "gmail_quota_per_minute", config_path
-        ),
+        gmail_quota_per_minute=quota_setting,
         adc_readonly=_extract_optional_bool(auth_map, "adc_readonly", config_path),
     )
 
@@ -164,9 +170,9 @@ def save_project_config(config_dir: Path, config: ProjectConfig) -> Path:
         lines.append(f"service_account_client_id = {json.dumps(config.service_account_client_id)}")
     if config.gmail_quota_per_minute is not None:
         if config.gmail_quota_per_minute == "unlimited":
-            lines.append('gmail_quota_per_minute = "unlimited"')
+            lines.append('gmail_quota_per_minute_per_user = "unlimited"')
         else:
-            lines.append(f"gmail_quota_per_minute = {config.gmail_quota_per_minute}")
+            lines.append(f"gmail_quota_per_minute_per_user = {config.gmail_quota_per_minute}")
     if config.adc_readonly:
         lines.append("")
         lines.append("[auth]")
@@ -245,7 +251,7 @@ class GlobalOptions:
         if self.gmail_quota_per_minute is not None:
             normalized = parse_gmail_quota_setting(
                 self.gmail_quota_per_minute,
-                source_desc="--gmail-quota-per-minute",
+                source_desc="--gmail-quota-per-minute-per-user",
             )
             object.__setattr__(self, "gmail_quota_per_minute", normalized)
 
@@ -255,9 +261,15 @@ def resolve_explicit_gmail_quota_per_minute(opts: GlobalOptions) -> GmailQuotaSe
     if opts.gmail_quota_per_minute is not None:
         return opts.gmail_quota_per_minute
 
-    env_raw = os.environ.get("GYB_GMAIL_QUOTA_PER_MINUTE", "").strip()
-    if env_raw:
-        return parse_gmail_quota_setting(env_raw, source_desc="GYB_GMAIL_QUOTA_PER_MINUTE")
+    env_new = os.environ.get("GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER", "").strip()
+    if env_new:
+        return parse_gmail_quota_setting(
+            env_new, source_desc="GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER"
+        )
+
+    env_legacy = os.environ.get("GYB_GMAIL_QUOTA_PER_MINUTE", "").strip()
+    if env_legacy:
+        return parse_gmail_quota_setting(env_legacy, source_desc="GYB_GMAIL_QUOTA_PER_MINUTE")
 
     return load_project_config(opts.config_dir).gmail_quota_per_minute
 
