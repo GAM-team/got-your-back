@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -113,7 +114,10 @@ class TestCompletionScriptsAndEngine:
         assert "admin@pdl.jaylee.us" in res.output
         assert "other@example.org" not in res.output
 
-    @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not installed")
+    @pytest.mark.skipif(
+        sys.platform == "win32" or shutil.which("bash") is None,
+        reason="POSIX bash not installed (Windows bash.exe may be WSL stub)",
+    )
     def test_generated_bash_script_sources_cleanly_in_system_bash(
         self,
         cli_runner: CliRunner,

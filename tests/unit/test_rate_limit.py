@@ -664,6 +664,7 @@ def test_rate_tracker_rolling_window_formatting() -> None:
     assert tracker.record() == ""
 
     # After 10 seconds with 15 more items -> 1.5 msgs/s, 90/min
+    out = ""
     for _ in range(15):
         now += 10.0 / 15.0
         out = tracker.record()

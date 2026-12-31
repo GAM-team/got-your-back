@@ -225,7 +225,7 @@ def _upsert_profile_block(profile_path: Path, inner_line: str) -> None:
     if profile_path.is_file():
         existing = profile_path.read_text(encoding="utf-8", errors="surrogateescape")
     if _MARKER_START in existing and _MARKER_END in existing:
-        updated = _BLOCK_RE.sub("\n" + block, existing)
+        updated = _BLOCK_RE.sub(lambda _m: "\n" + block, existing)
     else:
         sep = "" if (not existing or existing.endswith("\n")) else "\n"
         lead = "\n" if existing.strip() else ""

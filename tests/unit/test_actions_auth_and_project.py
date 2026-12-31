@@ -1336,7 +1336,7 @@ class TestCloudQuotasAndTokenRevocation:
 
         # Malformed or empty payloads degrade gracefully to None
         assert parse_cloud_quotas_gmail_response("gyb-empty", {}).units_per_minute_per_user is None
-        malformed = {
+        malformed: dict[str, Any] = {
             "quotaInfos": [
                 "not-a-dict",
                 {"quotaId": "totalQueryCostPerMinutePerUser", "dimensionsInfos": []},

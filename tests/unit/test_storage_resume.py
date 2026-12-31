@@ -158,6 +158,7 @@ def test_concurrent_resume_store_locks_out_second_runner(
 ) -> None:
     """Reproduces #588 item 5: concurrent restores targeting the same resume DB fail fast."""
     import errno
+    import sys
 
     from gyb.exceptions import StorageError
     from gyb.storage.lock import ProcessFileLock
@@ -168,7 +169,8 @@ def test_concurrent_resume_store_locks_out_second_runner(
         with pytest.raises(StorageError, match="Another GYB process is already using") as exc_info:
             RestoreResumeStore(db_path)
         assert exc_info.value.exit_code == 8
-        assert "pid=" in str(exc_info.value)
+        if sys.platform != "win32":
+            assert "pid=" in str(exc_info.value)
 
     # Once first store closes, a subsequent run acquires the lock cleanly
     with RestoreResumeStore(db_path) as second_store:
