@@ -145,6 +145,8 @@ RESERVED_LABELS: frozenset[str] = frozenset(
         "所有邮件",
         "所有郵件",
         "전체보관함",
+        "सबै मेल",
+        "ਸਭ ਪੱਤਰ",
     }
 )
 

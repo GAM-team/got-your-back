@@ -563,6 +563,12 @@ LOCALIZED_SYSTEM_LABELS: Final[Mapping[str, str]] = MappingProxyType(
         "ପଠା ଯାଇଥିବା ମେଲ୍": "SENT",
         "ଷ୍ଟାର ଦିଆଯାଇଛି": "STARRED",
         "ସ୍ପାମ୍": "SPAM",
+        "ਕੂੜਾ": "SPAM",
+        "ਡਰਾਫਟ": "DRAFT",
+        "ਤਾਰੇ ਸਮੇਤ": "STARRED",
+        "ਭੇਜੇ ਪੱਤਰ": "SENT",
+        "ਮਹੱਤਵਪੂਰਨ": "IMPORTANT",
+        "ਰੱਦੀ": "TRASH",
         # sq
         "E RËNDËSISHME": "IMPORTANT",
         "PLEHRA": "TRASH",
