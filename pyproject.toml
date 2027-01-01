@@ -44,11 +44,11 @@ gyb = "gyb.cli.main:entrypoint"
 
 [dependency-groups]
 dev = [
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     "pyright==1.1.414",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
-    "ruff==0.17.7",
+    "ruff==0.17.8",
 ]
 
 [tool.hatch.version]
