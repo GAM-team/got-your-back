@@ -473,10 +473,18 @@ class TestLiveTrackAKeylessWifAdc:
             backup_a = tmp_path / "backup-a"
             _run_gyb(["backup", "-e", user_email, "-s", "-f", str(backup_a), *cfg_args])
 
-            # 4. Verify exact count, canonical MIME/attachment parity, per-message labels, & dates
+            # 4. Verify golden corpus presence, canonical MIME/attachment parity, labels, & dates
+            # (Live Workspace super-admin test accounts may asynchronously receive @google.com
+            # Admin Console alert notifications mid-run; assert exact @gyb.test membership.)
             records_a = load_backup_messages_by_msgid(backup_a)
-            assert len(records_a) == len(corpus), (
-                f"Expected {len(corpus)} backed-up messages, got {len(records_a)}"
+            unexpected_gyb_a = {
+                mid for mid in records_a if mid.endswith("@gyb.test>") and mid not in golden_by_id
+            }
+            assert not unexpected_gyb_a, (
+                f"Unexpected @gyb.test messages in backup-a: {unexpected_gyb_a}"
+            )
+            assert set(golden_by_id).issubset(records_a), (
+                f"Missing golden messages in backup-a: {set(golden_by_id) - set(records_a)}"
             )
             for msg_id, golden in golden_by_id.items():
                 assert msg_id in records_a, f"Missing golden message after round-trip: {msg_id}"
@@ -557,10 +565,11 @@ class TestLiveTrackAKeylessWifAdc:
             _run_gyb(["export-mbox", "-f", str(backup_a), "-o", str(mbox_file), *cfg_args])
 
             mbox_records = parse_mbox_messages_by_msgid(mbox_file)
-            assert len(mbox_records) == len(corpus), (
-                f"Expected {len(corpus)} messages in exported mbox, got {len(mbox_records)}"
+            assert set(golden_by_id).issubset(mbox_records), (
+                f"Missing golden messages in exported mbox: {set(golden_by_id) - set(mbox_records)}"
             )
-            for msg_id, rec_a in records_a_refreshed.items():
+            for msg_id in golden_by_id:
+                rec_a = records_a_refreshed[msg_id]
                 assert msg_id in mbox_records, f"Missing message in exported mbox: {msg_id}"
                 mrec = mbox_records[msg_id]
                 assert_canonical_messages_equal(
@@ -595,7 +604,10 @@ class TestLiveTrackAKeylessWifAdc:
             _run_gyb(["backup", "-e", user_email, "-s", "-f", str(backup_b), *cfg_args])
 
             records_b = load_backup_messages_by_msgid(backup_b)
-            assert len(records_b) == len(corpus)
+            assert set(golden_by_id).issubset(records_b), (
+                f"Missing golden messages after mbox round-trip: "
+                f"{set(golden_by_id) - set(records_b)}"
+            )
             for msg_id, golden in golden_by_id.items():
                 assert msg_id in records_b, f"Missing message after mbox round-trip: {msg_id}"
                 rec_b = records_b[msg_id]

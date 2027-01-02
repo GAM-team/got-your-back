@@ -170,6 +170,22 @@ def test_extract_http_error_info_formats() -> None:
     assert info3.message == "Bad Gateway"
     assert is_transient_http_error(info3) is True
 
+    err4 = make_http_error(
+        400,
+        reason="failedPrecondition",
+        message="Precondition check failed.",
+    )
+    info4 = extract_http_error_info(err4)
+    assert is_transient_http_error(info4) is True
+
+    err5 = make_http_error(
+        400,
+        reason="failedPrecondition",
+        message="Mail service not enabled",
+    )
+    info5 = extract_http_error_info(err5)
+    assert is_transient_http_error(info5) is False
+
 
 def test_execute_with_retry_handles_throttle_transient_and_network() -> None:
     clock = FakeClock()

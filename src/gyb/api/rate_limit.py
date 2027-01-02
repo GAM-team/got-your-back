@@ -510,7 +510,13 @@ def is_throttle_error(info: HttpErrorInfo) -> bool:
 
 def is_transient_http_error(info: HttpErrorInfo) -> bool:
     """Return True when the error represents a transient Google server/backend failure."""
-    return info.status_code in TRANSIENT_STATUS_CODES or info.reason in TRANSIENT_REASONS
+    if info.status_code in TRANSIENT_STATUS_CODES or info.reason in TRANSIENT_REASONS:
+        return True
+    return (
+        info.status_code == 400
+        and info.reason == "failedPrecondition"
+        and "precondition check failed" in info.message.lower()
+    )
 
 
 @overload
