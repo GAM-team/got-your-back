@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import http.client
+import itertools
 import logging
 import os
 import re
@@ -11,8 +12,10 @@ import socket
 import ssl
 import sys
 import threading
+import time
+import urllib.parse
 import warnings
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
@@ -43,9 +46,53 @@ import modern_httplib2.auto as _modern_httplib2_auto
 from gyb import __version__
 from gyb.config.constants import TlsVersion
 from gyb.config.paths import resolve_ca_bundle
+from gyb.diagnostics import register_http_client
 from gyb.exceptions import ApiError, TransportError
 
 logger = logging.getLogger("gyb.api.transport")
+_REQUEST_SEQ = itertools.count(1)
+_SENSITIVE_QUERY_KEYS: frozenset[str] = frozenset(
+    {
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "client_secret",
+        "code",
+        "code_verifier",
+        "assertion",
+        "subject_token",
+        "key",
+    }
+)
+
+
+def _sanitize_uri_for_log(uri: str) -> str:
+    """Redact sensitive query parameters and custom search queries from ``uri``."""
+    if "?" not in uri:
+        return uri
+    with contextlib.suppress(Exception):
+        parts = urllib.parse.urlsplit(uri)
+        pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        needs_redaction = any(
+            k.lower() in _SENSITIVE_QUERY_KEYS or (k.lower() == "q" and v != "-is:chat")
+            for k, v in pairs
+        )
+        if not needs_redaction:
+            return uri
+        redacted = [
+            (
+                k,
+                "[REDACTED]"
+                if k.lower() in _SENSITIVE_QUERY_KEYS
+                else ("[REDACTED_QUERY]" if (k.lower() == "q" and v != "-is:chat") else v),
+            )
+            for k, v in pairs
+        ]
+        return urllib.parse.urlunsplit(
+            (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(redacted), "")
+        )
+    return uri.split("?", 1)[0] + "?[REDACTED]"
+
 
 _EVICT_ON_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
@@ -144,6 +191,7 @@ class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
         self_any: Any = self
         if hasattr(self_any, "redirect_codes"):
             self_any.redirect_codes = self_any.redirect_codes - {308}
+        register_http_client(self)
 
     def evict_connections(self) -> int:
         """Close and drop pooled sockets without clearing mTLS certificates or credentials.
@@ -183,8 +231,31 @@ class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
         merged_headers: dict[str, str] = dict(headers) if headers is not None else {}
         if not any(key.lower() == "user-agent" for key in merged_headers):
             merged_headers["User-Agent"] = self.user_agent
+
+        debug_enabled = logger.isEnabledFor(logging.DEBUG)
+        seq = next(_REQUEST_SEQ) if debug_enabled else 0
+        safe_uri = _sanitize_uri_for_log(uri) if debug_enabled else uri
+        t0 = time.monotonic() if debug_enabled else 0.0
+        if debug_enabled:
+            if body is None:
+                req_bytes_desc = "0"
+            elif isinstance(body, (bytes, bytearray, str)):
+                req_bytes_desc = str(len(body))
+            elif isinstance(body, memoryview):
+                req_bytes_desc = str(body.nbytes)
+            else:
+                req_bytes_desc = "stream"
+            self_any_dbg: Any = self
+            logger.debug(
+                "HTTP #%d -> %s %s (req_bytes=%s, h2=%s)",
+                seq,
+                method,
+                safe_uri,
+                req_bytes_desc,
+                getattr(self_any_dbg, "enable_http2", None),
+            )
         try:
-            return cast(
+            resp, content = cast(
                 tuple[Any, bytes],
                 cast(Any, super()).request(
                     uri,
@@ -197,14 +268,31 @@ class GybHttp(modern_httplib2.Http):  # type: ignore[misc]
             )
         except _EVICT_ON_TRANSPORT_ERRORS as exc:
             self.evict_connections()
-            logger.debug(
-                "Transport error on %s %s (%s): %s",
-                method,
-                uri,
-                type(exc).__name__,
-                exc,
-            )
+            if debug_enabled:
+                elapsed_ms = (time.monotonic() - t0) * 1000.0
+                logger.debug(
+                    "HTTP #%d !! %s %s failed after %.1fms (%s): %s",
+                    seq,
+                    method,
+                    safe_uri,
+                    elapsed_ms,
+                    type(exc).__name__,
+                    exc,
+                )
             raise
+
+        if debug_enabled:
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            logger.debug(
+                "HTTP #%d <- %s proto=%s stream=%s resp_bytes=%d elapsed=%.1fms",
+                seq,
+                getattr(resp, "status", "?"),
+                getattr(resp, "http_version", "?"),
+                getattr(resp, "stream_id", None),
+                len(content),
+                elapsed_ms,
+            )
+        return (resp, content)
 
 
 _METADATA_HOSTS: tuple[str, ...] = (
@@ -407,7 +495,7 @@ def create_http(
 
 @dataclass(slots=True, frozen=True)
 class TlsProbeResult:
-    """Negotiated TLS protocol and cipher diagnostics."""
+    """Negotiated TLS protocol, ALPN, peer address, and certificate diagnostics."""
 
     host: str
     port: int
@@ -415,6 +503,106 @@ class TlsProbeResult:
     cipher_name: str | None
     cipher_bits: int | None
     mtls_enabled: bool
+    alpn_protocol: str | None = None
+    peer_address: str | None = None
+    address_family: str | None = None
+    cert_subject: str | None = None
+    cert_issuer: str | None = None
+
+
+def _format_x509_dn(dn_tuples: object) -> str | None:
+    """Format an ``SSLSocket.getpeercert()`` RDN tuple into ``CN=..., O=...``."""
+    if not isinstance(dn_tuples, tuple):
+        return None
+    parts: list[str] = []
+    for rdn in cast(tuple[object, ...], dn_tuples):
+        if not isinstance(rdn, tuple):
+            continue
+        for attr in cast(tuple[object, ...], rdn):
+            if isinstance(attr, tuple):
+                typed_attr = cast(tuple[object, ...], attr)
+                if len(typed_attr) == 2:
+                    k, v = typed_attr
+                    if k in {"organizationName", "commonName"}:
+                        short_k = "O" if k == "organizationName" else "CN"
+                        parts.append(f"{short_k}={v}")
+    return ", ".join(parts) if parts else None
+
+
+@dataclass(slots=True)
+class _IpFamilyState:
+    depth: int = 0
+    active_family: socket.AddressFamily | None = None
+    unpatched_getaddrinfo: Any = None
+
+
+_IP_FAMILY_LOCK = threading.RLock()
+_IP_FAMILY_STATE = _IpFamilyState()
+
+
+def resolve_address_family(
+    *,
+    ipv4: bool = False,
+    ipv6: bool = False,
+) -> socket.AddressFamily | None:
+    """Translate ``--ipv4`` / ``--ipv6`` booleans into an explicit ``socket.AddressFamily``."""
+    if ipv4:
+        return socket.AF_INET
+    if ipv6:
+        return socket.AF_INET6
+    return None
+
+
+def _filtered_getaddrinfo(
+    host: Any,
+    port: Any,
+    family: int = 0,
+    type: int = 0,
+    proto: int = 0,
+    flags: int = 0,
+) -> Any:
+    base_fn = _IP_FAMILY_STATE.unpatched_getaddrinfo
+    forced = _IP_FAMILY_STATE.active_family
+    if base_fn is None:
+        return socket.getaddrinfo(host, port, family, type, proto, flags)
+    eff_family = int(forced) if (forced is not None and family in (0, socket.AF_UNSPEC)) else family
+    return base_fn(host, port, eff_family, type, proto, flags)
+
+
+@contextlib.contextmanager
+def scoped_ip_family(
+    *,
+    ipv4: bool = False,
+    ipv6: bool = False,
+) -> Generator[None, None, None]:
+    """Constrain unspecified ``socket.getaddrinfo`` lookups to IPv4 or IPv6 within a block."""
+    target_family = resolve_address_family(ipv4=ipv4, ipv6=ipv6)
+    if target_family is None:
+        yield
+        return
+
+    socket_mod: Any = socket
+    prev_family: socket.AddressFamily | None = None
+    with _IP_FAMILY_LOCK:
+        prev_family = _IP_FAMILY_STATE.active_family
+        if _IP_FAMILY_STATE.depth == 0:
+            _IP_FAMILY_STATE.unpatched_getaddrinfo = socket_mod.getaddrinfo
+            socket_mod.getaddrinfo = _filtered_getaddrinfo
+        _IP_FAMILY_STATE.active_family = target_family
+        _IP_FAMILY_STATE.depth += 1
+    try:
+        yield
+    finally:
+        with _IP_FAMILY_LOCK:
+            _IP_FAMILY_STATE.depth -= 1
+            if _IP_FAMILY_STATE.depth <= 0:
+                _IP_FAMILY_STATE.depth = 0
+                _IP_FAMILY_STATE.active_family = None
+                if _IP_FAMILY_STATE.unpatched_getaddrinfo is not None:
+                    socket_mod.getaddrinfo = _IP_FAMILY_STATE.unpatched_getaddrinfo
+                    _IP_FAMILY_STATE.unpatched_getaddrinfo = None
+            else:
+                _IP_FAMILY_STATE.active_family = prev_family
 
 
 def probe_tls_connection(
@@ -425,6 +613,8 @@ def probe_tls_connection(
     tls_min_version: TlsVersion = TlsVersion.TLSv1_3,
     tls_max_version: TlsVersion | None = None,
     ca_file: Path | None = None,
+    alpn_protocols: Sequence[str] | None = ("h2", "http/1.1"),
+    address_family: socket.AddressFamily | None = None,
 ) -> TlsProbeResult:
     """Open a TLS handshake to Gmail (or ``host``) and report negotiated protocol & cipher."""
     mtls_paths = get_mtls_cert_paths()
@@ -442,17 +632,69 @@ def probe_tls_connection(
         context.maximum_version = cast(
             ssl.TLSVersion, getattr(ssl.TLSVersion, tls_max_version.value)
         )
+    if alpn_protocols:
+        set_alpn = getattr(context, "set_alpn_protocols", None)
+        if callable(set_alpn):
+            with contextlib.suppress(NotImplementedError, ssl.SSLError):
+                set_alpn(list(alpn_protocols))
     if mtls_paths is not None:
         cert_path, key_path = mtls_paths
         context.load_cert_chain(certfile=cert_path, keyfile=key_path)
 
+    alpn_negotiated: str | None = None
+    peer_addr_str: str | None = None
+    family_str: str | None = None
+    cert_subj_str: str | None = None
+    cert_iss_str: str | None = None
+
     try:
+        if address_family is None:
+            raw_sock = socket.create_connection((target_host, port), timeout=timeout)
+        else:
+            infos = socket.getaddrinfo(target_host, port, address_family, socket.SOCK_STREAM)
+            if not infos:
+                raise OSError(f"No {address_family.name} addresses resolved for {target_host}")
+            af, socktype, proto, _canon, sockaddr = infos[0]
+            raw_sock = socket.socket(af, socktype, proto)
+            raw_sock.settimeout(timeout)
+            try:
+                raw_sock.connect(sockaddr)
+            except BaseException:
+                raw_sock.close()
+                raise
+
         with (
-            socket.create_connection((target_host, port), timeout=timeout) as raw_sock,
+            raw_sock,
             context.wrap_socket(raw_sock, server_hostname=target_host) as tls_sock,
         ):
             negotiated_version = tls_sock.version()
             cipher_info = tls_sock.cipher()
+            alpn_fn = getattr(tls_sock, "selected_alpn_protocol", None)
+            if callable(alpn_fn):
+                with contextlib.suppress(Exception):
+                    alpn_raw = alpn_fn()
+                    alpn_negotiated = str(alpn_raw) if alpn_raw else None
+            peer_fn = getattr(tls_sock, "getpeername", None)
+            if callable(peer_fn):
+                with contextlib.suppress(Exception):
+                    peer = peer_fn()
+                    if isinstance(peer, tuple):
+                        typed_peer = cast(tuple[object, ...], peer)
+                        if typed_peer:
+                            peer_addr_str = str(typed_peer[0])
+            fam_val = getattr(tls_sock, "family", None)
+            if fam_val == socket.AF_INET:
+                family_str = "IPv4"
+            elif fam_val == socket.AF_INET6:
+                family_str = "IPv6"
+            cert_fn = getattr(tls_sock, "getpeercert", None)
+            if callable(cert_fn):
+                with contextlib.suppress(Exception):
+                    cert_dict = cert_fn()
+                    if isinstance(cert_dict, dict):
+                        typed_cert = cast(dict[str, object], cert_dict)
+                        cert_subj_str = _format_x509_dn(typed_cert.get("subject"))
+                        cert_iss_str = _format_x509_dn(typed_cert.get("issuer"))
     except (OSError, ssl.SSLError) as exc:
         raise TransportError(f"TLS probe to {target_host}:{port} failed: {exc}") from exc
 
@@ -466,6 +708,11 @@ def probe_tls_connection(
         cipher_name=cipher_name,
         cipher_bits=cipher_bits,
         mtls_enabled=mtls_active,
+        alpn_protocol=alpn_negotiated,
+        peer_address=peer_addr_str,
+        address_family=family_str,
+        cert_subject=cert_subj_str,
+        cert_issuer=cert_iss_str,
     )
 
 
@@ -576,5 +823,7 @@ __all__ = [
     "is_http2_enabled",
     "is_mtls_enabled",
     "probe_tls_connection",
+    "resolve_address_family",
     "rewrite_url_for_mtls",
+    "scoped_ip_family",
 ]

@@ -43,6 +43,8 @@ Accepted before or after any subcommand:
 | `--tls-max-version` | `TLSv1_2` \| `TLSv1_3` | *(none)* | Maximum TLS protocol version |
 | `--ca-file` | `FILE` | `SSL_CERT_FILE` or bundled CAs | Custom Certificate Authority PEM bundle |
 | `--no-http2` | Flag | `false` | Disable parallel HTTP/2 and use sequential single-connection HTTP/1.1 |
+| `--ipv4` | Flag | `false` | Connect exclusively over IPv4 (disables IPv6 resolution) |
+| `--ipv6` | Flag | `false` | Connect exclusively over IPv6 (disables IPv4 resolution) |
 | `--no-update-check` | Flag | `false` | Skip the startup release update check |
 | `--headless` | Flag | `false` | Do not launch a browser during OAuth; print the sign-in URL and prompt for redirect URL or code |
 | `--readonly-scope` | Flag | `false` | Restrict service-account Gmail access to `gmail.readonly` and block write/destructive commands |
@@ -275,9 +277,22 @@ Delete matching GYB Google Cloud projects via Cloud Resource Manager (revoking t
 Query Google's Cloud Quotas API (`cloudquotas.googleapis.com/v1`) for your project's Gmail API per-user quota (`Units per minute per user`) using an online-only `cloud-platform` access token (no refresh token created; access token is immediately revoked after the lookup) and save `gmail_quota_per_minute_per_user` to `config.toml`.
 
 | Option | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
+| :--- | :--- | :--- | :--- :--- |
 | `--project-id` | `ID` | *(active project)* | GCP project ID to inspect (defaults to `config.toml` or `client_secrets.json`) |
 | `--no-save` | Flag | `false` | Print detected quota values without updating `config.toml` |
+
+---
+
+## Diagnostics
+
+### `gyb diagnose`
+Run non-destructive environment, proxy, DNS (IPv4/IPv6), TLS/ALPN, certificate-issuer, and concurrent HTTP/2 multiplexing diagnostics. If any probe stalls past `--timeout`, captures live Python thread stacks and HTTP/2 connection-pool state automatically. When `--email` is supplied and credentials already exist, also runs a non-interactive read-only Gmail API stream check.
+
+| Option | Type / Values | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--output`, `-o` | `FILE` | — | Save the redacted diagnostic report text to `FILE` |
+| `--streams`, `--batch-size` | `1..1000` | `16` | Number of concurrent HTTP/2 streams to test |
+| `--timeout` | `SECONDS` (`>=0.5`) | `15.0` | Per-probe timeout in seconds before capturing a stall stack dump |
 
 ---
 
@@ -316,6 +331,7 @@ Print the standalone completion script to standard output (`gyb completion bash`
 | `GYB_GMAIL_QUOTA_PER_MINUTE_PER_USER` | Default value for `--gmail-quota-per-minute-per-user` (overrides `config.toml`; for example `unlimited` on grandfathered projects or a custom integer; legacy `GYB_GMAIL_QUOTA_PER_MINUTE` also accepted) |
 | `GYB_NO_REPORT` | Set to `1` / `true` / `yes` / `on` to disable automatic HTML reports (overridden by `--report PATH`) |
 | `GYB_NO_UPDATE_CHECK` | Set to `1` / `true` / `yes` / `on` to disable startup release checks |
+| `GYB_STALL_TIMEOUT` | Seconds without stream completions before emitting a diagnostic thread/HTTP2 pool snapshot to `--debug` / `--log-file` (default `30`; `0` disables) |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to a Google Cloud ADC JSON file (keyless external account / WIF config or service account JSON key) |
 | `GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES` | Set to `1` when using executable-sourced Workload Identity Federation (`--executable-command`) |
 | `SSL_CERT_FILE` | Default path for `--ca-file` custom CA certificate PEM bundle |

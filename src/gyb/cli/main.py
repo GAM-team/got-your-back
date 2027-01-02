@@ -7,6 +7,7 @@ in the GitHub Wiki.
 
 from __future__ import annotations
 
+import logging
 import os
 import platform
 import ssl
@@ -29,6 +30,7 @@ from gyb.api.transport import (
     DEFAULT_TLS_PROBE_MTLS_HOST,
     is_mtls_enabled,
     probe_tls_connection,
+    resolve_address_family,
 )
 from gyb.cli.auth_cmd import (
     auth_check_sa_command,
@@ -42,6 +44,7 @@ from gyb.cli.common import (
     has_commandline_global_options,
 )
 from gyb.cli.completion_cmd import completion_group
+from gyb.cli.diagnose_cmd import diagnose_command
 from gyb.cli.labels_cmd import (
     labels_create_command,
     labels_group,
@@ -70,6 +73,7 @@ from gyb.cli.storage_cmd import export_mbox_command, reindex_command, upgrade_db
 from gyb.config.constants import AuthMode
 from gyb.config.paths import resolve_config_dir
 from gyb.config.settings import GlobalOptions
+from gyb.diagnostics import format_diagnostic_dump
 from gyb.exceptions import ConfigError, GybError, TransportError
 
 MIGRATION_GUIDE_URL = "https://github.com/GAM-team/got-your-back/blob/main/docs/migrating.md"
@@ -119,6 +123,10 @@ _SUBCOMMAND_ONLY_FLAGS: frozenset[str] = frozenset(
         "--subject-prefix",
         "--report",
         "--no-report",
+        "-o",
+        "--output",
+        "--streams",
+        "--timeout",
     }
 )
 
@@ -180,6 +188,7 @@ def format_tls_probe_line(opts: GlobalOptions, *, timeout: float = 3.0) -> str:
             tls_min_version=opts.tls_min_version,
             tls_max_version=opts.tls_max_version,
             ca_file=opts.ca_file,
+            address_family=resolve_address_family(ipv4=opts.ipv4, ipv6=opts.ipv6),
         )
         tls_ver = probe.tls_version or "unknown"
         cipher = probe.cipher_name or "unknown"
@@ -279,6 +288,12 @@ class GybGroup(click.Group):
             print_error(str(exc))
             sys.exit(exc.exit_code)
         except (KeyboardInterrupt, click.Abort):
+            gyb_log = logging.getLogger("gyb")
+            if gyb_log.isEnabledFor(logging.DEBUG):
+                gyb_log.debug(
+                    "%s",
+                    format_diagnostic_dump("KeyboardInterrupt (Ctrl-C) — snapshot at interrupt"),
+                )
             request_shutdown()
             sys.stderr.write("\nInterrupted.\n")
             sys.stderr.flush()
@@ -381,6 +396,7 @@ def _register_builtin_commands() -> None:
     cli.add_command(labels_group, name="labels")
     cli.add_command(auth_group, name="auth")
     cli.add_command(project_group, name="project")
+    cli.add_command(diagnose_command, name="diagnose")
     cli.add_command(completion_group, name="completion")
     # Legacy 1.9x top-level aliases
     cli.add_command(labels_list_command, name="print-labels")

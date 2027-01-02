@@ -36,7 +36,10 @@ print(version_info)
 extra_files = [
     (str(REPO_ROOT / "src/gyb/cacerts.pem"), "."),
     *copy_metadata("google-api-python-client"),
+    *copy_metadata("google-auth"),
     *copy_metadata("modern-httplib2"),
+    *copy_metadata("httpcore"),
+    *copy_metadata("h2"),
     *copy_metadata("click"),
 ]
 

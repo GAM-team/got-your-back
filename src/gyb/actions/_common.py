@@ -123,6 +123,7 @@ def resolve_credentials(
     target_email: str,
     actor_email: str | None = None,
     http: GybHttp | None = None,
+    interactive: bool = True,
 ) -> Any:
     """Resolve Google credentials (ADC DwD or 3LO PKCE OAuth) for an action."""
     http_obj = http if http is not None else create_action_http(opts)
@@ -202,6 +203,7 @@ def resolve_credentials(
         config_dir=opts.config_dir,
         http=http_obj,
         headless=opts.headless,
+        interactive=interactive,
     )
 
 

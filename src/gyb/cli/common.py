@@ -8,6 +8,11 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import logging
+import platform
+import ssl
+import sys
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,7 +23,7 @@ from click.core import ParameterSource
 from click.shell_completion import CompletionItem
 
 from gyb import __version__
-from gyb.api.transport import is_env_http2_disabled
+from gyb.api.transport import is_env_http2_disabled, scoped_ip_family
 from gyb.config.constants import AuthMode, TlsVersion
 from gyb.config.paths import resolve_config_dir
 from gyb.config.settings import GlobalOptions, GmailQuotaSetting, parse_gmail_quota_setting
@@ -128,6 +133,8 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
     ca_file = ca_file_raw.expanduser() if isinstance(ca_file_raw, Path) else None
 
     no_http2 = bool(_get_recorded(store, "no_http2"))
+    ipv4 = bool(_get_recorded(store, "ipv4"))
+    ipv6 = bool(_get_recorded(store, "ipv6"))
     no_update_check = bool(_get_recorded(store, "no_update_check"))
     headless = bool(_get_recorded(store, "headless"))
     readonly_scope = bool(_get_recorded(store, "readonly_scope"))
@@ -153,6 +160,8 @@ def build_global_options(ctx: click.Context) -> GlobalOptions:
         tls_max_version=tls_max_version,
         ca_file=ca_file,
         enable_http2=(not no_http2) and (not is_env_http2_disabled()),
+        ipv4=ipv4,
+        ipv6=ipv6,
         no_update_check=no_update_check,
         headless=headless,
         readonly_scope=readonly_scope,
@@ -310,6 +319,24 @@ _SHARED_OPTION_DECORATORS: tuple[_OptionDecorator, ...] = (
         help="Disable HTTP/2 multistreaming and fall back to sequential HTTP/1.1.",
     ),
     click.option(
+        "--ipv4",
+        "ipv4",
+        is_flag=True,
+        default=None,
+        expose_value=False,
+        callback=_record_option,
+        help="Connect exclusively over IPv4.",
+    ),
+    click.option(
+        "--ipv6",
+        "ipv6",
+        is_flag=True,
+        default=None,
+        expose_value=False,
+        callback=_record_option,
+        help="Connect exclusively over IPv6.",
+    ),
+    click.option(
         "--no-update-check",
         "no_update_check",
         is_flag=True,
@@ -415,9 +442,33 @@ def common_options(func: F) -> F:
         ctx = click.get_current_context()
         if ctx.invoked_subcommand is None:
             opts = finalize_global_options(ctx)
-            configure_logging(debug=opts.debug, log_file=opts.log_file)
-            if ctx.parent is not None:
-                _maybe_run_update_check(ctx, opts)
+            gyb_logger = configure_logging(debug=opts.debug, log_file=opts.log_file)
+            if gyb_logger.isEnabledFor(logging.DEBUG):
+                sys_proxies: dict[str, str] = {}
+                with contextlib.suppress(Exception):
+                    sys_proxies = urllib.request.getproxies()
+                gyb_logger.debug(
+                    "GYB %s starting (subcommand=%s, os=%s %s, python=%s, tls_lib=%s, "
+                    "http2=%s, ip=%s, tls_min=%s, tls_max=%s, network_storage=%s, "
+                    "config_dir=%s, system_proxies=%s)",
+                    __version__,
+                    ctx.info_name,
+                    platform.platform(),
+                    platform.machine(),
+                    sys.version.split()[0],
+                    ssl.OPENSSL_VERSION,
+                    opts.enable_http2,
+                    opts.ip_family_label,
+                    opts.tls_min_version.value,
+                    opts.tls_max_version.value if opts.tls_max_version else "default",
+                    opts.network_storage,
+                    opts.config_dir,
+                    list(sys_proxies.keys()),
+                )
+            with scoped_ip_family(ipv4=opts.ipv4, ipv6=opts.ipv6):
+                if ctx.parent is not None:
+                    _maybe_run_update_check(ctx, opts)
+                return func(*args, **kwargs)
         return func(*args, **kwargs)
 
     decorated: Callable[..., Any] = wrapped

@@ -1,19 +1,20 @@
 # Troubleshooting
 
-Start with these two quick diagnostic commands whenever something looks wrong:
+Start with these diagnostic commands whenever something looks wrong:
 
 ```bash
+gyb diagnose --email you@yourdomain.com --output gyb-diag.txt
 gyb auth status --email you@yourdomain.com
 gyb --version
 ```
 
-If you need to share details on the [GYB Google Group](https://groups.google.com/g/got-your-back) or a GitHub issue, capture a redacted log file with:
+If you need to share details on the [GYB Google Group](https://groups.google.com/g/got-your-back) or a GitHub issue, attach `gyb-diag.txt` or capture a live, per-line-flushed debug log with:
 
 ```bash
 gyb --debug --log-file gyb-debug.log <command> ...
 ```
 
-*(OAuth tokens, authorization headers, and client secrets are automatically redacted from `--log-file` output.)*
+*(OAuth tokens, authorization headers, cookies, and client secrets are automatically redacted from both `gyb diagnose` and `--log-file` output, and pressing `Ctrl-C` or hitting a stream stall automatically writes live thread and HTTP/2 connection-pool snapshots to `--log-file`.)*
 
 ---
 
@@ -66,6 +67,18 @@ gyb --no-http2 --tls-min-version TLSv1_2 --ca-file /path/to/corp-ca.pem count --
 ```
 
 GYB also respects standard `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables.
+
+### Hangs or Stalls During Concurrent HTTP/2 Transfers
+
+If `gyb backup` or `gyb restore` lists message IDs normally and then stalls at `0` messages transferred (sometimes caused by Windows Filtering Platform / antivirus web-protection drivers, middleboxes, or dual-stack IPv6 PMTU blackholes):
+
+1. Run the built-in transport matrix probe to isolate HTTP/1.1 vs. single-stream HTTP/2 vs. concurrent HTTP/2 (and IPv4 vs. IPv6):
+   ```bash
+   gyb diagnose --email you@yourdomain.com --output gyb-diag.txt
+   gyb diagnose --email you@yourdomain.com --ipv4
+   ```
+   If a probe stalls, `gyb diagnose` automatically captures the live thread stacks and HTTP/2 socket/lock state into `gyb-diag.txt`.
+2. To work around an HTTP/2-interfering network filter or broken IPv6 path immediately, pass `--no-http2`, `--ipv4`, or test single-stream HTTP/2 with `--batch-size 1`.
 
 ### Unstable Wi-Fi or Temporary Connection Drops
 

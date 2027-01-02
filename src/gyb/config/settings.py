@@ -343,6 +343,8 @@ class GlobalOptions:
     tls_max_version: TlsVersion | None = None
     ca_file: Path | None = None
     enable_http2: bool = True
+    ipv4: bool = False
+    ipv6: bool = False
     no_update_check: bool = False
     headless: bool = False
     readonly_scope: bool = False
@@ -353,6 +355,11 @@ class GlobalOptions:
     quiet: bool = False
 
     def __post_init__(self) -> None:
+        if self.ipv4 and self.ipv6:
+            raise ConfigError(
+                "Cannot combine --ipv4 and --ipv6; choose one or omit both for automatic "
+                "IPv4/IPv6 resolution."
+            )
         if (
             self.tls_max_version is not None
             and self.tls_min_version == TlsVersion.TLSv1_3
@@ -368,6 +375,15 @@ class GlobalOptions:
                 source_desc="--gmail-quota-per-minute-per-user",
             )
             object.__setattr__(self, "gmail_quota_per_minute", normalized)
+
+    @property
+    def ip_family_label(self) -> Literal["auto", "ipv4", "ipv6"]:
+        """Return ``'ipv4'``, ``'ipv6'``, or ``'auto'`` based on ``--ipv4`` / ``--ipv6``."""
+        if self.ipv4:
+            return "ipv4"
+        if self.ipv6:
+            return "ipv6"
+        return "auto"
 
 
 def resolve_explicit_gmail_quota_per_minute(opts: GlobalOptions) -> GmailQuotaSetting | None:
